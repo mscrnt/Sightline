@@ -50,10 +50,15 @@ jobs:
           timestamp-digest: SHA256
       - name: Verify signature and timestamp
         shell: pwsh
+        env:
+          EXPECTED_PUBLISHER_SUBJECT: ${{ vars.SIGNING_PUBLISHER_SUBJECT }}
+          EXPECTED_PROFILE_EKU_OID: ${{ vars.SIGNING_PROFILE_EKU }}
         run: |
+          & ./tools/windows/verify-release-signatures.ps1 `
+            -Path signing-smoke/smoke.exe `
+            -ExpectedPublisherSubject $env:EXPECTED_PUBLISHER_SUBJECT `
+            -ExpectedProfileEkuOid $env:EXPECTED_PROFILE_EKU_OID
           $sig = Get-AuthenticodeSignature signing-smoke/smoke.exe
-          if ($sig.Status -ne 'Valid') { throw "Smoke signature is $($sig.Status)" }
-          if (-not $sig.TimeStamperCertificate) { throw 'Smoke signature has no timestamp.' }
           Write-Host "Signer: $($sig.SignerCertificate.Subject)"
           Write-Host "Timestamp: $($sig.TimeStamperCertificate.Subject)"
           $ekus = $sig.SignerCertificate.Extensions |
