@@ -1,0 +1,62 @@
+name: Sightline signing smoke check
+
+# Proves the Sightline Azure profile and GitHub OIDC setup with a throwaway EXE.
+# It does not build, sign, or publish a game release.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sign:
+    runs-on: windows-2022
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Sightline signing configuration
+        shell: pwsh
+        env:
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          foreach ($name in 'SIGNING_ACCOUNT','SIGNING_ENDPOINT','SIGNING_PROFILE','AZURE_CLIENT_ID','AZURE_TENANT_ID') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name" }
+          }
+          if ($env:SIGNING_PROFILE -ne 'sightline') { throw 'Expected the Sightline certificate profile.' }
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Build a throwaway executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path signing-smoke | Out-Null
+          'fn main() { println!("Sightline signing smoke check"); }' | Set-Content signing-smoke/main.rs
+          rustc -O signing-smoke/main.rs -o signing-smoke/smoke.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Smoke executable build failed.' }
+      - uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\signing-smoke\smoke.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify signature and timestamp
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature signing-smoke/smoke.exe
+          if ($sig.Status -ne 'Valid') { throw "Smoke signature is $($sig.Status)" }
+          if (-not $sig.TimeStamperCertificate) { throw 'Smoke signature has no timestamp.' }
+          Write-Host "Signer: $($sig.SignerCertificate.Subject)"
+          Write-Host "Timestamp: $($sig.TimeStamperCertificate.Subject)"
+          $ekus = $sig.SignerCertificate.Extensions |
+            Where-Object { $_.Oid.Value -eq '2.5.29.37' } |
+            ForEach-Object { ([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$_).EnhancedKeyUsages }
+          foreach ($eku in $ekus) { Write-Host "Signer EKU: $($eku.Value) $($eku.FriendlyName)" }
