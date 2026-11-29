@@ -15,7 +15,7 @@ This page is a short guide to what has shipped and what is planned next. The [pu
 
 ## Planned next: v0.6.0 64-bit Windows build
 
-The next milestone is a native 64-bit build of Sightline. The goal is to keep the full single-player campaign, existing saves, the supported game file, controls, visual styles, installer, portable package, and update path working as they do now. The 32-bit release remains a comparison point while the new build is validated. This milestone does not add online multiplayer and is not a claimed fix for the NVIDIA startup crash.
+The next milestone is a native 64-bit build of Sightline. The goal is to keep the full single-player campaign, existing saves, the supported game file, controls, visual styles, installer, portable package, and update path working as they do now. The 32-bit release remains a comparison point while the new build is validated.
 
 ## Later milestones
 
