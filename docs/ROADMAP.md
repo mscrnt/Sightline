@@ -13,10 +13,19 @@ This page is a short guide to what has shipped and what is planned next. The [pu
 | [v0.2.0 — Controls and Display](https://github.com/mscrnt/Sightline/releases/tag/v0.2.0) | First downloadable Windows version, with remappable controls and display settings. |
 | [v0.1.0 — Source Checkpoint](https://github.com/mscrnt/Sightline/releases/tag/v0.1.0) | Historical source-only release; no Windows download. |
 
-## Planned next: v0.6.0 online multiplayer
+## Planned next: v0.6.0 64-bit Windows build
 
-We are planning ways to play with other people online, including games hosted by players and a way to find public games. The design and scope are still being worked out. Steam integration is not part of the current plan.
+The next milestone is a native 64-bit build of Sightline. The goal is to keep the full single-player campaign, existing saves, the supported game file, controls, visual styles, installer, portable package, and update path working as they do now. The 32-bit release remains a comparison point while the new build is validated. This milestone does not add online multiplayer and is not a claimed fix for the NVIDIA startup crash.
 
-Lighting and AI improvements are also being explored for later milestones. The [public player roadmap](https://github.com/users/mscrnt/projects/9) has the current plan; a milestone is not a release date or a promise that every idea will ship together.
+## Later milestones
+
+| Planned release | Aim |
+| --- | --- |
+| v0.7.0 | Online multiplayer: classic matches with friends or on community-run servers, without requiring Steam. |
+| v0.8.0 | Optional smarter guard AI, with the original behavior still available. |
+| v0.9.0 | Optional modern lighting, including ray-traced shadows on supported hardware. |
+| v0.10.0 | Two-player campaign co-op and multiplayer matches for up to eight players; campaign PvP remains an idea to test. |
+
+The [public player roadmap](https://github.com/users/mscrnt/projects/9) has the current plan. A milestone is not a release date or a promise that every idea will ship together.
 
 For current download and setup instructions, see the [README](../readme.md).
