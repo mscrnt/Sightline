@@ -77,6 +77,9 @@
 .PARAMETER Out
     The pack root to write. Defaults to the repository's texpacks\.
 
+.PARAMETER WorkDir
+    Writable scratch and stamp directory. Defaults to build\texpack\.
+
 .PARAMETER SelfTest
     Run the tooling's own checks and stop. Every fixture is synthetic - a
     generated image, a zip built in a temporary directory, a few bytes that
@@ -95,6 +98,7 @@ param(
     [string]$CommunityArchive,
     [string]$XblaArchive,
     [string]$Out,
+    [string]$WorkDir,
     [switch]$SelfTest,
     [switch]$KeepScratch,
     [switch]$NoDownload,
@@ -103,6 +107,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $WorkDir) { $WorkDir = Join-Path $repo 'build\texpack' }
 
 if (-not $Community -and -not $Xbla) { $Community = $true; $Xbla = $true }
 if (-not $Out) { $Out = Join-Path $repo 'texpacks' }
@@ -181,7 +186,7 @@ if ($Community) {
         if (Test-Path -LiteralPath $cOutDir) {
             $cCount = @(Get-ChildItem -LiteralPath $cOutDir -Filter '*.sltx' -File).Count
         }
-        $cStampDir = Join-Path $repo 'build\texpack'
+        $cStampDir = $WorkDir
         $cStampFile = Join-Path $cStampDir 'community.stamp'
         $cStampNow = "1 $have $cMapHash $cCount"
         $rc = 0
@@ -235,7 +240,7 @@ if ($Xbla) {
         # work is skipped. The stamp lives in gitignored build output, so no
         # fingerprint of a user-supplied archive is ever recorded in the tree.
         $mappingFile = Join-Path $repo 'tools\texpack\mapping\xbla-accepted.json'
-        $stampDir = Join-Path $repo 'build\texpack'
+        $stampDir = $WorkDir
         $stampFile = Join-Path $stampDir 'xbla.stamp'
         $xblaHash = (Get-FileHash -LiteralPath $XblaArchive -Algorithm SHA256).Hash.ToLowerInvariant()
         $mapHash = (Get-FileHash -LiteralPath $mappingFile -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -289,7 +294,7 @@ if ($Xbla) {
             Write-Host ''
             $ok = $false
         } else {
-            $scratch = Join-Path $repo 'build\texpack\xbla'
+            $scratch = Join-Path $WorkDir 'xbla'
             New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 
             # Only the bundles the accepted mapping names are taken out of the
@@ -323,7 +328,7 @@ if ($Xbla) {
                 Write-Host '  source the XBLA mapping was made against.'
                 $ok = $false
             } else {
-                $list = Join-Path (Join-Path $repo 'build\texpack') 'include.txt'
+                $list = Join-Path $WorkDir 'include.txt'
                 ($wanted | Sort-Object -Unique) | Set-Content -LiteralPath $list -Encoding ascii
                 Write-Host "  $($bundles.Count) bundles, $($wanted.Count) files -> $scratch"
                 & $sz x $XblaArchive "-o$scratch" "@$list" -y -bso0 -bsp0 | Out-Null
@@ -333,15 +338,16 @@ if ($Xbla) {
                     $ok = $false
                 } else {
                     & $python $prep xbla --tree $scratch --out $Out
-                    if ($LASTEXITCODE -ne 0) { $ok = $false }
+                    $rc = $LASTEXITCODE
+                    if ($rc -ne 0) { $ok = $false }
                     if (-not $KeepScratch) {
                         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
                     }
-                    if ($LASTEXITCODE -eq 0) {
+                    if ($rc -eq 0) {
                         $n = @(Get-ChildItem -LiteralPath $outDir -Filter '*.sltx' -File).Count
                         New-Item -ItemType Directory -Force -Path $stampDir | Out-Null
                         Set-Content -LiteralPath $stampFile -Encoding ascii `
-                            -Value ("1 $xblaHash $mapHash $n")
+                            -Value ("1 $xblaHash $mapHash $cvtHash $n")
                     }
                 }
             }

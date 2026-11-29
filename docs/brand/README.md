@@ -23,6 +23,7 @@ gold ramp the replacement boot logo uses
 | `sightline-logo-800.png` | 800 px wide, transparent | Inline use in documents where SVG is not an option |
 | `icon-mark-512-transparent.png` | 512×512 crosshair without the tile | Raster mark |
 | `sightline.ico` | 16, 24, 32, 48, 64, 128, 256 — each size rendered separately; 16–32 use a heavier reticle | The Windows executable and window icon |
+| `installer-panel.svg` / `installer-panel.png` | Portrait reticle panel, with the mark kept square and no ornament | The installer welcome and finish pages |
 
 Prefer the SVG masters wherever a vector is accepted. The rasters exist for
 the places that need them (GitHub's README renderer for the banner, the PE
@@ -40,6 +41,8 @@ resource table for the icon).
 - The wordmark is one unit: the crosshair sits in place of the T and is not
   a separate element to be moved or recoloured.
 - Keep the gradient. A flat-gold fill is not the mark.
+- The installer panel is rendered from `installer-panel.svg` at 240×459. Keep
+  the square mark inside that portrait canvas so the crosshair stays circular.
 - The transparent masters are drawn for dark or neutral grounds; the top of
   the ramp is close to white, so on a white page use `readme-banner.png` or
   `sightline-logo-on-dark.svg` rather than the transparent files.

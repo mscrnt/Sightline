@@ -188,7 +188,39 @@ foreach ($f in $files) {
     $isText = $true
     for ($i = 0; $i -lt $n; $i++) { if ($head[$i] -eq 0) { $isText = $false; break } }
     if ($f.Length -gt 0) {
-        $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::GetEncoding(28591))
+        $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+        $scanLength = $bytes.Length
+        # A valid Authenticode signature contains the public publisher name.
+        # Exclude only its PE certificate table from the privacy scan, and
+        # only when it is the final region of the signed game executable.
+        # The program body, including any debug strings, is still scanned.
+        if ($p -ieq 'sightline.exe' -and
+            (Get-AuthenticodeSignature -LiteralPath $f.FullName).Status -eq 'Valid' -and
+            $bytes.Length -ge 512 -and $bytes[0] -eq 0x4d -and $bytes[1] -eq 0x5a) {
+            $stream = New-Object System.IO.MemoryStream(, $bytes)
+            try {
+                $reader = New-Object System.IO.BinaryReader($stream)
+                $stream.Position = 0x3c
+                $peOffset = $reader.ReadUInt32()
+                if ($peOffset -le ($bytes.Length - 160)) {
+                    $stream.Position = $peOffset
+                    $peSignature = $reader.ReadUInt32()
+                    $stream.Position = $peOffset + 24
+                    $peMagic = $reader.ReadUInt16()
+                    if ($peSignature -eq 0x4550 -and $peMagic -eq 0x10b) {
+                        $stream.Position = $peOffset + 24 + 128
+                        $certificateOffset = $reader.ReadUInt32()
+                        $certificateSize = $reader.ReadUInt32()
+                        if ($certificateOffset -gt 0 -and $certificateSize -ge 8 -and
+                            ([long]$certificateOffset + $certificateSize) -eq $bytes.Length) {
+                            $scanLength = [int]$certificateOffset
+                            Note 'privacy scan excludes the verified Authenticode certificate table only'
+                        }
+                    }
+                }
+            } finally { $stream.Dispose() }
+        }
+        $text = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes, 0, $scanLength)
         foreach ($rx in $forbiddenRx) {
             $m = $rx.Match($text)
             if ($m.Success) {

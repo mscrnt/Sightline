@@ -448,6 +448,10 @@ static int sdl_init(int w, int h, const char *title)
     sdl_apply_display(1);
     if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_SHOWN))
         SDL_ShowWindow(win);
+    /* A normal player launch should land in front of the desktop. The
+     * SL_WINDOW_POS capture path deliberately stays non-activating. */
+    if (!s_window_pinned)
+        SDL_RaiseWindow(win);
     {   /* B-125: what the window actually came with. Said once, because the
          * redraw path's stencil pass is gated on it and a silent zero would
          * be the B-123 class of failure (a request the driver ignored). */

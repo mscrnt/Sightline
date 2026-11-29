@@ -12,13 +12,13 @@ Sightline does **not** include the GoldenEye 007 ROM or optional artwork packs. 
 
 ## Start playing
 
-The latest release is **v0.4.1** for Windows.
+The latest release is **v0.5.0** for Windows.
 
-1. Download the Windows ZIP from the [v0.4.1 release page](https://github.com/mscrnt/Sightline/releases/tag/v0.4.1).
-2. Extract the whole ZIP to a folder.
-3. Double-click **Sightline.cmd**. If your ROM is not beside it, the launcher asks where your ROM is and remembers the location.
+1. Download **Sightline-v0.5.0-setup.exe** from the [v0.5.0 release page](https://github.com/mscrnt/Sightline/releases/tag/v0.5.0) and run it.
+2. Choose your compatible game file. Keep it where it is, or let setup copy or move it into Sightline. You can also choose optional artwork during setup.
+3. Start **Sightline** from its shortcut. The launcher lets you choose your display and play options before you start the game.
 
-You do not need to build the game from source. The current download uses the included launcher; a regular installer and direct game shortcut are [planned for v0.5.0](docs/ROADMAP.md).
+If you prefer not to install anything, download the **portable ZIP** from the same release page, extract it, and double-click **Sightline.exe**. Its saves and settings stay inside the extracted folder. The ZIP includes a README.txt with the details.
 
 If the launcher cannot use your ROM, check the [setup guide](https://github.com/mscrnt/Sightline/wiki) for the supported game version and file format.
 
@@ -28,16 +28,17 @@ If the launcher cannot use your ROM, check the [setup guide](https://github.com/
 - Remap controls and choose widescreen, resolution, window mode, and other display settings.
 - Save progress and continue after closing and reopening the game. This was fixed in v0.4.1.
 - Choose a visual style and adjust world detail, frame rate, and the optional Optimized Rendering setting.
+- Use the Sightline Launcher to choose a starting presentation, window size or fullscreen mode, and whether sprint and Optimized Rendering start on. Update checks are optional.
 
 ### Visual styles
 
 | Style | What you need |
 | --- | --- |
 | **Original** | Only your compatible ROM. |
-| **Community HD** | An optional texture pack. Double-click **Get-Textures.cmd** in the current release to fetch and prepare it from its creators. |
-| **XBLA** | Your own copy of the Xbox 360 remaster files. [Preparation currently requires extra steps](docs/xbla-setup.md). |
+| **Community HD** | An optional texture pack. Setup can download and prepare it from its creators. The portable ZIP includes **Get-Textures.cmd** for this. |
+| **XBLA** | Your own copy of the Xbox 360 remaster archive. Point setup to your archive to prepare its artwork. Neither Sightline nor setup supplies the archive. |
 
-The game skips visual styles whose required artwork is not installed. The planned v0.5.0 installer will guide you through optional artwork setup without scripts or command-line work.
+The game skips visual styles whose required artwork is not installed. The installer guides you through optional artwork setup without command-line work.
 
 <p align="center">
   <img src="docs/images/dam-presentations-cycle.png" alt="Original, Community HD, and XBLA visual styles shown in the Dam level" width="800">
@@ -47,6 +48,7 @@ The game skips visual styles whose required artwork is not installed. The planne
 
 | Version | What changed |
 | --- | --- |
+| [v0.5.0](https://github.com/mscrnt/Sightline/releases/tag/v0.5.0) | Added a guided installer, Sightline Launcher, portable ZIP, optional artwork setup, and signed update checks. |
 | [v0.4.1](https://github.com/mscrnt/Sightline/releases/tag/v0.4.1) | Saves persist across restarts; unavailable visual styles are skipped; save-file labels are centered. |
 | [v0.4.0](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) | Added an optional Optimized Rendering setting. |
 | [v0.3.0](https://github.com/mscrnt/Sightline/releases/tag/v0.3.0) | Added visual styles, enhanced world detail, and frame-rate choices. |
@@ -57,9 +59,7 @@ An intermittent startup crash inside the NVIDIA OpenGL driver remains under inve
 
 ## What's next
 
-**v0.5.0 is planned around easier setup and updates.** The goal is one Windows installer that asks where your ROM already is, helps prepare optional visual styles, lets you choose Original or enhanced settings, and launches the installed game directly. Update checks will be optional, with a way to install future releases from within Sightline.
-
-See the [player roadmap](https://github.com/users/mscrnt/projects/9) for current plans. No release date has been announced.
+Online multiplayer is the next area we are planning. See the [player roadmap](https://github.com/users/mscrnt/projects/9) for what is being considered and what has actually shipped. No date has been announced for the next release.
 
 ## Help, credits, and source
 

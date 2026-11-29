@@ -225,6 +225,9 @@
 .PARAMETER KeepScratch
     Leave the extracted working copy under build\worldasset\ instead of
     removing it.
+
+.PARAMETER WorkDir
+    Writable scratch and stamp directory. Defaults to build\worldasset\.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -237,9 +240,11 @@ param(
     [switch]$Props,
     [switch]$Player,
     [switch]$All,
+    [switch]$ProgressProtocol,
     [string]$Level,
     [string]$XblaArchive,
     [string]$Out,
+    [string]$WorkDir,
     [switch]$Force,
     [switch]$SelfTest,
     [switch]$KeepScratch,
@@ -250,6 +255,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $WorkDir) { $WorkDir = Join-Path $repo 'build\worldasset' }
 
 $python = $env:SL_PYTHON
 if (-not $python) { $python = Join-Path $repo '.venv\Scripts\python.exe' }
@@ -440,7 +446,7 @@ if (-not (Test-Path -LiteralPath $XblaArchive)) {
     exit 1
 }
 
-$stampDir = Join-Path $repo 'build\worldasset'
+$stampDir = $WorkDir
 # A stamp answers for the bundle in ONE output root: "current" means that
 # root's file was built from this source by these tools. The default root
 # (worldassets\) keeps build\worldasset; any other -Out gets a folder of its
@@ -451,7 +457,7 @@ $defaultOut = (Join-Path $repo 'worldassets').TrimEnd('\')
 if ($outFull -ine $defaultOut) {
     $rootKey = (Get-FileHash -InputStream ([IO.MemoryStream]::new(
                    [Text.Encoding]::UTF8.GetBytes($outFull.ToLowerInvariant()))) -Algorithm SHA256).Hash
-    $stampDir = Join-Path $repo ('build\worldasset\roots\' + $rootKey.Substring(0, 16).ToLowerInvariant())
+    $stampDir = Join-Path $WorkDir ('roots\' + $rootKey.Substring(0, 16).ToLowerInvariant())
 }
 
 # A bundle whose source is the one it was built from is already current. The
@@ -558,13 +564,27 @@ if ($All) {
                     (@($plan.absent_skydomes) -join ' '))
     }
 }
+if ($ProgressProtocol -and -not $All) {
+    throw '-ProgressProtocol is reserved for the full installer conversion.'
+}
+$progressTotal = 1 + $targets.Count + $stageList.Count + 1
+$targetProgress = 0
+if ($ProgressProtocol) {
+    Write-Output "SL_PROGRESS|1|$progressTotal|Preparing world scenery|$($targets.Count) scenery pieces, then $($stageList.Count) missions."
+}
 
 $done = New-Object System.Collections.Generic.List[string]
+$sceneryStarted = Get-Date
 foreach ($t in $targets) {
     $class = $t.Class
     $item  = $t.Item
     $outFile   = Join-Path $Out "xbla\$class\$item.slwa"
     $stampFile = Join-Path $stampDir "$class-$item.stamp"
+    if ($ProgressProtocol) {
+        $position = 1 + $targetProgress
+        $nextTarget = $targetProgress + 1
+        Write-Output "SL_PROGRESS|$position|$progressTotal|Scenery $nextTarget of $($targets.Count): $class $item|Reading and converting this piece."
+    }
 
     if (-not $Force -and (Test-Path -LiteralPath $outFile) -and (Test-Path -LiteralPath $stampFile) -and
         ((Get-Content -Raw -LiteralPath $stampFile).Trim() -eq $stampNow)) {
@@ -572,6 +592,11 @@ foreach ($t in $targets) {
         Write-Host "  $class/$item : source unchanged (sha256 verified) and current - nothing to do."
         Write-Host '                Pass -Force to convert it again anyway.'
         $done.Add("$class/$item|$outFile")
+        if ($ProgressProtocol) {
+            $targetProgress++
+            $position = 1 + $targetProgress
+            Write-Output "SL_PROGRESS|$position|$progressTotal|Scenery $targetProgress of $($targets.Count) ready|This piece was already prepared."
+        }
         continue
     }
 
@@ -590,7 +615,7 @@ foreach ($t in $targets) {
         exit 1
     }
 
-    $scratch = Join-Path $repo "build\worldasset\$class-$item"
+    $scratch = Join-Path $WorkDir "$class-$item"
     New-Item -ItemType Directory -Force -Path $scratch | Out-Null
     $list = Join-Path $stampDir "include-$class-$item.txt"
     ($wanted | Sort-Object -Unique) | Set-Content -LiteralPath $list -Encoding ascii
@@ -621,6 +646,21 @@ foreach ($t in $targets) {
     }
     Set-Content -LiteralPath $stampFile -Encoding ascii -Value $stampNow
     $done.Add("$class/$item|$outFile")
+    if ($ProgressProtocol) {
+        $targetProgress++
+        $position = 1 + $targetProgress
+        $hint = 'Continuing with the next piece.'
+        if ($targetProgress -ge 3 -and $targetProgress -lt $targets.Count) {
+            $elapsed = ((Get-Date) - $sceneryStarted).TotalMinutes
+            $remaining = [math]::Ceiling($elapsed * ($targets.Count - $targetProgress) / $targetProgress)
+            if ($remaining -lt 1) {
+                $hint = 'Less than a minute estimated for remaining scenery; missions follow.'
+            } else {
+                $hint = "Roughly $remaining min for remaining scenery; missions follow."
+            }
+        }
+        Write-Output "SL_PROGRESS|$position|$progressTotal|Scenery $targetProgress of $($targets.Count) ready|$hint"
+    }
 }
 
 # ---- #70 CHARACTERS ---------------------------------------------------------
@@ -643,8 +683,13 @@ if ($Characters -or $Player -or $Props) {
 # plan in the runtime table's order. Each step below is the same call a
 # single-stage run makes.
 $stageNo = 0
+$stageStarted = Get-Date
 foreach ($lv in $stageList) {
     $stageNo++
+    if ($ProgressProtocol) {
+        $position = 1 + $targets.Count + $stageNo - 1
+        Write-Output "SL_PROGRESS|$position|$progressTotal|Mission $stageNo of $($stageList.Count): $lv|Preparing characters, equipment and props."
+    }
     if ($All) {
         Write-Host ''
         Write-Host ("==== [{0}/{1}] {2}" -f $stageNo, $stageList.Count, $lv)
@@ -714,6 +759,28 @@ foreach ($lv in $stageList) {
             $stageFailures.Add("$lv props (exit $LASTEXITCODE)")
         }
     }
+    if ($ProgressProtocol) {
+        $position = 1 + $targets.Count + $stageNo
+        $hint = 'Calculating time remaining.'
+        if ($stageNo -eq $stageList.Count) {
+            $hint = 'Finishing environment colors.'
+        }
+        if ($stageNo -ge 3 -and $stageNo -lt $stageList.Count) {
+            $elapsed = ((Get-Date) - $stageStarted).TotalMinutes
+            $remaining = [math]::Ceiling($elapsed * ($stageList.Count - $stageNo) / $stageNo)
+            if ($remaining -lt 1) {
+                $hint = 'Less than a minute estimated for the remaining missions.'
+            } else {
+                $hint = "Roughly $remaining min for the remaining missions; this estimate can change."
+            }
+        }
+        Write-Output "SL_PROGRESS|$position|$progressTotal|Mission $stageNo of $($stageList.Count) complete|$hint"
+    }
+}
+
+if ($ProgressProtocol) {
+    $position = 1 + $targets.Count + $stageList.Count
+    Write-Output "SL_PROGRESS|$position|$progressTotal|Finishing environment colors|Final conversion step."
 }
 
 # ---- #68 THE REMASTER'S STAGE FOG ------------------------------------------
@@ -749,7 +816,7 @@ if ($DamBackground -or $Background) {
             Write-Host '                expected; the replacement background draws without the'
             Write-Host "                remaster's stage fog."
         } else {
-            $envScratch = Join-Path $repo 'build\worldasset\environment'
+            $envScratch = Join-Path $WorkDir 'environment'
             New-Item -ItemType Directory -Force -Path $envScratch | Out-Null
             & $sz x $XblaArchive "-o$envScratch" $exes[0] -y -bso0 -bsp0 | Out-Null
             $xex = Join-Path $envScratch $exes[0]
@@ -793,6 +860,9 @@ if ($All) {
         foreach ($f in $stageFailures) { Write-Host "    $f" }
         Write-Host ''
         exit 1
+    }
+    if ($ProgressProtocol) {
+        Write-Output "SL_PROGRESS|$progressTotal|$progressTotal|XBLA artwork ready|Finishing setup."
     }
     Write-Host '  Every step finished cleanly.'
     Write-Host ''

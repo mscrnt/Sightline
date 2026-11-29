@@ -126,6 +126,16 @@ if (Test-Path -LiteralPath (Join-Path $OutDir 'stage')) { Remove-Item -Recurse -
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'sightline.exe')
+# The authoritative build keeps -g for diagnosis. Debug symbols embed the
+# checkout's absolute path and do not belong in a player package. Strip only
+# the staged copy, before the import walk, file census and ROM-free scan.
+$strip = Join-Path $mingwBin 'strip.exe'
+if (-not (Test-Path -LiteralPath $strip -PathType Leaf)) {
+    Write-Host 'package-release: no strip.exe beside objdump.exe; refusing to ship debug paths.'
+    exit 1
+}
+& $strip --strip-debug (Join-Path $stage 'sightline.exe')
+if ($LASTEXITCODE -ne 0) { Write-Host 'package-release: strip of staged game failed.'; exit 1 }
 
 # DLLs: transitive PE import walk; non-system = a file of that name in build\win32 or mingw32\bin
 $queue = New-Object System.Collections.Generic.Queue[string]
@@ -205,6 +215,7 @@ if ($PublicSha)    { $lines.Add("public-commit      $PublicSha  (the sanitized e
 if ($PublicTag)    { $lines.Add("public-tag         $PublicTag") }
 $lines.Add("build-date-utc     " + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
 $lines.Add("build-type         normal (tools/windows/build.ps1, no -Demo)")
+$lines.Add("package-strip      strip.exe --strip-debug on staged sightline.exe")
 $lines.Add("toolchain-gcc      $gccVer")
 $lines.Add("toolchain-windres  $windresVer")
 $lines.Add("toolchain-sdl2     $sdlVer (SDL2.dll file version)")

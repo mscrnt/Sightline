@@ -16,10 +16,8 @@ below are historical context, not scheduled release commitments.
 decompilation, covering the **full game** — all campaign levels, all
 multiplayer maps.
 
-The next announced milestone, v0.5.0, focuses on easier installation and
-updates. Earlier AI, lighting and online-mode concepts are not scheduled
-releases. See the [player roadmap](https://github.com/users/mscrnt/projects/9)
-for the current plan.
+v0.5.0 adds easier installation and updates. Multiplayer, lighting, and AI
+plans are tracked on the [player roadmap](https://github.com/users/mscrnt/projects/9).
 
 ---
 
@@ -257,5 +255,5 @@ gets sent back rather than merged.
 
 ## Current status
 
-The current published release is v0.4.1. v0.5.0 is planned around setup and
-updates. See [ROADMAP.md](ROADMAP.md) for the current player-facing status.
+The current published release is v0.5.0. See [ROADMAP.md](ROADMAP.md) for the
+current player-facing status.
