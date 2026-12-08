@@ -22,7 +22,7 @@ matching the PPMs that romshot.py, panescope.py and sl_gfx_sdl.c all write).
     tools/native/panepixels.py --png shot.ppm shot.png       # to look at it
     tools/native/panepixels.py --grid shot.ppm grid.png      # with a ruler on it
 
-No ROM-derived pixels are written anywhere but /tmp (project rule 2).
+No ROM-derived pixels are written anywhere but /tmp; none may enter the tree.
 """
 
 from __future__ import annotations

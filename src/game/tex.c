@@ -7,6 +7,7 @@
 #include "lv.h"
 #include "image.h"
 #include "tex.h"
+#include "unk_092E50.h"
 
 s32 g_TexLutMode;
 s32 dword_CODE_bss_8008D144; // unused/padding
@@ -779,7 +780,34 @@ Gfx * texHandleType3(Gfx *DL,u32 *arg1,s32 arg2,s32 arg3,s32 arg4)
 
 const char PADDINGHACKING[4] = "";
 
+#ifndef __sgi
+/* OUTPUT BOUND, passed per call: texLoadFromGdl gives the writer a NULL bound,
+ * which leaves it exactly as before, and texLoadFromGdlBounded gives it one.
+ * The bound is an argument rather than a shared variable, so a bounded call
+ * on one thread can never bound another thread's call, and nothing has to
+ * be restored after an early return.
+ *
+ * With a bound, nothing is written at or past it. A packet that copies one
+ * record checks for one record first. A texture packet (G_NOOP) expands into
+ * at most 47 records: pipe sync 1, texture command 1, two texture loads of 9,
+ * tile sync 1, detail tile definition 4, seven LOD tiles of 3 (maxlod is a
+ * 3-bit field, image.h), and one water display-list call (the helpers are
+ * called with TRUE, which emits only gSPDisplayList). With at least
+ * SL_TEX_PACKET_MAX records left the packet is written in place. With fewer,
+ * its records are built in a SL_TEX_PACKET_MAX-record local buffer and copied
+ * only if they fit, so a room whose last packets fill its buffer exactly - the
+ * normal case when a room is reloaded into its cached size (bg.c,
+ * cur_room_totalsize) - still loads byte for byte as before. Light-fixture
+ * pointers are taken outside the buffered part, so none points into it. */
+#define SL_TEX_PACKET_MAX 64
+
+#endif
+#ifdef __sgi
 s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
+#else
+static s32 sl_texLoadFromGdlImpl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool,
+                                 Gfx *sl_tex_out_limit)
+#endif
 {
     s32         texnum;
     struct tex *tex;
@@ -820,6 +848,10 @@ s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
             case G_NOOP:
                 if (!syncEmitted)
                 {
+#ifndef __sgi
+                    if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < 1)
+                        return -1;
+#endif
                     gDPPipeSync(out++);
                     syncEmitted = TRUE;
                 }
@@ -853,6 +885,16 @@ s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
 
                 if (tex != NULL)
                 {
+#ifndef __sgi
+                    Gfx *sl_real = NULL;
+                    Gfx  sl_tmp[SL_TEX_PACKET_MAX];
+
+                    if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < SL_TEX_PACKET_MAX)
+                    {
+                        sl_real = out;
+                        out     = sl_tmp;
+                    }
+#endif
                     out          = texWriteTextureCmd(out, saved, tex, writeTexFlag);
                     writeTexFlag = FALSE;
 
@@ -984,6 +1026,19 @@ s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
                         sub_GAME_7F0CC4C8();
                     }
 
+#ifndef __sgi
+                    if (sl_real != NULL)
+                    {
+                        s32 sl_n = (s32) (out - sl_tmp);
+                        s32 sl_i;
+
+                        if (sl_n < 0 || sl_n > SL_TEX_PACKET_MAX || sl_n > sl_tex_out_limit - sl_real)
+                            return -1;
+                        for (sl_i = 0; sl_i < sl_n; sl_i++)
+                            sl_real[sl_i] = sl_tmp[sl_i];
+                        out = sl_real + sl_n;
+                    }
+#endif
                     if (check_if_imageID_is_light(texnum))
                     {
                         lightFixtureEntryBegin(out);
@@ -995,18 +1050,30 @@ s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
                 break;
 
             case G_RDPPIPESYNC:
+#ifndef __sgi
+                if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < 1)
+                    return -1;
+#endif
                 syncEmitted = TRUE;
                 *(out++)    = *(in++);
                 break;
 
             case 0xb1:
             case 0xbf:
+#ifndef __sgi
+                if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < 1)
+                    return -1;
+#endif
                 writeTexFlag = TRUE;
                 syncEmitted  = FALSE;
                 *(out++)     = *(in++);
                 break;
 
             case 0xbb:
+#ifndef __sgi
+                if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < 1)
+                    return -1;
+#endif
                 saved        = out;
                 writeTexFlag = FALSE;
                 *(out++)     = *(in++);
@@ -1021,16 +1088,28 @@ s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
                     }
                     else
                     {
+#ifndef __sgi
+                        if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < 1)
+                            return -1;
+#endif
                         *(out++) = *(in++);
                     }
                 }
                 else
                 {
+#ifndef __sgi
+                    if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < 1)
+                        return -1;
+#endif
                     *(out++) = *(in++);
                 }
                 break;
 
             default:
+#ifndef __sgi
+                if (sl_tex_out_limit != NULL && sl_tex_out_limit - out < 1)
+                    return -1;
+#endif
                 *(out++) = *(in++);
                 break;
         }
@@ -1043,8 +1122,32 @@ s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
         lightFixtureEntryEnd(out);
     }
 
-    return ((s32)out) - ((s32)dst);
+    /* Both pointers refer to the same output display-list buffer.  Convert
+     * their distance to bytes without narrowing either host address. */
+    return (s32)((u8 *)out - (u8 *)dst);
 }
+#ifndef __sgi
+
+/* texLoadFromGdl with its output held inside dst[0 .. capacity) bytes: returns
+ * the bytes written, or -1 when the output would not fit, having written
+ * nothing at or past dst + capacity. capacity is rounded down to whole Gfx
+ * records. A failed call leaves the bytes it wrote inside the bound, as the
+ * unbounded writer does on its own failure paths; the caller discards the
+ * buffer on -1. */
+s32 texLoadFromGdlBounded(Gfx *src, s32 srcsize, Gfx *dst, s32 capacity, void *texpool)
+{
+    if (dst == NULL || capacity < 0)
+        return -1;
+    return sl_texLoadFromGdlImpl(src, srcsize, dst, texpool,
+                                 dst + ((u32) capacity / (u32) sizeof(Gfx)));
+}
+
+/* The unbounded entry every other caller uses (models, Win32 rooms). */
+s32 texLoadFromGdl(Gfx *src, s32 srcsize, Gfx *dst, void *texpool)
+{
+    return sl_texLoadFromGdlImpl(src, srcsize, dst, texpool, NULL);
+}
+#endif
 
 
 /***

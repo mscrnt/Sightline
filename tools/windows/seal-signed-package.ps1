@@ -7,11 +7,17 @@
     verifies the signed game, writes a fresh file census for the signed bytes,
     validates the result, and creates a new ZIP and SHA-256 file. It never
     overwrites the unsigned package or an existing sealed output.
+
+    -Architecture has no default: x86 seals Sightline-vX.Y.Z-win32 and x64
+    seals Sightline-vX.Y.Z-win64. Every .exe and .dll of the signed package is
+    checked against it before any output is created, and both validations of
+    the sealed result run with it.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$SignedPackageDir,
     [Parameter(Mandatory = $true)][string]$Version,
+    [Parameter(Mandatory = $true)][ValidateSet('x86', 'x64')][string]$Architecture,
     [Parameter(Mandatory = $true)][string]$Rom,
     [Parameter(Mandatory = $true)][string]$ExpectedPublisherSubject,
     [Parameter(Mandatory = $true)][string]$ExpectedProfileEkuOid,
@@ -21,8 +27,11 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be X.Y.Z.' }
 $source = (Resolve-Path -LiteralPath $SignedPackageDir).ProviderPath.TrimEnd('\')
-$name = "Sightline-v$Version-win32"
-if ((Split-Path -Leaf $source) -cne $name) { throw 'Package directory name and version differ.' }
+$packageArch = if ($Architecture -eq 'x64') { 'win64' } else { 'win32' }
+$name = "Sightline-v$Version-$packageArch"
+if ((Split-Path -Leaf $source) -cne $name) {
+    throw "Package directory '$(Split-Path -Leaf $source)' does not match version $Version and architecture $Architecture (expected '$name')."
+}
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $build = (Resolve-Path -LiteralPath (Join-Path $repo 'build')).ProviderPath.TrimEnd('\')
 $target = [IO.Path]::GetFullPath($OutDir).TrimEnd('\')
@@ -30,6 +39,10 @@ if (-not $target.StartsWith($build + '\', [StringComparison]::OrdinalIgnoreCase)
     throw 'Sealed output must be inside this repository build directory.'
 }
 if (Test-Path -LiteralPath $target) { throw 'Sealed output already exists; choose a fresh directory.' }
+
+$validator = Join-Path $PSScriptRoot 'validate-package.ps1'
+& $validator -Path $source -Architecture $Architecture -ImageOnly
+if ($LASTEXITCODE -ne 0) { throw "Signed package holds an image that is not $Architecture; refusing to seal." }
 
 & (Join-Path $PSScriptRoot 'verify-release-signatures.ps1') `
     -Path (Join-Path $source 'sightline.exe') `
@@ -69,11 +82,10 @@ $census.Add(('(this file)  {0,10}  VERSION.txt' -f ''))
 [IO.File]::WriteAllText((Join-Path $stage 'VERSION.txt'),
     (($census -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
 
-$validator = Join-Path $PSScriptRoot 'validate-package.ps1'
-& $validator -Path $stage -Version $Version -Rom $Rom
+& $validator -Path $stage -Version $Version -Architecture $Architecture -Rom $Rom
 if ($LASTEXITCODE -ne 0) { throw 'Signed stage failed package validation.' }
 Compress-Archive -LiteralPath $stage -DestinationPath $zip -CompressionLevel Optimal
-& $validator -Path $zip -Version $Version -Rom $Rom
+& $validator -Path $zip -Version $Version -Architecture $Architecture -Rom $Rom
 if ($LASTEXITCODE -ne 0) { throw 'Signed ZIP failed package validation.' }
 $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText($shaFile, "$zipHash  $name.zip`n", (New-Object Text.UTF8Encoding($false)))

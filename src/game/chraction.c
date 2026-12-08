@@ -154,7 +154,7 @@ PadRecord * chrlvGetPatrolStepPad             (ChrRecord *self, s32 numsteps);
 
 // unknown type for arg1, reads offsets 0x30,0x34,0x40,0x44
 // arg2 is only used to compare to zero, either flag or pointer
-void chrlvUpdateAimendbackShoulders           (ChrRecord *, void *, s32, s32, f32);
+void chrlvUpdateAimendbackShoulders           (ChrRecord *, struct weapon_firing_animation_table *, s32, s32, f32);
 
 
 // end forward declarations
@@ -325,9 +325,16 @@ u32 weaponIsOneHanded(PropRecord *arg0)
 {
     if (arg0 != NULL)
     {
+#ifdef _WIN64
+        /* The old ChrRecord byte-array alias reached WeaponObjRecord.weaponnum
+         * at offset 0x80 only when host pointers were 32-bit. */
+        return bondwalkItemCheckBitflags(arg0->weapon->weaponnum,
+                                         WEAPONSTATBITFLAG_ONLY_1_HANDED);
+#else
         ChrRecord *v = (ChrRecord*)arg0->voidp;
 
         return bondwalkItemCheckBitflags(v->act_bytes.padding[84], WEAPONSTATBITFLAG_ONLY_1_HANDED);
+#endif
     }
 
     return 0U;
@@ -489,9 +496,17 @@ void chrlvKneelingAnimationRelated(ChrRecord *self)
         self->act_stand.wallcount = (randomGetNext() % 120) + 180;
         self->sleep = 0;
 
+#ifdef _WIN64
+        if (objecthandlerGetModelAnim(self->model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_fire_kneel_forward_one_handed_weapon_slow))
+#else
         if ((s32)objecthandlerGetModelAnim(self->model) == (s32)&ANIM_DATA_fire_kneel_forward_one_handed_weapon_slow + (s32)&ptr_animation_table->data)
+#endif
         {
+#ifdef _WIN64
+            modelSetAnimation(self->model, sl_anim_from_offset((uintptr_t)&ANIM_DATA_fire_kneel_forward_one_handed_weapon_slow), (s32) self->model->gunhand, 109.0f, chrlvGetGuard007SpeedRating(self, 0.5f, 0.8f), 16.0f);
+#else
             modelSetAnimation(self->model, (struct ModelAnimation*)((s32)&ANIM_DATA_fire_kneel_forward_one_handed_weapon_slow + (s32)&ptr_animation_table->data), (s32) self->model->gunhand, 109.0f, chrlvGetGuard007SpeedRating(self, 0.5f, 0.8f), 16.0f);
+#endif
             modelSetAnimEndFrame(self->model, 140.0f);
         }
         else
@@ -1221,19 +1236,32 @@ void chrlvInitActAttack(ChrRecord *self, struct anim_group_info **arg1, s32 arg2
     // Something like:
     //     &arg1[anim_index]->table[next_anim]
     //     arg1[anim_index]->table + next_anim
+#ifdef _WIN64
+    panim_float = &(*arg1[anim_index]->table)[next_anim];
+#else
     panim_float = (struct weapon_firing_animation_table *)(
             (s32)arg1[anim_index]->table + (s32)((s32)next_anim * (s32)sizeof(struct weapon_firing_animation_table))
         );
+#endif
 
+#ifdef _WIN64
+    if ((self->chrflags & CHRSTART_FORCENOBLOOD)
+        && panim_float->anim.anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_fire_hip))
+#else
     if ((self->chrflags & CHRSTART_FORCENOBLOOD)
         && ((s32)panim_float->anim.anim == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_fire_hip]))
+#endif
     {
         // should be:
         //     panim_float = &arg1[anim_index]->table[(next_anim + 1) % len]
         // where `len = arg1[anim_index]->len`
+#ifdef _WIN64
+        panim_float = &(*arg1[anim_index]->table)[(next_anim + 1) % arg1[anim_index]->len];
+#else
         panim_float = (struct weapon_firing_animation_table *)(
             (s32)arg1[anim_index]->table + (s32)(((next_anim + 1) % arg1[anim_index]->len) * (s32)sizeof(struct weapon_firing_animation_table))
         );
+#endif
     }
 
     for (i=0; i<2; i++)
@@ -1565,7 +1593,7 @@ void chrlvInitActAttackWalk(ChrRecord *chr, s32 arg1)
     }
     else if (weaponIsOneHanded(left) || weaponIsOneHanded(right))
     {
-        sp78 = (s32)left != 0;
+        sp78 = (SL_HOST_ADDR)left != 0;
 
         if (arg1)
         {
@@ -1587,7 +1615,7 @@ void chrlvInitActAttackWalk(ChrRecord *chr, s32 arg1)
     }
     else
     {
-        sp78 = (s32)left != 0;
+        sp78 = (SL_HOST_ADDR)left != 0;
 
         if (arg1)
         {
@@ -1706,7 +1734,7 @@ void chrlvInitActAttackRoll(ChrRecord *chr, GUNHAND side)
         }
         else
         {
-            sp7C = (s32)right_2 == 0;
+            sp7C = (SL_HOST_ADDR)right_2 == 0;
             sp78 = 1;
             sp64.p[1] = sp7C;
             sp64.p[0] = sp7C == 0;
@@ -1714,14 +1742,14 @@ void chrlvInitActAttackRoll(ChrRecord *chr, GUNHAND side)
     }
     else if (weaponIsOneHanded(left) || weaponIsOneHanded(right))
     {
-        sp7C = (s32)left != 0;
+        sp7C = (SL_HOST_ADDR)left != 0;
         sp78 = 1;
         sp64.p[1] = sp7C;
         sp64.p[0] = sp7C == 0;
     }
     else
     {
-        sp7C = (s32)left != 0;
+        sp7C = (SL_HOST_ADDR)left != 0;
         sp64.p[1] = sp7C;
         sp64.p[0] = sp7C == 0;
     }
@@ -2158,7 +2186,11 @@ void triggered_on_shot_hit(ChrRecord *self, coord3d *arg1, f32 arg2, s32 req_ani
 
                     modelSetAnimationWithMerge(model, struck_anib->struck_anim, struck_anib->flip, 0.0f, struck_anib->speed, 16.0f, flag1 == 0);
 
+#ifdef _WIN64
+                    if (struck_anib->struck_anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_death_neck) && ((randomGetNext() % (u32)0x64) != 0))
+#else
                     if ((s32)struck_anib->struck_anim == ((s32)&ptr_animation_table->data[(s32)&ANIM_DATA_death_neck]) && ((randomGetNext() % (u32)0x64) != 0))
+#endif
                     {
                         modelSetAnimEndFrame(model, 241.0f);
                     }
@@ -2206,7 +2238,11 @@ void triggered_on_shot_hit(ChrRecord *self, coord3d *arg1, f32 arg2, s32 req_ani
 
                 if ((randomGetNext() & 1) != 0)
                 {
+#ifdef _WIN64
+                    sp80 = (u8 *)sl_anim_from_offset((uintptr_t)&ANIM_DATA_hit_butt_long);
+#else
                     sp80 = &ptr_animation_table->data[(s32)&ANIM_DATA_hit_butt_long];
+#endif
                     modelSetAnimationWithMerge(model, sp80, randomGetNext() & 1, 10.f, 0.5f, 16.0f, flag1 == 0);
 
                     if (sp54 < 2U)
@@ -2224,7 +2260,11 @@ void triggered_on_shot_hit(ChrRecord *self, coord3d *arg1, f32 arg2, s32 req_ani
                 }
                 else
                 {
+#ifdef _WIN64
+                    sp80 = (u8 *)sl_anim_from_offset((uintptr_t)&ANIM_DATA_hit_butt_short);
+#else
                     sp80 = &ptr_animation_table->data[(s32)&ANIM_DATA_hit_butt_short];
+#endif
                     modelSetAnimationWithMerge(model, sp80, randomGetNext() & 1, 0.0f, 0.5f, 16.0f, flag1 == 0);
 
                     if (sp54 < 2U)
@@ -2257,11 +2297,11 @@ void triggered_on_shot_hit(ChrRecord *self, coord3d *arg1, f32 arg2, s32 req_ani
                     another_flag = 1;
                     something_ani = &g_HitReactionTable[animation_something_index];
 
-                    if (((s32)&g_HitReactionTable[9] == (s32)something_ani) && (temp_left != NULL))
+                    if (((SL_HOST_ADDR)&g_HitReactionTable[9] == (SL_HOST_ADDR)something_ani) && (temp_left != NULL))
                     {
                         animation_something_index = 10;
                     }
-                    else if (((s32)&g_HitReactionTable[12] == (s32)something_ani) && (temp_right != NULL))
+                    else if (((SL_HOST_ADDR)&g_HitReactionTable[12] == (SL_HOST_ADDR)something_ani) && (temp_right != NULL))
                     {
                         animation_something_index = 13;
                     }
@@ -2285,7 +2325,11 @@ void triggered_on_shot_hit(ChrRecord *self, coord3d *arg1, f32 arg2, s32 req_ani
                     }
                     else
                     {
+#ifdef _WIN64
+                        modelSetAnimEndFrame(model, chrlvGetGuard007ArghRating(self, (f32)(struck_ani->struck_anim->unk04 - 1), 8.0f));
+#else
                         modelSetAnimEndFrame(model, chrlvGetGuard007ArghRating(self, (f32)((s32)((u16*)struck_ani->struck_anim)[2] - (s32)1), 8.0f));
+#endif
                     }
                 }
             }
@@ -2772,7 +2816,11 @@ s32 chrlvExplosionDamage(ChrRecord *self, coord3d *arg1, f32 damage, s32 arg3)
 
         modelSetAnimation(
             self_model,
+#ifdef _WIN64
+            sl_anim_from_offset((uintptr_t)sp38->anonymous_0),
+#else
             (struct ModelAnimation *) ((s32)sp38->anonymous_0 + (s32)&ptr_animation_table->data),
+#endif
             sp38->anonymous_1,
             sp38->anonymous_3,
             sp38->anonymous_2,
@@ -3023,6 +3071,40 @@ f32 chrlvModelScaleAnimationRelated(ChrRecord *self)
 {
     f32 scale_factor = D_80030984;
 
+#ifdef _WIN64
+    ModelAnimation *anim = objecthandlerGetModelAnim(self->model);
+
+    /* The x64 table is decoded into host objects, so wire offsets cannot be
+     * compared with its animation pointers directly. */
+    if (anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_sprinting))
+    {
+        scale_factor = D_8003098C;
+    }
+    else if (anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_running))
+    {
+        scale_factor = D_80030988;
+    }
+    else if (anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_sprinting_one_handed_weapon))
+    {
+        scale_factor = D_80030998;
+    }
+    else if (anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_running_one_handed_weapon))
+    {
+        scale_factor = D_80030994;
+    }
+    else if (anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_walking_unarmed))
+    {
+        scale_factor = D_80030990;
+    }
+    else if (anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_running_female))
+    {
+        scale_factor = D_800309A0;
+    }
+    else if (anim == sl_anim_from_offset((uintptr_t)&ANIM_DATA_walking_female))
+    {
+        scale_factor = D_8003099C;
+    }
+#else
     if ((s32)objecthandlerGetModelAnim(self->model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_sprinting])
     {
         scale_factor = D_8003098C;
@@ -3057,6 +3139,7 @@ f32 chrlvModelScaleAnimationRelated(ChrRecord *self)
     {
         scale_factor = D_8003099C;
     }
+#endif
 
     return self->model->scale * scale_factor * 9.999999f;
 }
@@ -3568,13 +3651,13 @@ void get_sound_at_range(ChrRecord *self, s32 arg1, s32 arg2)
         {
             t = 0;
             flag = t;
-            ani_arg = (s32)left != 0;
+            ani_arg = (SL_HOST_ADDR)left != 0;
         }
         else
         {
             t = 1;
             flag = t;
-            ani_arg = (s32)left != 0;
+            ani_arg = (SL_HOST_ADDR)left != 0;
         }
     }
 
@@ -3637,7 +3720,13 @@ void get_sound_at_range(ChrRecord *self, s32 arg1, s32 arg2)
 */
 void play_hit_soundeffect_and_proper_volume( ChrRecord *self)
 {
+#ifdef _WIN64
+    /* The byte overlay reaches act_gopos.unk59 only in the 32-bit layout.
+     * Native pointers widen the waypoint fields before it. */
+    get_sound_at_range(self, self->act_gopos.unk59, c_item_entries[self->bodynum].isMale);
+#else
     get_sound_at_range(self, self->act_ubytes.padding[45], c_item_entries[self->bodynum].isMale);
+#endif
 }
 
 
@@ -3739,13 +3828,13 @@ void chrlvWalkingAnimationRelated(ChrRecord *self)
         {
             t = 0;
             flag = t;
-            ani_arg = (s32)left != 0;
+            ani_arg = (SL_HOST_ADDR)left != 0;
         }
         else
         {
             t = 1;
             flag = t;
-            ani_arg = (s32)left != 0;
+            ani_arg = (SL_HOST_ADDR)left != 0;
         }
     }
 
@@ -4900,6 +4989,7 @@ bool chrGoToPad(ChrRecord *self, s32 padid, SPEED speed)
 /**
  * Address 0x7F02AD54.
 */
+#ifdef __sgi
 bool if_actor_able_set_on_path(ChrRecord *self, s32 pathid)
 {
     if (pathid && chrIsNotDeadOrShot(self))
@@ -4910,6 +5000,27 @@ bool if_actor_able_set_on_path(ChrRecord *self, s32 pathid)
 
     return FALSE;
 }
+#else
+/* PathRecord and struct patrol_path declare the same setup path-table
+ * record ("Paths/path dissection.txt": an address, then four bytes), so
+ * the record is handed on as itself. The check below keeps the two
+ * declarations from drifting apart. */
+typedef char sl_patrol_path_is_path_record[
+    (sizeof(PathRecord) == sizeof(struct patrol_path)
+     && __builtin_offsetof(PathRecord, waypoints) == __builtin_offsetof(struct patrol_path, data)
+     && __builtin_offsetof(PathRecord, len) == __builtin_offsetof(struct patrol_path, len)) ? 1 : -1];
+
+bool if_actor_able_set_on_path(ChrRecord *self, PathRecord *path)
+{
+    if (path && chrIsNotDeadOrShot(self))
+    {
+        set_actor_on_path(self, (struct patrol_path *) path);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+#endif
 
 
 
@@ -4993,7 +5104,11 @@ void chrlvTickStand(ChrRecord *self)
                     modelSetAnimation(
                         self->model,
                         // awkward fix: addu instruction is backwards
+#ifdef _WIN64
+                        sl_anim_from_offset((uintptr_t)&ANIM_DATA_walking_unarmed),
+#else
                         (struct ModelAnimation *)((s32)&ANIM_DATA_walking_unarmed + (s32)&ptr_animation_table->data),
+#endif
                         i,
                         0.0f,
                         0.5f,
@@ -5001,14 +5116,22 @@ void chrlvTickStand(ChrRecord *self)
 
                     modelSetAnimEndFrame(
                         self->model,
+#ifdef _WIN64
+                        sl_anim_from_offset((uintptr_t)&ANIM_DATA_walking_unarmed)->unk04 - 1);
+#else
                         (((u16*)((s32)&ANIM_DATA_walking_unarmed + (s32)&ptr_animation_table->data))[2] - 1));
+#endif
                 }
                 else if ((right != NULL) || (left != NULL))
                 {
                     modelSetAnimation(
                         self->model,
                         // awkward fix: addu instruction is backwards
+#ifdef _WIN64
+                        sl_anim_from_offset((uintptr_t)&ANIM_DATA_walking),
+#else
                         (struct ModelAnimation *)((s32)&ANIM_DATA_walking + (s32)&ptr_animation_table->data),
+#endif
                         left != NULL,
                         0.0f,
                         0.5f,
@@ -5016,7 +5139,11 @@ void chrlvTickStand(ChrRecord *self)
 
                     modelSetAnimEndFrame(
                         self->model,
+#ifdef _WIN64
+                        sl_anim_from_offset((uintptr_t)&ANIM_DATA_walking)->unk04 - 1);
+#else
                         (((u16*)((s32)&ANIM_DATA_walking + (s32)&ptr_animation_table->data))[2] - 1));
+#endif
                 }
             }
             else if (self->act_stand.face_entitytype & 0x10)
@@ -5161,7 +5288,11 @@ void chrlvTickAnim(ChrRecord *self)
     }
 
     if (
+#ifdef _WIN64
+        (objecthandlerGetModelAnim(self->model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_sneeze))
+#else
         ((s32)objecthandlerGetModelAnim(self->model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_sneeze])
+#endif
         && (modelGetAnimFrame(self->model) >= 42.0f)
         && !(self->chrflags & CHRFLAG_02000000)
        )
@@ -5194,7 +5325,11 @@ void chrlvTickSurrender(ChrRecord *self)
         model = self->model;
         self->sleep = 0x10;
 
+#ifdef _WIN64
+        if ((objecthandlerGetModelAnim(model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_surrendering_armed_drop_weapon))
+#else
         if (((s32)objecthandlerGetModelAnim(model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_surrendering_armed_drop_weapon])
+#endif
             && (modelGetAnimFrame(model) >= 80.0f))
         {
             coord3d sp30 = D_80030A44;
@@ -5364,17 +5499,33 @@ void chrlvTickDie(ChrRecord *self)
 
     if (modelGetAnimFrame(model) >= modelGetAnimEndFrame(model))
     {
+#ifdef _WIN64
+        if (objecthandlerGetModelAnim(model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_death_left_leg))
+#else
         if ((s32)objecthandlerGetModelAnim(model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_death_left_leg])
+#endif
         {
             modelSetAnimation(
                 model,
+#ifdef _WIN64
+                sl_anim_from_offset((uintptr_t)&ANIM_DATA_jump_backwards),
+#else
                 (void*)((s32)&ANIM_DATA_jump_backwards + (s32)&ptr_animation_table->data),
+#endif
                 objecthandlerGetModelGunhand(model) == 0,
                 50.0f,
                 0.3f,
+#ifdef _WIN64
+                (sl_anim_from_offset((uintptr_t)&ANIM_DATA_jump_backwards)->unk04 - 1.0f) - 50.0f);
+#else
                 (((u16*)((s32)&ANIM_DATA_jump_backwards + (s32)&ptr_animation_table->data))[2] - 1.0f) - 50.0f);
+#endif
 
+#ifdef _WIN64
+            modelSetAnimSpeed(model, 0.5f, (sl_anim_from_offset((uintptr_t)&ANIM_DATA_jump_backwards)->unk04 - 1.0f) - 50.0f);
+#else
             modelSetAnimSpeed(model, 0.5f, (((u16*)((s32)&ANIM_DATA_jump_backwards + (s32)&ptr_animation_table->data))[2] - 1.0f) - 50.0f);
+#endif
 
             return;
         }
@@ -5399,7 +5550,11 @@ void chrlvTickArgh(ChrRecord *self)
     {
         chrlvSetTargetToPlayer(self);
 
+#ifdef _WIN64
+        if (objecthandlerGetModelAnim(model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_death_left_leg))
+#else
         if ((s32)objecthandlerGetModelAnim(model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_death_left_leg])
+#endif
         {
             chrlvIdleAnimationRelated7F023E14(self, 26.0f);
         }
@@ -5529,11 +5684,19 @@ void chrlvTickSurprised(ChrRecord *self)
 
     if (modelGetAnimFrame(model) >= modelGetAnimEndFrame(model))
     {
+#ifdef _WIN64
+        if (objecthandlerGetModelAnim(model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_surrendering_armed))
+#else
         if ((s32)objecthandlerGetModelAnim(model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_surrendering_armed])
+#endif
         {
             chrlvIdleAnimationRelated7F023E14(self, 26.0f);
         }
+#ifdef _WIN64
+        else if (objecthandlerGetModelAnim(model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_spotting_bond))
+#else
         else if ((s32)objecthandlerGetModelAnim(model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_spotting_bond])
+#endif
         {
             chrlvIdleAnimationRelated7F023E14(self, 26.0f);
         }
@@ -6120,7 +6283,7 @@ s32 chrlvUpdateAimendsideback(ChrRecord *self, struct weapon_firing_animation_ta
  *
  * Address 0x7F02D048.
 */
-void chrlvUpdateAimendbackShoulders(ChrRecord *self, void *arg1, s32 same, s32 swap, f32 next)
+void chrlvUpdateAimendbackShoulders(ChrRecord *self, struct weapon_firing_animation_table *arg1, s32 same, s32 swap, f32 next)
 {
     f32 next_lshoulder;
     f32 next_rshoulder;
@@ -6132,25 +6295,25 @@ void chrlvUpdateAimendbackShoulders(ChrRecord *self, void *arg1, s32 same, s32 s
 
     if (arg1 != NULL)
     {
-        if (((f32*)arg1)[12] < next)
+        if (arg1->max_up < next)
         {
-            next_aimendback = next - ((f32*)arg1)[12];
-            next_lshoulder = ((f32*)arg1)[12];
+            next_aimendback = next - arg1->max_up;
+            next_lshoulder = arg1->max_up;
         }
 
-        else if (next < ((f32*)arg1)[13])
+        else if (next < arg1->max_down)
         {
-            next_aimendback = next - ((f32*)arg1)[13];
-            next_lshoulder = ((f32*)arg1)[13];
+            next_aimendback = next - arg1->max_down;
+            next_lshoulder = arg1->max_down;
         }
 
         if (next_lshoulder > 0.0f)
         {
-            next_rshoulder = ((f32*)arg1)[16] * next_lshoulder;
+            next_rshoulder = arg1->free_arm_frac_up * next_lshoulder;
         }
         else
         {
-            next_rshoulder = ((f32*)arg1)[17] * next_lshoulder;
+            next_rshoulder = arg1->free_arm_frac_down * next_lshoulder;
         }
     }
 
@@ -8054,7 +8217,11 @@ void chrlvTickRunPos(ChrRecord *self)
 
         sp2C = D_80030988;
 
+#ifdef _WIN64
+        if (objecthandlerGetModelAnim(self_model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_running_one_handed_weapon))
+#else
         if ((s32)objecthandlerGetModelAnim(self_model) == (s32)&ptr_animation_table->data[(s32)&ANIM_DATA_running_one_handed_weapon])
+#endif
         {
             sp2C = D_80030994;
         }
@@ -9029,9 +9196,15 @@ void chrlvTravelTick(ChrRecord *self, coord3d *arg1, StandTile *arg2, struct way
                     doorsChooseSwingDirection(self_prop, phi_s3->door);
                     doorActivate(phi_s3->door, 1);
 
+#ifdef _WIN64
+                    if (((self->hidden & CHRHIDDEN_OFFSCREEN_PATROL) == 0)
+                        && (objecthandlerGetModelAnim(self->model) != sl_anim_from_offset((uintptr_t)&ANIM_DATA_idle_unarmed))
+                        && (objecthandlerGetModelAnim(self->model) != sl_anim_from_offset((uintptr_t)&ANIM_DATA_idle)))
+#else
                     if (((self->hidden & CHRHIDDEN_OFFSCREEN_PATROL) == 0)
                         && (objecthandlerGetModelAnim(self->model) != (struct ModelAnimation *)&ptr_animation_table->data[(s32)&ANIM_DATA_idle_unarmed])
                         && (objecthandlerGetModelAnim(self->model) != (struct ModelAnimation *)&ptr_animation_table->data[(s32)&ANIM_DATA_idle]))
+#endif
                     {
                         chrlvIdleAnimationRelated(self, 16.0f);
                         self->lastmoveok60 = g_GlobalTimer;
@@ -9050,8 +9223,13 @@ void chrlvTravelTick(ChrRecord *self, coord3d *arg1, StandTile *arg2, struct way
 
         if ((phi_s3 == NULL) || ((self->hidden & CHRHIDDEN_OFFSCREEN_PATROL) != 0))
         {
+#ifdef _WIN64
+            if ((objecthandlerGetModelAnim(self->model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_idle_unarmed))
+                || (objecthandlerGetModelAnim(self->model) == sl_anim_from_offset((uintptr_t)&ANIM_DATA_idle)))
+#else
             if ((objecthandlerGetModelAnim(self->model) == (struct ModelAnimation *)((s32)&ANIM_DATA_idle_unarmed + (s32)&ptr_animation_table->data))
                 || (objecthandlerGetModelAnim(self->model) == (struct ModelAnimation *)((s32)&ANIM_DATA_idle + (s32)&ptr_animation_table->data)))
+#endif
             {
                 if (self->actiontype == ACT_PATROL)
                 {

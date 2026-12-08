@@ -265,8 +265,26 @@ typedef enum WATCH_GAME_OPTIONS_INDEX {
                                   * A press applies at the next pass or frame boundary the renderer
                                   * reaches, never halfway through an open pass; nothing in the
                                   * simulation reads it. */
-/* The #56 mode rows: toggle rows with hold / toggle for their two cells. */
-#define SL_WROW_IS_MODE(k) ((k) == SL_WROW_TOGGLE_SMODE || (k) == SL_WROW_TOGGLE_CMODE)
+#define SL_WROW_TOGGLE_WHEEL 27  /* WEAPON WHEEL: off / on at the toggles' two cells, the
+                                  * SPRINT row's shape exactly ("weapon wheel" is twelve
+                                  * glyphs, inside the fourteen the toggle columns hold).
+                                  * ONE setting for the whole optional control - the held
+                                  * middle button's class ring, its WEAPONS / ITEMS tabs,
+                                  * Q double-tap return and the slow motion while the
+                                  * ring is open - through sl_weapon_wheel_enabled / _set
+                                  * (src/native/sl_settings_apply.c), which is also what
+                                  * the front end's GAMEPLAY tab calls, so the two views
+                                  * cannot disagree. It ships OFF: with it off every one
+                                  * of those paths is the one that existed before it. */
+#define SL_WROW_TOGGLE_WHEELMODE 28 /* WHEEL MODE: hold / toggle at the toggles' two
+                                  * cells, the SPRINT MODE row's shape. Inert while the
+                                  * row above is off; sl_settings.h states what each
+                                  * position means. Through sl_weapon_wheel_mode / _set,
+                                  * which the front end's GAMEPLAY tab also calls. */
+/* The #56 mode rows: toggle rows with hold / toggle for their two cells. The
+ * wheel's mode row shares the pair, so its cells read the same two words. */
+#define SL_WROW_IS_MODE(k) ((k) == SL_WROW_TOGGLE_SMODE || (k) == SL_WROW_TOGGLE_CMODE \
+                            || (k) == SL_WROW_TOGGLE_WHEELMODE)
 /* A value row of any kind: the same LEFT / RIGHT latch (a step down / up). */
 #define SL_WROW_IS_VALUE(k) ((k) == SL_WROW_VALUE_ASPECT || (k) == SL_WROW_VALUE_FOV \
                              || (k) == SL_WROW_VALUE_MSENS || (k) == SL_WROW_VALUE_SSENS \

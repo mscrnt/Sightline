@@ -21,7 +21,7 @@
  * selected_stage; the call site writes the same variables that screen's human
  * confirm writes, and nothing else.
  *
- *   SL_AUTO_ROUTE=runway   confirm the solo route through to Runway
+ *   SL_AUTO_ROUTE=runway|control   confirm the solo route to that mission
  *   SL_AUTO_ROUTE_DIFFICULTY=0|1|2   Agent / Secret Agent / 00 Agent (default 0)
  *   SL_AUTO_ROUTE_FOLDER=0|1|2|3     the save folder to select (default 0)
  *
@@ -79,7 +79,8 @@ static const struct sl_ar_route {
     int mission;
     int stage_id;
 } SL_AR_ROUTES[] = {
-    { "runway", 2, 35 }   /* SP_LEVEL_RUNWAY, LEVELID_RUNWAY */
+    { "runway", 2, 35 },  /* SP_LEVEL_RUNWAY, LEVELID_RUNWAY */
+    { "control", 15, 23 } /* SP_LEVEL_CONTROL, LEVELID_CONTROL */
 };
 #define SL_AR_ROUTE_COUNT ((int) (sizeof(SL_AR_ROUTES) / sizeof(SL_AR_ROUTES[0])))
 

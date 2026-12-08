@@ -7,6 +7,13 @@
 #include "decompress.h"
 #include "indy_comms.h"
 #include "assets/obseg/file_resource_id_enums.h"
+#ifndef __sgi
+/* DIAGNOSTIC ONLY. Records which of four paths sized the window each load was
+ * given, so the crash report and the bug mark can attribute an undersized
+ * decompression destination instead of guessing. Plain stores; no allocator or
+ * decompressor behaviour changes, and the matching build sees none of it. */
+#include "../native/sl_load_window.h"
+#endif
 
 //bss
 //800888b0
@@ -36,7 +43,11 @@ s32 file_entry_max = OBJ_INDEX_END;
 void load_resource(u8 *ptrdata, s32 bytes,  fileentry *srcfile,  resource_lookup_data_entry *lookupdata)
 {
     u8 *source;
-    u8  buffer[0x2100];
+#ifdef __sgi
+    u8 buffer[0x2100];
+#else
+    struct huft buffer[SL_RZIP_HUFT_ENTRIES];
+#endif
     s32 unused;
 
 
@@ -58,6 +69,12 @@ void load_resource(u8 *ptrdata, s32 bytes,  fileentry *srcfile,  resource_lookup
 #endif
 
         romCopy(source, srcfile->hw_address, lookupdata->rom_size);
+#ifndef __sgi
+        /* The compressed input sits INSIDE the destination window, at its end.
+         * That placement is what the zlib guard measures, so record it with the
+         * window before the inflate that may never return. */
+        sl_load_window_stream((unsigned) lookupdata->rom_size, source);
+#endif
         lookupdata->poolRemaining = decompressdata(source, ptrdata, buffer);;
 #if DEBUG
         if (result == 0)
@@ -74,7 +91,11 @@ void load_resource(u8 *ptrdata, s32 bytes,  fileentry *srcfile,  resource_lookup
 void resource_load_from_indy(u8 *ptrdata, s32 bytes,  fileentry *srcfile,  resource_lookup_data_entry *lookupdata)
 {
     u8 *pPayload;
+#ifdef __sgi
     u8 buffer[8448];
+#else
+    struct huft buffer[SL_RZIP_HUFT_ENTRIES];
+#endif
     s32 size;
     static const u8 rz_header_1[] = {0x11, 0x72, 0x00, 0x00};
     static const u8 rz_header_2[] = {0x11, 0x72, 0x00, 0x00};
@@ -95,7 +116,10 @@ void resource_load_from_indy(u8 *ptrdata, s32 bytes,  fileentry *srcfile,  resou
         indycommHostLoadFile(srcfile->filename, pPayload);
         if ((pPayload[0] == rz_header_1[0]) && (pPayload[1] == rz_header_2[1]))
         {
-            size = decompressdata(pPayload, ptrdata, &buffer);
+#ifndef __sgi
+            sl_load_window_stream((unsigned) lookupdata->pc_size, pPayload);
+#endif
+            size = decompressdata(pPayload, ptrdata, (struct huft *) buffer);
         }
         else
         {
@@ -217,10 +241,21 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
     resource_lookup_data_entry *info = &resource_lookup_data_array[index];
     s32                         bytes;
     void                       *ptrdata = NULL;
+#ifndef __sgi
+    /* The latch as it stood BEFORE any sizing decision in this call. The
+     * allocation below can set it itself, and a load whose own size was taken
+     * before that change is not mis-sized by it. */
+    s32      sl_lw_latch = sl_load_window_latch();
+    s32      sl_lw_prior = 0;
+    unsigned sl_lw       = 0;
+#endif
 
     if (loadMethod == FILELOADMETHOD_EXTRAMEM || loadMethod == FILELOADMETHOD_DEFAULT || loadMethod == 2)
     {
         // bytes = info->poolRemaining;
+#ifndef __sgi
+        sl_lw_prior = info->poolRemaining;  /* nonzero => the size is reused */
+#endif
         if (info->poolRemaining == 0)
         { // verify pool remaining is 0
             info->poolRemaining = mempGetBankSizeLeft(bank);
@@ -229,6 +264,11 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
         // bytes = info->poolRemaining;
         ptrdata             = mempAllocBytesInBank(info->poolRemaining, bank); // get pointer to allocated space in bank
         info->rom_remaining = info->poolRemaining;
+#ifndef __sgi
+        sl_lw = sl_load_window_open((int) bank, SL_LW_FROM_BANK,
+                                    (int) sl_lw_prior, (int) sl_lw_latch,
+                                    (unsigned) info->poolRemaining, ptrdata);
+#endif
 
         if (file_resource_table[index].hw_address == 0) //IF NULL, check indy
         {
@@ -238,6 +278,12 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
         {
             load_resource(ptrdata, info->poolRemaining, &file_resource_table[index], info);
         }
+#ifndef __sgi
+        /* poolRemaining now holds what the load produced: the inflated byte
+         * count, or 0 both for an inflate failure and for the window that was
+         * too small to hold the compressed input at all (the branch above). */
+        sl_load_window_close(sl_lw, (int) info->poolRemaining);
+#endif
         if (loadMethod != FILELOADMETHOD_EXTRAMEM)
         {
             // mempRealloc
@@ -246,6 +292,9 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
     }
     else // skipped in PD
     {
+#ifndef __sgi
+        sl_lw_prior = info->poolRemaining;
+#endif
         if (info->poolRemaining == 0)
         {
             if (info->rom_size != 0)
@@ -259,6 +308,11 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
         }
         ptrdata             = mempAllocBytesInBank(info->poolRemaining, bank);
         info->rom_remaining = info->poolRemaining;
+#ifndef __sgi
+        sl_lw = sl_load_window_open((int) bank, SL_LW_FROM_FILESIZE,
+                                    (int) sl_lw_prior, (int) sl_lw_latch,
+                                    (unsigned) info->poolRemaining, ptrdata);
+#endif
 
         if (file_resource_table[index].hw_address == 0)
         {
@@ -268,6 +322,11 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
         {
             load_resource(ptrdata, 0, &file_resource_table[index], info);
         }
+#ifndef __sgi
+        /* This branch hands the loaders a window of 0, which is a raw romCopy
+         * and never an inflate, so the record closes with no stream recorded. */
+        sl_load_window_close(sl_lw, (int) info->poolRemaining);
+#endif
         if (size == 0)
         {
             info->loaded_bank = bank;
@@ -283,6 +342,10 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
 void *fileIndexLoadToAddr(s32 index, FILELOADMETHOD loadMethod, void *ptrdata, s32 bytes) //#match https://decomp.me/scratch/YExRh
 {
     resource_lookup_data_entry *info = &resource_lookup_data_array[index];
+#ifndef __sgi
+    s32      sl_lw_latch = sl_load_window_latch();
+    unsigned sl_lw       = 0;
+#endif
 
     if (!info->poolRemaining)
     {
@@ -297,6 +360,16 @@ void *fileIndexLoadToAddr(s32 index, FILELOADMETHOD loadMethod, void *ptrdata, s
     }
     if (loadMethod == FILELOADMETHOD_EXTRAMEM || loadMethod == FILELOADMETHOD_DEFAULT || loadMethod == 2)
     {
+#ifndef __sgi
+        /* Both the destination and the byte count come from the caller, and no
+         * bank was asked about, so nothing memp decided sized this window. The
+         * other branch below is given a window of 0, which is a raw romCopy of
+         * the file and never an inflate, and allocates nothing - there is no
+         * window there to record. */
+        sl_lw = sl_load_window_open(SL_LW_NO_BANK, SL_LW_FROM_CALLER, 0,
+                                    (int) sl_lw_latch, (unsigned) bytes,
+                                    ptrdata);
+#endif
         if (!file_resource_table[index].hw_address)
         {
             info->rom_remaining = bytes;
@@ -308,6 +381,9 @@ void *fileIndexLoadToAddr(s32 index, FILELOADMETHOD loadMethod, void *ptrdata, s
             //fix a1/a0 inversion by manual pointer "info"
             load_resource(ptrdata, bytes, &file_resource_table[index], &resource_lookup_data_array[index]);
         }
+#ifndef __sgi
+        sl_load_window_close(sl_lw, (int) info->poolRemaining);
+#endif
     }
     else
     {

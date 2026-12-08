@@ -7,13 +7,21 @@
 #include "chr.h"
 #include "stanintersection.h"
 #include "assert.h"
+#ifdef _WIN64
+#include "../memp.h"
+#include "../native/sl_stan_wire.h"
+#endif
 
 void getTileMidPoint(StandTile *tile, coord3d *out);
 
 // bss
 struct StanPrefixRecord {
     //CODE.bss:8007B120
+#ifdef _WIN64
+    uintptr_t stanfile;
+#else
     s32 stanfile;
+#endif
     //CODE.bss:8007B124
     StandTile *ptr_firstroom;    // read as offset 4, hence the struct
 };
@@ -137,13 +145,18 @@ const char aStanlinelog[] = "-stanlinelog";
 // forward declarations
 
 s32 stanIsSpecialBit1Set(StandTile *arg0, struct StandTileLocusCallbackRecord* arg1);
-s32 stanCheckLinkedSpecialTile(StandTile *tile, s32 pointIdx, s32 arg2, s32 arg3, s32 arg4, s32 *outFlags);
+s32 stanCheckLinkedSpecialTile(StandTile *tile, s32 pointIdx, f32 arg2, f32 arg3, f32 arg4, struct StandTileLocusCallbackRecord *record);
 s32 sub_GAME_7F0B21B0(StandTile **tileStack, f32 target_x, f32 target_z, f32 radius, s32 *rooms, s32 *count_rtn, s32 bufMax);
 f32 getShortest2dDispToInfTripleEdge(StandTile *tile, s32 start3index, f32 p_x, f32 p_z);
 StanCollisionResult sub_GAME_7F0B1DDC(struct StandTile**, f32, f32, f32, standTileLocusCallback_A_t, standTileLocusCallback_B_t, standTileLocusCallback_C_t, struct StandTileLocusCallbackRecord*);
 s32 stanLocusAddTileRoomIfNew(StandTile *tile, struct StandTileLocusCallbackRecord *rec);
+#ifdef _WIN64
+s32 stanGetLocusField0(struct StanSpecialTileFlags *arg0);
+s32 stanGetLocusCount(struct StanSpecialTileFlags *arg0);
+#else
 s32 stanGetLocusField0(struct StandTileLocusCallbackRecord *arg0);
 s32 stanGetLocusCount(struct StandTileLocusCallbackRecord *arg0);
+#endif
 bool stanLocusEdgeIsAboveY(StandTile *tile, s32 edgeIndex, f32 edgeDist, f32 distToPointA, f32 distToPointB, f32 *yThreshold);
 
 // end forward declarations
@@ -256,7 +269,11 @@ void sl_stan_file_swap(struct StanPrefixRecord *file)
     w[0] = (w[0] >> 24) | ((w[0] >> 8) & 0xFF00) | ((w[0] << 8) & 0xFF0000) | (w[0] << 24);
     w[1] = (w[1] >> 24) | ((w[1] >> 8) & 0xFF00) | ((w[1] << 8) & 0xFF0000) | (w[1] << 24);
 
+#ifdef _WIN64
+    for (w = (u32 *) ((u8 *)file + 8); *w != 0; w++)
+#else
     for (w = (u32 *) (file + 1); *w != 0; w++)
+#endif
         *w = (*w >> 24) | ((*w >> 8) & 0xFF00) | ((*w << 8) & 0xFF0000) | (*w << 24);
 
     /* tiles follow the list terminator */
@@ -272,6 +289,47 @@ void sl_stan_file_swap(struct StanPrefixRecord *file)
             h[i] = (u16) ((h[i] >> 8) | (h[i] << 8));
         b += list_of_tilesizes[n];
     }
+}
+#endif
+
+#ifdef _WIN64
+/* Decode the 32-bit cartridge region offsets into a separate native pointer
+ * table. The tile byte stream stays in the stage bank and is swapped in place
+ * only after the bounded wire scan has validated every record. */
+void stanBuildRoomData(void);
+int stanNativeLoadFile(void *raw, size_t bytes)
+{
+    sl_stan_wire_file wire;
+    struct StanPrefixRecord *native;
+    StandTile **regions;
+    StandTile *tile;
+    size_t i, offset;
+    if (sl_stan_wire_scan(raw, bytes, &wire) < 0)
+        return -1;
+    native = mempAllocBytesInBank((u32)(sizeof(*native) +
+                wire.region_count * sizeof(StandTile *)), MEMPOOL_STAGE);
+    if (!native)
+        return -1;
+    native->stanfile = (uintptr_t)raw;
+    regions = &native->ptr_firstroom;
+    for (i = 0; i < wire.region_count; i++) {
+        if (sl_stan_wire_region(raw, bytes, i, &offset) < 0)
+            return -1;
+        regions[i] = (StandTile *)((u8 *)raw + offset);
+    }
+    regions[wire.region_count] = NULL;
+    sl_stan_file_swap((struct StanPrefixRecord *)raw);
+    stan_prefix = native;
+    standTileStart = (StandTile *)((uintptr_t)regions[0] - 0x80);
+    ptr_firstroom_0 = (s32)(uintptr_t)regions[0];
+    stanTileEnd = NULL;
+    for (tile = regions[0]; *(u32 *)tile;
+         tile = (StandTile *)((u8 *)tile +
+                 list_of_tilesizes[(tile->tail.half >> 12) & 0xf]))
+        stanTileEnd = tile;
+    stanBuildRoomData();
+    setLevelScale(1.0f);
+    return 0;
 }
 #endif
 
@@ -2208,7 +2266,8 @@ StanCollisionResult sub_GAME_7F0B1DDC(StandTile **startTile, f32 x, f32 z, f32 r
                     {
                         if ((callbackB == NULL || !callbackB(tile, pointI, edgeDist, pointDistA, pointDistB, record)) && (tile->points[pointI].link >> 4))
                         {
-                            linkedTile = ((u32) standTileStart) + (tile->points[pointI].link << 3);
+                            linkedTile = (StandTile *)((u8 *)standTileStart +
+                                ((size_t)tile->points[pointI].link << 3));
                             for (i = cat - 1; i >= 0; i--)
                             {
                                 if (linkedTile == tileStack[i])
@@ -2369,7 +2428,11 @@ s32 stanIsSpecialBit1Set(StandTile *arg0, struct StandTileLocusCallbackRecord *a
     s32 val = arg0->mid.half >> 0xC;
     if (g_StanTileSpecialFlags[val] & STANTILEFLAG_FORCECROUCH)
     {
+#ifdef _WIN64
+        ((struct StanSpecialTileFlags *)arg1)->force_crouch = 1;
+#else
         arg1->rooms = 1;
+#endif
     }
 
     return 0;
@@ -2379,21 +2442,30 @@ s32 stanIsSpecialBit1Set(StandTile *arg0, struct StandTileLocusCallbackRecord *a
 /**
  * Address: 7F0B2274
  */
-s32 stanCheckLinkedSpecialTile(StandTile *tile, s32 pointIdx, s32 arg2, s32 arg3, s32 arg4, s32 *outFlags)
+s32 stanCheckLinkedSpecialTile(StandTile *tile, s32 pointIdx, f32 arg2, f32 arg3, f32 arg4, struct StandTileLocusCallbackRecord *record)
 {
     u16 link;
     StandTile *target;
     s32 mid;
+#ifdef _WIN64
+    struct StanSpecialTileFlags *outFlags = (struct StanSpecialTileFlags *)record;
+#else
+    s32 *outFlags = (s32 *)record;
+#endif
 
     link = tile->points[pointIdx].link;
 
     if ((link >> 4) != 0) {
-        target = (StandTile *)(link + (StandTile *)standTileStart);
+        target = (StandTile *)((u8 *)standTileStart + ((size_t)link << 3));
 
         mid = target->mid.half;
 
         if (g_StanTileSpecialFlags[mid >> 0xc] & STANTILEFLAG_FORCECROUCH) {
+#ifdef _WIN64
+            outFlags->force_crouch = 1;
+#else
             outFlags[0] = 1;
+#endif
             return 1;
         }
 
@@ -2401,7 +2473,11 @@ s32 stanCheckLinkedSpecialTile(StandTile *tile, s32 pointIdx, s32 arg2, s32 arg3
 
         if (g_StanTileSpecialFlags[mid >> 0xc] & STANTILEFLAG_LADDER) {
             dword_CODE_bss_8007BA0C = target;
+#ifdef _WIN64
+            outFlags->ladder = 1;
+#else
             outFlags[1] = 1;
+#endif
             return 0;
         }
     }
@@ -2413,8 +2489,19 @@ s32 stanCheckLinkedSpecialTile(StandTile *tile, s32 pointIdx, s32 arg2, s32 arg3
 /**
  * Address 0x7F0B2314.
 */
+#ifdef _WIN64
+s32 stanTileDistanceRelated(StandTile **arg0, f32 arg1, f32 arg2, f32 arg3, struct StanSpecialTileFlags *arg4)
+#else
 s32 stanTileDistanceRelated(StandTile **arg0, f32 arg1, f32 arg2, f32 arg3, struct StandTileLocusCallbackRecord *arg4)
+#endif
 {
+#ifdef _WIN64
+    arg4->force_crouch = 0;
+    arg4->ladder = 0;
+    return sub_GAME_7F0B1DDC(arg0, arg1, arg2, arg3,
+        stanIsSpecialBit1Set, stanCheckLinkedSpecialTile, NULL,
+        (struct StandTileLocusCallbackRecord *)arg4);
+#else
     s32 i;
 
     // HACK:
@@ -2440,9 +2527,21 @@ s32 stanTileDistanceRelated(StandTile **arg0, f32 arg1, f32 arg2, f32 arg3, stru
     */
 
     return sub_GAME_7F0B1DDC(arg0, arg1, arg2, arg3, stanIsSpecialBit1Set, stanCheckLinkedSpecialTile, NULL, arg4);
+#endif
 }
 
 
+#ifdef _WIN64
+s32 stanGetLocusField0(struct StanSpecialTileFlags *arg0)
+{
+    return arg0->force_crouch;
+}
+
+s32 stanGetLocusCount(struct StanSpecialTileFlags *arg0)
+{
+    return arg0->ladder;
+}
+#else
 s32 stanGetLocusField0(struct StandTileLocusCallbackRecord *arg0)
 {
     return arg0->rooms;
@@ -2453,6 +2552,7 @@ s32 stanGetLocusCount(struct StandTileLocusCallbackRecord *arg0)
 {
     return arg0->count;
 }
+#endif
 
 
 /**
@@ -2524,13 +2624,13 @@ void stanGetMoveBondCollisionTiles(StandTile **tile1, StandTile **tile2, coord3d
                             stanGetTileOrderedPointWorldPos(
                                 linktile,
                                 ((j >> 2) + k) % 3,
-                                (coord3d *)((s32)coords + (((j + k) & 3) * 0xc)));
+                                &coords[(j + k) & 3]);
                         }
 
                         stanGetTileOrderedPointWorldPos(
                             curtileStore,
                             curtilePointI,
-                            (coord3d *)((s32)coords + (((j + 3) & 3) * 0xc)));
+                            &coords[(j + 3) & 3]);
 
                         j++;
 

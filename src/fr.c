@@ -722,8 +722,8 @@ Gfx *viSetupCurrentPlayerView(Gfx *gdl)
      * title load projections of their own and are not named. A note, not a
      * change: nothing here is computed differently. */
     {
-        extern void sl_gfx_note_world_projection(unsigned int addr);
-        sl_gfx_note_world_projection((unsigned int) OS_K0_TO_PHYSICAL(g_viProjectionMatrix));
+        extern void sl_gfx_note_world_projection(uintptr_t addr);
+        sl_gfx_note_world_projection(OS_K0_TO_PHYSICAL(g_viProjectionMatrix));
     }
 #endif
     gSPPerspNormalize(gdl++, g_viPerspNorm);

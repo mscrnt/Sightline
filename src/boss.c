@@ -243,8 +243,11 @@ void bossInitMainthreadData(void)
     {
         extern u8 *sl_native_heap(u32 *size);
         u32 sl_heap_size;
-        start = sl_native_heap(&sl_heap_size);
-        mempCheckMemflagTokens(start, sl_heap_size);
+        /* The heap is handed on as the pointer it is: `start` is the
+         * cartridge's u32 and would keep only the low half of a Win64
+         * address. */
+        u8 *heap = sl_native_heap(&sl_heap_size);
+        mempCheckMemflagTokens(heap, sl_heap_size);
     }
 #endif
     mempResetBank(MEMPOOL_PERMANENT);

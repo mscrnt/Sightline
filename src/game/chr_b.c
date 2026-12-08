@@ -29,7 +29,16 @@ struct Model *makeonebody(s32 body, s32 head, struct ModelFileHeader *bodyHeader
 {
     f32 scale;
     f32 pov;
-    s32 opcode;
+    /* Holds &Switches[4]->Opcode, i.e. the ACTOR body's head-position node
+     * ("GE Object Offsets.txt", ACTOR 0x10 = Switches index 4). The decomp's
+     * name says opcode because Opcode is ModelNode's field at offset 0, but
+     * the value is the node's own address: makeonebody null-tests it right
+     * after taking it and then hands it to modelAttachHead as a ModelNode *,
+     * which writes pnode->Child through it. Natively Switches is the decoded
+     * graph's calloc'd ModelNode * array, which sl_model_runtime_bind points
+     * the header at, so this is a host address, not a cartridge wire offset,
+     * and s32 drops its upper half. */
+    SL_HOST_ADDR opcode;
     ModelRwData_SwitchRecord *rwdata;
 
     scale = c_item_entries[body].scale * 0.10000001f;

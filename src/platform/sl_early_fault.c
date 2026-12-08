@@ -108,6 +108,23 @@ static int efd_app_hex(char *out, int outsz, int n, unsigned long v)
     return n;
 }
 
+/* An address: the pointer's own width in nibbles - eight on Win32, exactly as
+ * before, sixteen on Win64 - so the upper half of a Win64 address is printed
+ * rather than dropped, and the width is still constant within a build. */
+static int efd_app_addr(char *out, int outsz, int n, sl_efd_addr v)
+{
+    static const char hx[] = "0123456789abcdef";
+    int sh;
+
+    n = efd_app(out, outsz, n, "0x");
+    for (sh = (int) (sizeof(void *) * 8u) - 4; sh >= 0; sh -= 4) {
+        if (n >= outsz - 1) break;
+        out[n++] = hx[(v >> sh) & 0xfull];
+    }
+    out[n] = '\0';
+    return n;
+}
+
 static int efd_app_dec(char *out, int outsz, int n, unsigned long v)
 {
     char d[24];
@@ -131,12 +148,13 @@ static void efd_say(const struct sl_early_fault_host *h, const char *line)
  * says what it is. Nothing in it uses the words crash or fault for the event
  * itself: a handled driver exception must not be readable as the terminal
  * fault, and the only defence against that is the wording. */
-static void efd_record(unsigned long code, unsigned long eip, int have_info,
-                       unsigned long kind, unsigned long addr)
+static void efd_record(unsigned long code, sl_efd_addr eip, int have_info,
+                       unsigned long kind, sl_efd_addr addr)
 {
     const struct sl_early_fault_host *h = s_plat;
     char line[SL_EFD_LINE_MAX];
-    unsigned long tid = 0, alloc = 0, state = 0;
+    unsigned long tid = 0, state = 0;
+    sl_efd_addr alloc = 0;
     int have_region = 0, n;
 
     if (h == NULL) return;
@@ -154,7 +172,7 @@ static void efd_record(unsigned long code, unsigned long eip, int have_info,
     n = efd_app(line, (int) sizeof line, n, " code ");
     n = efd_app_hex(line, (int) sizeof line, n, code);
     n = efd_app(line, (int) sizeof line, n, " eip ");
-    n = efd_app_hex(line, (int) sizeof line, n, eip);
+    n = efd_app_addr(line, (int) sizeof line, n, eip);
     n = efd_app(line, (int) sizeof line, n, " tid ");
     n = efd_app_hex(line, (int) sizeof line, n, tid);
     n = efd_app(line, (int) sizeof line, n,
@@ -168,16 +186,16 @@ static void efd_record(unsigned long code, unsigned long eip, int have_info,
                     kind == 1ul ? " access WRITE addr " :
                     kind == 8ul ? " access EXECUTE addr " :
                                   " access (unrecognised) addr ");
-        n = efd_app_hex(line, (int) sizeof line, n, addr);
+        n = efd_app_addr(line, (int) sizeof line, n, addr);
     } else {
         n = efd_app(line, (int) sizeof line, n,
                     " (no access/address information for this code)");
     }
     if (have_region) {
         n = efd_app(line, (int) sizeof line, n, " eip-alloc-base ");
-        n = efd_app_hex(line, (int) sizeof line, n, alloc);
+        n = efd_app_addr(line, (int) sizeof line, n, alloc);
         n = efd_app(line, (int) sizeof line, n, " eip-offset ");
-        n = efd_app_hex(line, (int) sizeof line, n, eip - alloc);
+        n = efd_app_addr(line, (int) sizeof line, n, eip - alloc);
         n = efd_app(line, (int) sizeof line, n, " region-state ");
         n = efd_app_hex(line, (int) sizeof line, n, state);
     } else {
@@ -203,7 +221,8 @@ static void efd_record(unsigned long code, unsigned long eip, int have_info,
  * in this process is exactly what it would have been without it. */
 static LONG CALLBACK efd_veh(EXCEPTION_POINTERS *ep)
 {
-    unsigned long code, eip = 0, kind = 0, addr = 0;
+    unsigned long code, kind = 0;
+    sl_efd_addr eip = 0, addr = 0;
     int have_info = 0;
 
     if (s_plat == NULL) return EXCEPTION_CONTINUE_SEARCH;
@@ -240,13 +259,15 @@ static LONG CALLBACK efd_veh(EXCEPTION_POINTERS *ep)
     s_said++;
     if (ep->ContextRecord != NULL)
 #if defined(_M_IX86) || defined(__i386__)
-        eip = (unsigned long) ep->ContextRecord->Eip;
+        eip = (sl_efd_addr) ep->ContextRecord->Eip;
 #else
-        eip = (unsigned long) ep->ContextRecord->Rip;
+        eip = (sl_efd_addr) ep->ContextRecord->Rip;     /* DWORD64: all of it */
 #endif
     if (code == 0xC0000005ul && ep->ExceptionRecord->NumberParameters >= 2) {
+        /* [0] is the access kind (0, 1 or 8); [1] the faulting address, a
+         * ULONG_PTR, kept at its full width. */
         kind = (unsigned long) ep->ExceptionRecord->ExceptionInformation[0];
-        addr = (unsigned long) ep->ExceptionRecord->ExceptionInformation[1];
+        addr = (sl_efd_addr) ep->ExceptionRecord->ExceptionInformation[1];
         have_info = 1;
     }
     efd_record(code, eip, have_info, kind, addr);
@@ -378,14 +399,14 @@ static unsigned long efd_tid(void)
     return (unsigned long) GetCurrentThreadId();
 }
 
-static int efd_region(unsigned long addr, unsigned long *alloc,
+static int efd_region(sl_efd_addr addr, sl_efd_addr *alloc,
                       unsigned long *state)
 {
     MEMORY_BASIC_INFORMATION mbi;
 
-    if (VirtualQuery((const void *) addr, &mbi, sizeof mbi) != sizeof mbi)
+    if (VirtualQuery((const void *) (ULONG_PTR) addr, &mbi, sizeof mbi) != sizeof mbi)
         return -1;
-    *alloc = (unsigned long) (ULONG_PTR) mbi.AllocationBase;
+    *alloc = (sl_efd_addr) (ULONG_PTR) mbi.AllocationBase;
     *state = (unsigned long) mbi.State;
     return 0;
 }

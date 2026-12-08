@@ -17,6 +17,9 @@ struct bondstruct_unk_op07_related {
 };
 
 struct AnimModelSlot {
+#ifdef _WIN64
+    Model model;
+#else
     s16 unk00;
     s16 unk02;
     s32 unk04;
@@ -68,9 +71,13 @@ struct AnimModelSlot {
 
     // is this struct size 0xbc or 0xc0 ?
     //s32 unkbc;
+#endif
 };
 
 struct ModelSlot {
+#ifdef _WIN64
+    Model model;
+#else
     s16 unk00;
     s16 unk02;
     s32 unk04;
@@ -80,6 +87,7 @@ struct ModelSlot {
     s32 unk14;
     s32 unk18;
     s32 unk1c;
+#endif
 };
 
 extern struct AnimModelSlot *g_AnimModelSlots;

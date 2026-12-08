@@ -74,14 +74,22 @@ Jump to Routine:
 00000009	pppppppp
 [p]ointer to another animation routine where processing resumes
 */
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+#define MONJUMPTO(p) 0x9, (SlMonitorWord)(uintptr_t)(p)
+#else
 #define MONJUMPTO(p) 0x9, p
+#endif
 /*
 Jump on Chance:
 0000000A	pppppppp	0000xxxx
 [p]ointer to another animation routine where processing resumes
 [x] value to test against a random value.  Jump if rand < xxxx
 */
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+#define MONJUMPCHANCE(p,x) 0xA, (SlMonitorWord)(uintptr_t)(p), x
+#else
 #define MONJUMPCHANCE(p,x) 0xA, p, x
+#endif
 /*
 Loop:
 0000000B
@@ -186,38 +194,38 @@ struct roomproplistblock
 
 extern struct SetupPtrs g_SetupPtrs;
 
-extern u32 monAnimRadarSub1[];
-extern u32 monAnimRadarSub2[];
-extern u32 monAnimRadarSub3[];
-extern u32 monAnim0BRadar[];
-extern u32 monAnim0CSpinningCube[];
-extern u32 monAnim17RandImageEffect[];
-extern u32 monRandEffectChanceSHUTTLE1[];
-extern u32 monRandEffectChanceSHUTTLE2[];
-extern u32 monRandEffectChanceEARTHFULL1[];
-extern u32 monRandEffectChanceEARTHFULL2[];
-extern u32 monRandEffectChanceBLUESTARS[];
-extern u32 monRandEffectChanceGALAXY1[];
-extern u32 monRandEffectChanceGALAXY2[];
-extern u32 monRandEffectChanceEARTHTEXT[];
-extern u32 monRandEffectChanceTARGETEARTH[];
-extern u32 monRandEffectChanceGALAXY3[];
-extern u32 monRandChanceScrollOrZoomRandRGBN[];
+extern SlMonitorWord monAnimRadarSub1[];
+extern SlMonitorWord monAnimRadarSub2[];
+extern SlMonitorWord monAnimRadarSub3[];
+extern SlMonitorWord monAnim0BRadar[];
+extern SlMonitorWord monAnim0CSpinningCube[];
+extern SlMonitorWord monAnim17RandImageEffect[];
+extern SlMonitorWord monRandEffectChanceSHUTTLE1[];
+extern SlMonitorWord monRandEffectChanceSHUTTLE2[];
+extern SlMonitorWord monRandEffectChanceEARTHFULL1[];
+extern SlMonitorWord monRandEffectChanceEARTHFULL2[];
+extern SlMonitorWord monRandEffectChanceBLUESTARS[];
+extern SlMonitorWord monRandEffectChanceGALAXY1[];
+extern SlMonitorWord monRandEffectChanceGALAXY2[];
+extern SlMonitorWord monRandEffectChanceEARTHTEXT[];
+extern SlMonitorWord monRandEffectChanceTARGETEARTH[];
+extern SlMonitorWord monRandEffectChanceGALAXY3[];
+extern SlMonitorWord monRandChanceScrollOrZoomRandRGBN[];
 extern u32 D_80031B10[];
-extern u32 monRandChanceScrollOrZoomRed[];
-extern u32 monRandChanceScrollOrZoomGreen[];
-extern u32 monRandChanceScrollOrZoomBlue[];
-extern u32 monRandChanceScrollOrZoom[];
-extern u32 monAnim27RandomEffectScrollRight[];
-extern u32 monAnim28RandomEffectScrollUpFast[];
-extern u32 monAnim29RandomEffectScrollUp[];
-extern u32 monAnim2ARandEffectScrollZoom1[];
-extern u32 monAnim2ARandEffectScrollZoom2[];
-extern u32 monAnim2CRandEffectWaitRoute[];
-extern u32 monAnim2DRandEffectFlash[];
-extern u32 monAnim00Bond[];
-extern u32 monAnim34[];
-extern u32 monAnim35Taser[];
+extern SlMonitorWord monRandChanceScrollOrZoomRed[];
+extern SlMonitorWord monRandChanceScrollOrZoomGreen[];
+extern SlMonitorWord monRandChanceScrollOrZoomBlue[];
+extern SlMonitorWord monRandChanceScrollOrZoom[];
+extern SlMonitorWord monAnim27RandomEffectScrollRight[];
+extern SlMonitorWord monAnim28RandomEffectScrollUpFast[];
+extern SlMonitorWord monAnim29RandomEffectScrollUp[];
+extern SlMonitorWord monAnim2ARandEffectScrollZoom1[];
+extern SlMonitorWord monAnim2ARandEffectScrollZoom2[];
+extern SlMonitorWord monAnim2CRandEffectWaitRoute[];
+extern SlMonitorWord monAnim2DRandEffectFlash[];
+extern SlMonitorWord monAnim00Bond[];
+extern SlMonitorWord monAnim34[];
+extern SlMonitorWord monAnim35Taser[];
 extern WeaponObjRecord* proxy_mine_table[30];
 extern f32 gasTimeToFullOpacity;
 extern u32 gasDoesDamageFlag;

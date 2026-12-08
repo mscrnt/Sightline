@@ -18,6 +18,35 @@ and one gate:
 `play.ps1` and `test.ps1` build first if the exe is missing, so `build.ps1` is
 only needed on its own when you want to see the build.
 
+For the Win64 port's destroyed-object regression, run this from PowerShell:
+
+```powershell
+python tools/windows/verify-win64-object-damage.py
+```
+
+It builds fresh Win32 and Win64 binaries from the same source, fires at a
+Facility tank from a fixed pose, and compares 219 native state ticks and 17
+captured frames. Pixel comparison is exact. It also requires a visible
+tank-damage transition, so an idle scene cannot pass. The report, build logs,
+isolated saves, and captures go under
+`build/diag/object-damage-gate-*`. This is a native rendering gate; it does not
+replace the cartridge `make trace-verify` gate, which needs the exact ROM image
+recorded with each historical trace.
+
+The full Win64 headless gate also screens Dam and Facility for private-memory
+and handle growth in separate 120,000-frame runs. To run one stage directly:
+
+```powershell
+.venv\Scripts\python.exe -I -B tools/windows/measure-headless-memory.py --stage 33 --out build/diag/my-memory-check
+```
+
+Use a new output directory under `build/diag` each time. The runner writes
+`samples.csv`, `report.json`, and game output there, with isolated settings,
+save, crash, and asset folders. It excludes the initial loading quarter and
+compares the medians of early and late steady samples. `GROWTH_SIGNAL` needs
+investigation; `PASS` means that particular bounded run stayed below its
+growth thresholds, not that every game path is leak free.
+
 ## What you need
 
 MSYS2, used purely as a **toolchain provider** — `i686-w64-mingw32-gcc` is a

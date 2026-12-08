@@ -20,9 +20,10 @@
 
     THE OUTPUT IS PRIVATE AND LOCAL. It contains the user's own ROM and the
     assets derived from it, so it is not redistributable and no claim to the
-    contrary is made anywhere. Project rule 2 keeps every one of those bytes
-    out of git; so does .gitignore (build\, *.z64 and SightlineDemo.exe are
-    all ignored), and the two generated intermediates this script writes
+    contrary is made anywhere. No ROM-derived byte may be committed, which
+    keeps every one of those out of git; so does .gitignore (build\, *.z64
+    and SightlineDemo.exe are all ignored), and the two generated
+    intermediates this script writes
     live under build\ for exactly that reason.
 
     WHAT GOES IN, AND HOW EACH PART IS FOUND

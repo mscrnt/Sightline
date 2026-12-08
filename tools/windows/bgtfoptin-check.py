@@ -199,8 +199,8 @@ ELIGIBILITY_TERMS = (
     'SL_BG_TF_DUMP', 'SL_BG_GLSTATE',   # and neither capture armed
 )
 
-# v0.4 WORDS A FRAME-RATE PROMISE WOULD BE MADE OF. The owner decision this
-# round implements is "finish the pixel fix for production; no 1080p60 claim",
+# v0.4 WORDS A FRAME-RATE PROMISE WOULD BE MADE OF. The ruling this check
+# enforces is "finish the pixel fix for production; no 1080p60 claim",
 # and the measurement behind it is an EXACT IMAGE: the relative timing screen
 # passed while the original renderer and the selected path both MISSED the
 # absolute p99 target. So the row may promise a picture and may not promise a
@@ -944,7 +944,7 @@ def main(argv):
 
     # ---- v0.4 no frame-rate promise --------------------------------------
     #
-    # The owner decision is the pixel fix for production with NO 1080p60 claim,
+    # The ruling is the pixel fix for production with NO 1080p60 claim,
     # and the measurement is an exact image beside a MISSED absolute target. So
     # neither the product's emitted lines nor the documents that describe the
     # row may promise a rate.

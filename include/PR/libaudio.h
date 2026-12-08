@@ -118,7 +118,12 @@ typedef struct ALLink_s {
 void    alUnlink(ALLink *element);
 void    alLink(ALLink *element, ALLink *after);
 
+#ifdef _WIN64
+#include <stdint.h>
+typedef s32 (*ALDMAproc)(intptr_t addr, s32 len, void *state);
+#else
 typedef s32 (*ALDMAproc)(s32 addr, s32 len, void *state);
+#endif
 typedef ALDMAproc (*ALDMANew)(void *state);
 
 void    alCopy(void *src, void *dest, s32 len);

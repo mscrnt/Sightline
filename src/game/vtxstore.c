@@ -4,11 +4,12 @@
 #include "vtxstore.h"
 #include "propobj.h"
 #include "model.h"
+#include "chrai.h"
 
 // unsure if these structs are defined as something else, elsewhere
 struct unk_09B7A0_struct_parent {
     Vertex* unk00;
-    s32 unk04;
+    void *unk04;
     s32 unk08;
     s16 unk0C;
     s16 unk0E;
@@ -101,11 +102,11 @@ void sub_GAME_7F09B820(void)
         }
     }
 
-    tmp = 0x14;
+    tmp = sizeof(struct unk_09B7A0_struct_parent);
     dword_CODE_bss_8007A0E8 = mempAllocBytesInBank(dword_CODE_bss_8007A0D4 * tmp, MEMPOOL_STAGE);
-    dword_CODE_bss_8007A0E0 = mempAllocBytesInBank(dword_CODE_bss_8007A0D0 * 0x10, MEMPOOL_STAGE);
+    dword_CODE_bss_8007A0E0 = mempAllocBytesInBank(dword_CODE_bss_8007A0D0 * sizeof(Vertex), MEMPOOL_STAGE);
     dword_CODE_bss_8007A0EC = mempAllocBytesInBank(dword_CODE_bss_8007A0DC * tmp, MEMPOOL_STAGE);
-    dword_CODE_bss_8007A0E4 = mempAllocBytesInBank(dword_CODE_bss_8007A0D8 * 0x10, MEMPOOL_STAGE);
+    dword_CODE_bss_8007A0E4 = mempAllocBytesInBank(dword_CODE_bss_8007A0D8 * sizeof(Vertex), MEMPOOL_STAGE);
 #ifndef __sgi
     /* D-028 (SL_DESTROYED_KEEP, default on; 0 = the cartridge's store).
      * A destroyed object keeps its deformed vertices here, and while less
@@ -165,11 +166,15 @@ void sub_GAME_7F09B820(void)
 *  Search all props and their model data for references to the `find` address
 *  and replace it with the `replacement` address.
 */
-void sub_GAME_7F09BAC4(s32 find, s32 replacement) {
+void sub_GAME_7F09BAC4(Vertex *find, Vertex *replacement) {
     PropRecord* var_s1;
     ChrRecord* var_v0;
     Model* temp_a0;
+#ifdef _WIN64
+    ModelRwData_DisplayList_CollisionRecord *temp_v0_2;
+#else
     s32* temp_v0_2;
+#endif
     ModelNode* var_a1;
     ModelFileHeader* var_v1;
     s32 val;
@@ -178,15 +183,30 @@ void sub_GAME_7F09BAC4(s32 find, s32 replacement) {
     while (var_s1 != NULL) {
         if (var_s1->type == 1) {
             var_v0 = var_s1->chr;
+#ifdef _WIN64
+            if (var_v0->model == NULL) {
+                var_s1 = var_s1->prev;
+                continue;
+            }
+            var_v1 = var_v0->model->obj;
+#else
             var_v1 = ((Model*)var_v0->chrflags)->obj;
+#endif
             var_a1 = var_v1->RootNode;
             while (var_a1 != NULL) {
                 val = var_a1->Opcode & 0xFF;
                 if (val == 0x18) {
-                    temp_v0_2 = modelGetNodeRwData((Model *) var_v0->chrflags, var_a1); /* Sightline: field holds the pointer under a mistyped name; 32-bit identical, T5 will retire the pun */
-                    if (find == *temp_v0_2) {
-                        *temp_v0_2 = replacement;
+#ifdef _WIN64
+                    temp_v0_2 = &modelGetNodeRwData(var_v0->model, var_a1)->DisplayListCollisions;
+                    if (find == temp_v0_2->Vertices) {
+                        temp_v0_2->Vertices = replacement;
                     }
+#else
+                    temp_v0_2 = modelGetNodeRwData((Model *)var_v0->chrflags, var_a1);
+                    if ((s32)find == *temp_v0_2) {
+                        *temp_v0_2 = (s32)replacement;
+                    }
+#endif
                     break;
                 } else {
                     if (var_a1->Child != NULL) {
@@ -238,7 +258,7 @@ void sub_GAME_7F09BBBC(void)
                         (dword_CODE_bss_8007A0EC[var_fp].unk04 == dword_CODE_bss_8007A0EC[var_s2].unk04) &&
                         (dword_CODE_bss_8007A0EC[var_fp].unk08 == dword_CODE_bss_8007A0EC[var_s2].unk08))
                     {
-                        sub_GAME_7F09BAC4((s32)dword_CODE_bss_8007A0EC[var_s2].unk00, (s32)dword_CODE_bss_8007A0EC[var_fp].unk00);
+                        sub_GAME_7F09BAC4(dword_CODE_bss_8007A0EC[var_s2].unk00, dword_CODE_bss_8007A0EC[var_fp].unk00);
                         var_s6 = 1;
 
                         dword_CODE_bss_8007A0EC[var_fp].unk0E += dword_CODE_bss_8007A0EC[var_s2].unk0E;
@@ -290,7 +310,7 @@ void sub_GAME_7F09BBBC(void)
 * PD name: vtxstore_allocate
 * Description: Allocation for batches within the storage space
 */
-s32 vtxstore_allocate(s32 arg0, s32 type, s32 arg2, s32 arg3) 
+Vertex *vtxstore_allocate(s32 arg0, s32 type, void *arg2, s32 arg3)
 {
     s16* var_t3;
     s16 temp_t2;
@@ -384,7 +404,7 @@ s32 vtxstore_allocate(s32 arg0, s32 type, s32 arg2, s32 arg3)
         } else {
             *var_t3 -= temp_t2;
         }
-        return (s32)var_t0[var_a1].unk00;
+        return var_t0[var_a1].unk00;
     }
     return 0;
 }

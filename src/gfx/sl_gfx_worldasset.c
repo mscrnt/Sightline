@@ -933,10 +933,20 @@ struct slot {
     struct sl_wa_asset *asset;
     unsigned char *buf;
 };
-/* 256 since the stage's props (#70): a stage asks for each character body and
- * head it shows, each first-person model the player holds and each prop model it
- * draws, on top of its sky and background - a miss holds its slot too. */
-#define SLOT_MAX 256
+/* THE TABLE IS THE SESSION'S, NOT A STAGE'S. A slot is never released - the
+ * item it holds outlives every map (its GL names included) - so the table
+ * accumulates every (class, path) asked across every stage the process
+ * loads, a miss included. Sized to every name the game CAN ask, not to one
+ * stage: a body or head item is named by a character model file (80 in
+ * c_item_entries, assets/obseg/chr/chrModelFileRecords.inc.c), a prop item
+ * by a prop model file (340 in PitemZ_entries,
+ * assets/obseg/prop/propItemModelFileRecord.inc.c), a view model by a weapon
+ * item (ITEM_IDS_MAX 89, plus the watch hand), and a background and a dome by
+ * the stage (below LEVELID_MAX each): 80 + 80 + 340 + 90 + 2 x 64 = 718.
+ * The 256 this replaced was sized for one stage; a session that loads stage
+ * after stage can ask past it, and every item first asked after that point
+ * drew the game's own model with nothing said. Full is now said, once. */
+#define SLOT_MAX 1024
 static struct slot g_slot[SLOT_MAX];
 static unsigned g_slots;
 
@@ -1054,7 +1064,16 @@ const struct sl_wa_asset *sl_wa_lookup(unsigned asset_class, const char *path)
     for (i = 0; i < g_slots; i++)
         if (g_slot[i].cls == asset_class && strcmp(g_slot[i].path, path) == 0)
             return g_slot[i].asset;
-    if (g_slots >= SLOT_MAX) return NULL;
+    if (g_slots >= SLOT_MAX) {
+        static int said;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "sl_worldasset: the item table is full (%u (class, path) pairs) - "
+                            "%s/%s and every later new item: the game's own model draws\n",
+                    (unsigned) SLOT_MAX, cd, path);
+        }
+        return NULL;
+    }
 
     summary_once();
     if ((unsigned) snprintf(rel, sizeof rel, "%s\\%s\\%s.slwa", g_set, cd, path)
@@ -1840,11 +1859,17 @@ static int wa_cop_overlap(double p[3][2], double q[3][2], double eps)
     return 1;
 }
 
+#ifdef SL_WA_SELFTEST
+static int t_cop_plain;                  /* walk every window pair, as before the runs */
+static unsigned long long t_cop_visits;  /* window pairs the walk examined */
+#endif
+
 /* Both rules walk the same pairs; `opp` NULL is exactly the yield rule. */
 static unsigned wa_coplanar(const struct sl_wa_asset *a, unsigned char *yield,
                             unsigned char *opp, unsigned *nopp, int xlu_on)
 {
     struct wa_cop_tri *tr;
+    unsigned *run;             /* see the walk below */
     unsigned ntri, m, n = 0, i, j, k, out = 0;
     double magmax = 0.0;       /* the item's: the widest tolerance any pair can have */
     if (a == NULL || yield == NULL) return 0u;
@@ -1910,19 +1935,48 @@ static unsigned wa_coplanar(const struct sl_wa_asset *a, unsigned char *yield,
         }
     }
     qsort(tr, n, sizeof *tr, wa_cop_cmp);
+    /* THE SAME-MESH RUNS ARE STEPPED OVER, NOT WALKED. A pair of one mesh on
+     * one side is skipped by the first rule below whatever else it is, and
+     * after the sort such pairs come in long runs: a mesh's triangles in one
+     * plane have offsets within the window of each other. MEASURED on the
+     * Dam background (110576 records, window 0.2666): 201,297,453 window
+     * pairs, 200,274,443 of them one mesh on one side, runs up to 20,009
+     * records - 209 ms of its first frame. run[k] is the first record after
+     * k whose mesh (and, when `opp` is asked, side) differs from k's, so a
+     * pair that rule would skip jumps to the end of its run instead: every
+     * record in that run would be skipped against p for the same reason.
+     * The result is a union over the pairs that pass every rule, so
+     * visiting fewer of the skipped ones changes no output. Without the
+     * array (allocation failure) the walk is the plain one. */
+    run = (n > 0u) ? (unsigned *) malloc((size_t) n * sizeof *run) : NULL;
+    if (run != NULL) {
+        run[n - 1u] = n;
+        for (i = n - 1u; i-- > 0u; )
+            run[i] = (tr[i + 1u].mesh == tr[i].mesh
+                      && (opp == NULL || tr[i + 1u].flip == tr[i].flip)) ? run[i + 1u] : i + 1u;
+    }
+#ifdef SL_WA_SELFTEST
+    if (t_cop_plain) { free(run); run = NULL; }
+#endif
     for (i = 0; i < n; i++) {
         for (j = i + 1u; j < n && tr[j].d - tr[i].d <= sl_wa_coplanar_eps(magmax, magmax); j++) {
             const struct wa_cop_tri *p = &tr[i], *q = &tr[j];
             const struct wa_cop_tri *late;
             const double eps = sl_wa_coplanar_eps(p->mag, q->mag);
-            if (q->d - p->d > eps) continue;
             double P[3][2], Q[3][2];
             int opposed;
+#ifdef SL_WA_SELFTEST
+            t_cop_visits++;
+#endif
             /* One mesh is one draw in the item's own order, so the ORDER rule
              * has nothing to say inside it; two sides of one plate authored
              * in one mesh are still two sides (#80, Surface's sniper tower:
              * the platform's top and underside, mesh 5). */
-            if (p->mesh == q->mesh && !(opp != NULL && p->flip != q->flip)) continue;
+            if (p->mesh == q->mesh && !(opp != NULL && p->flip != q->flip)) {
+                if (run != NULL) j = run[j] - 1u;
+                continue;
+            }
+            if (q->d - p->d > eps) continue;
             /* #85 a decal and the surface it lies on are the decal pass's
              * (its offset and pull); two decal-pass surfaces in one plane are
              * pulled alike, so between them the order rule decides, and only
@@ -1954,6 +2008,7 @@ static unsigned wa_coplanar(const struct sl_wa_asset *a, unsigned char *yield,
             }
         }
     }
+    free(run);
     free(tr);
     return out;
 }
@@ -5819,6 +5874,92 @@ int main(void)
                    nopp);
             }
         }
+        /* #77 THE SAME-MESH RUNS (fabricated, r229): mesh 0 a 20 x 20 grid of
+         * quads at y 0 and y 0.004 in alternate rows (one plane within the
+         * tolerance) and, last, one triangle of its own facing down; mesh 1
+         * three triangles at y 0.002, mesh 2 a translucent pair at y 0.003,
+         * mesh 3 an opaque pair at y 0 - so the sorted records interleave
+         * the meshes. The walk that steps over same-mesh runs must give
+         * exactly what the plain walk gives, and visit far fewer pairs. */
+        {
+            enum { G = 20, NV = G * G * 6 + 3 + 9 + 6 + 6 };
+            static struct sl_wa_asset ra;
+            static struct sl_wa_vertex rv[NV];
+            static unsigned ri[NV];
+            static unsigned char ry0[2][NV / 3], ry1[2][NV / 3], ro1[2][NV / 3];
+            static unsigned char ry[2][NV / 3], ro[2][NV / 3];
+            static const float X1[3][3] = { {3,0.002f,3},{9,0.002f,3},{9,0.002f,9} };
+            static const float X2[3][3] = { {11,0.002f,2},{14,0.002f,2},{14,0.002f,6} };
+            static const float X3[3][3] = { {15,0.002f,15},{18,0.002f,15},{18,0.002f,18} };
+            unsigned v = 0, gx, gz, pass, k, ok, nt;
+            unsigned cnt[2][3];
+            unsigned long long visits[2];
+            memset(&ra, 0, sizeof ra);
+            for (gz = 0; gz < G; gz++)
+                for (gx = 0; gx < G; gx++) {
+                    const float h = (gz & 1u) ? 0.004f : 0.0f;
+                    const float q[6][2] = { {0,0},{1,0},{1,1}, {0,0},{1,1},{0,1} };
+                    for (k = 0; k < 6u; k++) {
+                        rv[v].x = (float) gx + q[k][0]; rv[v].y = h; rv[v].z = (float) gz + q[k][1];
+                        v++;
+                    }
+                }
+            /* mesh 0's own triangle facing down, on the grid at x 4..6 */
+            rv[v].x = 4; rv[v].y = 0; rv[v].z = 4; v++;
+            rv[v].x = 6; rv[v].y = 0; rv[v].z = 6; v++;
+            rv[v].x = 6; rv[v].y = 0; rv[v].z = 4; v++;
+            for (k = 0; k < 3u; k++) { rv[v].x = X1[k][0]; rv[v].y = X1[k][1]; rv[v].z = X1[k][2]; v++; }
+            for (k = 0; k < 3u; k++) { rv[v].x = X2[k][0]; rv[v].y = X2[k][1]; rv[v].z = X2[k][2]; v++; }
+            for (k = 0; k < 3u; k++) { rv[v].x = X3[k][0]; rv[v].y = X3[k][1]; rv[v].z = X3[k][2]; v++; }
+            /* mesh 2 translucent, y 0.003; mesh 3 opaque, y 0 */
+            rv[v].x = 1; rv[v].y = 0.003f; rv[v].z = 1; v++;
+            rv[v].x = 2; rv[v].y = 0.003f; rv[v].z = 1; v++;
+            rv[v].x = 2; rv[v].y = 0.003f; rv[v].z = 2; v++;
+            rv[v].x = 16; rv[v].y = 0.003f; rv[v].z = 1; v++;
+            rv[v].x = 17; rv[v].y = 0.003f; rv[v].z = 1; v++;
+            rv[v].x = 17; rv[v].y = 0.003f; rv[v].z = 2; v++;
+            rv[v].x = 7; rv[v].y = 0; rv[v].z = 12; v++;
+            rv[v].x = 9; rv[v].y = 0; rv[v].z = 12; v++;
+            rv[v].x = 9; rv[v].y = 0; rv[v].z = 14; v++;
+            rv[v].x = 12; rv[v].y = 0; rv[v].z = 17; v++;
+            rv[v].x = 13; rv[v].y = 0; rv[v].z = 17; v++;
+            rv[v].x = 13; rv[v].y = 0; rv[v].z = 18; v++;
+            for (k = 0; k < v; k++) ri[k] = k;
+            nt = v / 3u;
+            ra.vertices = rv; ra.indices = ri; ra.vertex_count = v; ra.index_count = v;
+            ra.material_count = 4u; ra.mesh_count = 4u;
+            for (k = 0; k < 4u; k++) { ra.materials[k].blend = SL_WA_BLEND_OPAQUE; ra.meshes[k].material = k; }
+            ra.materials[2].blend = SL_WA_BLEND_ALPHA;
+            ra.meshes[0].first_index = 0u;                 ra.meshes[0].index_count = G * G * 6u + 3u;
+            ra.meshes[1].first_index = G * G * 6u + 3u;    ra.meshes[1].index_count = 9u;
+            ra.meshes[2].first_index = G * G * 6u + 12u;   ra.meshes[2].index_count = 6u;
+            ra.meshes[3].first_index = G * G * 6u + 18u;   ra.meshes[3].index_count = 6u;
+            /* pass 0 steps over the runs, pass 1 walks every window pair */
+            for (pass = 0; pass < 2u; pass++) {
+                t_cop_plain = (int) pass;
+                t_cop_visits = 0;
+                cnt[pass][0] = sl_wa_coplanar_yield(&ra, ry0[pass]);
+                cnt[pass][1] = sl_wa_coplanar_opposed_ex(&ra, ry1[pass], ro1[pass], 0);
+                cnt[pass][2] = sl_wa_coplanar_opposed_ex(&ra, ry[pass], ro[pass], 1);
+                visits[pass] = t_cop_visits;
+            }
+            t_cop_plain = 0;
+            ck(cnt[0][0] == cnt[1][0] && cnt[0][1] == cnt[1][1] && cnt[0][2] == cnt[1][2],
+               "the stepped and plain walks count alike (%u/%u %u/%u %u/%u)",
+               cnt[0][0], cnt[1][0], cnt[0][1], cnt[1][1], cnt[0][2], cnt[1][2]);
+            ok = memcmp(ry0[0], ry0[1], nt) == 0 && memcmp(ry1[0], ry1[1], nt) == 0
+                 && memcmp(ro1[0], ro1[1], nt) == 0;
+            ck(ok, "with translucent meshes out, and for the yield rule alone, the walks agree");
+            ck(memcmp(ry[0], ry[1], nt) == 0 && memcmp(ro[0], ro[1], nt) == 0,
+               "the stepped and plain walks give the same yields and the same two-sided marks");
+            ck(cnt[0][0] > 0u && cnt[0][2] > 0u,
+               "the fixture exercises the rule: triangles yield (%u, %u)", cnt[0][0], cnt[0][2]);
+            ck(ro[0][G * G * 2u] == 1u,
+               "mesh 0's own downward triangle is a second side of its own grid");
+            ck(visits[0] * 20u < visits[1],
+               "the stepped walk visits far fewer pairs (%llu against %llu)",
+               visits[0], visits[1]);
+        }
         /* #85 TWO DECAL-PASS SURFACES IN ONE PLANE (fabricated, Bunker 2's
          * cells): mesh 0 a stain in the decal pass (cutout), mesh 1 the floor
          * under it, also in the decal pass and listed later (translucent),
@@ -6545,6 +6686,27 @@ int main(void)
            "PRESENTATION XBLA finds a view model under gun/");
         ck(sl_wa_lookup(SL_WA_CLASS_CHAR, "testgun") == NULL,
            "a view model does not answer for a body of the same name");
+
+        /* THE TABLE IS THE SESSION'S: one process asks across every stage
+         * it loads, misses included. After 700 distinct asks - just under
+         * the 718 names the game can ask - an item first asked late in the
+         * session (Valentin, nine stages in) still loads. */
+        {
+            char nm[24];
+            unsigned k;
+            snprintf(file, sizeof file, "%s\\xbla\\char\\lateguard.slwa", sub);
+            vl = build_skinned("lateguard", SL_WA_CLASS_CHAR);
+            wr(file, g_fix, vl);
+            for (k = 0; k < 700u; k++) {
+                snprintf(nm, sizeof nm, "sessionask%u", k);
+                (void) sl_wa_lookup(SL_WA_CLASS_PROP, nm);
+            }
+            got = sl_wa_lookup(SL_WA_CLASS_CHAR, "lateguard");
+            ck(got != NULL && got->joint_count == 2,
+               "an item first asked after 700 others in one session still loads");
+            ck(sl_wa_lookup(SL_WA_CLASS_CHAR, "testguard") != NULL,
+               "an item asked early in the session still answers after them");
+        }
     }
 
     /* #78 THE NATIVE FILL's grid: a square of two triangles at z = 0 over

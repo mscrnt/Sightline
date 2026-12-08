@@ -39,7 +39,7 @@
  * ORIGINAL, XBLA misses -> ORIGINAL. No set is assumed complete.
  *
  * THE RUNTIME IMAGE FORMAT ("SLTX"). The tree links no PNG decoder and none
- * is added (project rules: no dependency without asking). The converter in
+ * is added (no dependency is added without asking). The converter in
  * the private texture workspace writes each pack image once into
  * this trivially parsed, deterministic form; the runtime reads only this.
  * Little-endian, 28-byte header, tightly packed RGBA8 rows top row first -

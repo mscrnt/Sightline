@@ -62,6 +62,217 @@ Copy this block. Newest entries at the top of the log.
 
 ## Log
 
+### D-057 — A THROWN OBJECT STUCK TO A REPLACED PROP IS DRAWN ON THE ITEM'S SURFACE (all stages): under a presentation that draws a prop from an item (PRESENTATION XBLA), a thrown object the game stuck to that prop - a remote mine, plastique, a bug - is drawn moved along its own up axis onto the item's surface and turned about its contact into the item's face, where the item's facet stands off and turns from the cartridge facet the game stuck it to; its position, collision and every game field stay the game's; default ON within such a presentation, `SL_PROP_LIFT=0` draws it at the game's place (native-only, render-only, the D-027 / D-045 class)
+
+- **Date:**        2026-12-06
+- **Phase:**       1 (the world-asset sprint)
+- **Commit:**      (this change): src/sl_chr_asset.h (THE STUCK ITEM'S LIFT and THE TURN, `SL_LIFT_DL_W0`, `sl_prop_lift`, `sl_prop_lift_turn`), src/native/sl_chr_asset.c (`embed_lift`, the replaced-parents table, the bracket's close), src/gfx/sl_gfx_charskin.c (`sl_prop_lift`, `lift_face`, `lift_face_normal`, `sl_prop_lift_turn`), src/gfx/sl_gfx_dl.c (`lift_word`, `lift_is_rotation`, `lift_normal_mtx`, the vertex step in `vtx_transform`, the census line, `sl_gfx_dl_frame`), tools/windows/test-chr-lift.c and `test-chr-fade.ps1 -Test lift`, tools/windows/test-asset-bridge.ps1 (the first link's errors read one record per line)
+- **Re-baseline:** none required - no simulation code is touched
+- **Levels:**      every stage where a thrown object sticks to a prop an item stands in for (measured on facility)
+- **First tick:**  n/a - no hashed state moves
+- **Fields:**      none. Pixels only, and only of the stuck object
+- **Toggle:**      `SL_PROP_LIFT=0` draws every stuck object at the game's place; `SL_PROP_LIFT_TURN=0` lifts it without the turn. A developer diagnostic, not a setting. ORIGINAL and COMMUNITY HD draw no prop item and never lift.
+
+**What the game does**
+
+A thrown object that sticks is placed by `sub_GAME_7F0439B8` (propobj.c):
+its up axis turned to the hit normal, its model's bbox ymin laid on the hit
+point, so the model point (0, ymin, 0) is the contact. `objEmbed` then
+parents it to the prop it hit, and `sub_GAME_7F0442DC` draws it every frame
+under that prop's node matrix times the fixed embedment. The hit is
+`propobjFindHit` against the prop model's own display-list triangles, so
+under the game's own lists the object sits flush by construction. That pair
+is the only path into `objEmbed` (`grep -rn "objEmbed(" src/game/`: the
+sticky projectile stop in propobj.c). Setup-attached monitors
+(`setupSingleMonitor`, prop.c) are also marked embedded; they are not thrown
+and are not lifted.
+
+**What Sightline did before**
+
+An item's surface is the remaster's: inside the same box its facets stand
+off the cartridge's. Measured at a remote mine the game stuck to a Facility
+gas tank (an F8 mark taken in play at Facility, eye space rebuilt from the
+mark's depth plane and triangle catalog): the drawn item facet stood 2.26
+units in front of the original facet at the contact and was turned 10.5
+degrees from it, so about 70% of the mine's 3.16-unit dome lay behind the
+drawn tank.
+
+**What Sightline does**
+
+When a thrown object (type 8, `RUNTIMEBITFLAG_EMBEDDED`) whose own lists draw
+is drawn as the child of an eligible prop, the prop seam casts a ray from the contact point along the child's up
+axis, in eye space, against the item's triangles through the joint matrix the
+renderer draws the item with (`sl_prop_lift`). The nearest hit in front or
+behind, within the child's own box diagonal and on a face within 60 degrees
+of the axis, is the lift.
+
+The face it lands on is turned against the original facet by the same few
+degrees, so a lift alone leaves the child's base crossing it. The child is
+also turned, about its contact point, by the shortest arc that carries its
+up axis onto that face's normal (`sl_prop_lift_turn`): the base plane the
+game laid on the original facet through the contact then lies in the item's
+face, and nothing turns about the face's normal, so the child keeps its
+twist. The normal is the hit triangle's own, carried into eye space through
+the joint matrix the item is drawn with and turned to the child's side.
+Every face as near as the hit (`SL_LIFT_TIE`, 0.01 eye units) is examined:
+faces whose normals differ by more than 2 degrees (a ray through an edge or
+a corner) leave the face undecided and the child is lifted without a turn;
+faces on both sides of the contact leave the side undecided and there is no
+lift. A turn under 0.05 degrees is not drawn.
+
+Each drawn point p of the child's lists becomes (p - at) R + at + t up, eye
+space. The seam writes R's nine words (`SL_LIFT_DL_W0` | 4..12) and then the
+step's three (| 1..3, the third opening the lift) before the child's lists,
+and the close at the child's end; the renderer applies p R + T to each vertex
+the child's G_VTX loads put in eye space, before depth and fog, and lights
+the child's normals through the modelview turned by R. It refuses an open
+that carries some but not all nine words or an R that is not a rotation
+(orthonormal to 1e-3, determinant +1). Each open and each close spends
+every pending word, so a bracket cut short and closed leaves nothing for
+the next open. The seam writes a lift only where the
+frame's display list has room for it and 256 commands besides
+(`dynGetFreeGfx`). Everything is read at the draw: a moving or turning
+parent, the camera and the presentation take effect at the next frame, and
+nothing is kept between frames.
+
+A prop is eligible when its own seam, in a drawing walk of the frame being
+built (`sl_gfx_dl_frame`, the renderer's count of submitted frames, constant
+while one frame's lists are built), chose a one-joint item for it,
+undestroyed, and a drawing walk of that frame has emitted the item - the
+same walk or an earlier one. The game's order makes the earlier walk real:
+`sub_GAME_7F0B3C8C` (bg.c) draws every room's props in the opaque walk
+before the translucent one, and a prop's children are drawn inside its own
+object render after its seam (propobj.c, `sub_GAME_7F04AC20`), so an item of
+solid draws only, which emits nothing in the translucent walk, still lifts
+the children that walk draws again. A parent culled or not visited this
+frame, destroyed and not drawn, or whose item no walk of the frame has
+emitted (a translucent-only item seen from the opaque walk, an item with no
+pass) lifts nothing. The lift's open and close are written by the child's
+own prop begin and prop end, which propobj.c calls around the child's
+subdraw with no return between, so the bracket holds exactly the child's
+lists; a child the walk skips writes neither, and the renderer clears any
+lift at the start of every walk.
+
+**Why**
+
+The stuck object is drawn partly inside the tank, as seen in play;
+refitting the item cannot remove it (the facets are not the
+cartridge's), and moving the hit to the item's surface would make gameplay
+depend on the presentation.
+
+**Why it is safe**
+
+- `tools/windows/test-chr-fade.ps1 -Test lift`, x64 and x86: 61 passed. A
+  synthetic parent (an octagonal prism of apothem 100) drawn from an item of
+  apothem 102.26 turned 10.5 degrees; two mines stuck to two different
+  original facets (+x, and +z 30 units across and twisted 35 degrees about
+  the normal), in two frames with the parent turned and moved. The drawn
+  contact and eight points of each base's rim, through the renderer's own
+  `lift_word` and `vtx_transform` (cut from sl_gfx_dl.c), are measured
+  against the item face's plane analytically: contact within 0.0001 model
+  units, rim within -0.0001 .. +0.0001 (the game's placement: contact 3.93
+  off the face); the drawn x axis within 0.001 degrees of the original
+  turned by the shortest arc (computed in the test, independently); the lit
+  up-normal (`lift_normal_mtx`) within 0.0001 degrees of the face normal.
+  No lift with no world-asset set, no item, a sorting walk, a destroyed
+  parent after a replaced frame, a malformed item, an item past the child's
+  own size, faces as near on both sides of the contact, a child drawn from
+  its own item, a setup-attached monitor, an object not embedded, a parent
+  matrix already in fixed point, a parent pushed out by sixteen later
+  replaced siblings, or a display list one command short of room; the lift
+  without a turn (four commands, which still fit) for two faces through the
+  hit 40 degrees apart. The ray cast itself: one joint lands with a unit
+  normal; two joints, a malformed item and two-sided faces give no lift and
+  no normal; the edge gives status 2 and no normal. The turn itself: up R is
+  the normal, nothing turns about the common perpendicular, no turn for the
+  same axis, more than 60 degrees and a non-unit normal refused. The
+  renderer: an open with eight of R's nine words, an R that scales or
+  mirrors, a non-finite or oversized step, or a lone open is refused; the
+  close ends the turn and the next open carries none; a new walk closes any
+  lift; the next vertex after each close is drawn exactly where its matrix
+  puts it. A bracket cut short and closed (four or six of R's words, or two
+  of the vector's) leaves nothing: the next ordinary open lifts unturned by
+  exactly its own step, the next whole turned open turns and moves by
+  exactly its own words, and a lone third vector word is refused. Eligibility across walks and frames: no lift from a parent
+  replaced last frame and culled this one, from one destroyed and not drawn
+  since, from a walk that emits no item with none emitted yet this frame, or
+  from an item no walk emits; the lift and turn kept in a translucent walk
+  after the opaque walk emitted the item (with a sorting walk between), and
+  given to a translucent-only item only in the translucent walk and to a
+  fading parent in its flags-3 walk; a child whose walk is skipped leaves no
+  lift open.
+- The same test binaries with `SL_PROP_LIFT_TURN=0` (the lift without its
+  turn) fail 8 checks: the rim stands -1.4579 .. +1.4579 (+x) and -1.5229 ..
+  +1.5227 (+z) off the face, the lit normal 10.49 degrees off it, the
+  twisted mine's x axis 6.01 degrees off the turned one. The eligibility
+  checks, when they were added, failed 4 on a seam that keyed eligibility on
+  the parent's latest draw alone (a stale, a destroyed-undrawn, a
+  not-yet-emitted and a never-emitted parent) and 11 on the seam without a
+  lift. The close checks fail 3 on a renderer whose close ended the lift
+  but kept the pending words: the ordinary open after a turn cut short is
+  refused and its vertex is not moved, and a lone third word after a vector
+  cut short opens with the stale x and y.
+- The real item, offline: the installed XBLA gas tank item (kept outside the
+  repository) parsed by `sl_wa_parse` and cast by the current
+  `sl_prop_lift`, linked unchanged, x64 and x86 output identical. The three
+  Facility gas tanks' game matrices come from `SL_PROP_LIFT_DBG` in a
+  headless boot at an F8 mark's viewpoint, carried into the mark's eye
+  space through world space (the mark's camera, the witness's camera); the
+  stuck mine's contact and axis are its base disc rebuilt from the mark's
+  triangle catalog. Registration: every one of the 16371 depth-plane
+  samples within 220 pixels of the mine that is not the held weapon lies
+  on one tank's item within 0.011 eye units; the other two tanks meet no
+  sample. On the line through the contact along the mine's axis that item
+  has exactly one face within 60 units: 2.2690 units in front, turned 10.6
+  degrees from the axis. `sl_prop_lift` returns t = +2.2692 at every reach
+  from 10 to 100 (eye displacement -0.4333 -0.1956 +2.2188, world -2.0525
+  +0.0438 -0.9667); cast again from the lifted contact, the face is at
+  -0.0001. The plane fit's +2.26 above is the same face, fitted over the
+  samples 5 to 20 units from the hit rather than cut by the ray. The hit
+  face's normal is decided (status 1): one face on the line within 60
+  units, and the two faces under the whole base disc are coplanar to 0.012
+  degrees. `sl_prop_lift_turn` turns the mine 10.65 degrees (up R against
+  the normal 9e-10). Signed distances, positive on the camera's side, of the
+  21 base-disc vertices to the face's plane and to the item's actual surface
+  (the nearest face along the normal, either way; the two agree to 0.0002):
+  the game's place -3.708 .. -0.845 (all of the base behind the drawn
+  surface); the lift alone -1.478 .. +1.385; the lift and turn -0.137 ..
+  +0.049 - exactly the measured disc's own spread about its fitted plane
+  (-0.137 .. +0.049), the floor of a base rebuilt from the mark's depth and
+  catalog, not a gap. Every one of the mine's 46 drawn vertices: lowest
+  -0.137, the same base vertex; the dome reaches +3.164.
+- `test-chr-fade.ps1 -Test fade` 76 and `-Test capacity` 8, x64 and x86;
+  `test-asset-bridge.ps1` x64 10, x86 6 (47 game symbols given
+  placeholders; the witness's camera reference wrapped across two lines in
+  the first link's error text before the runner read one record per line);
+  `worldassettest.ps1 -RuntimeOnly`
+  559 / 165 / 40; all 0 failed.
+- `verify-win64-parity.py --stages 34`, x86 against x64: 899 = 899 ticks.
+- Layering: 282, the baseline; no new violation.
+
+Bound on the draw: one ray per stuck child per walk, cast twice (the
+nearest face, then the faces as near) over at most `SL_LIFT_MAX_TRIS`
+(16384) item triangles, so at most 40 (`EMBEDMENT_ARR_MAX`) x 2 x 16384
+tests a walk; the largest XBLA prop item holds 7448 triangles and the gas
+tank 603. An item past the cap gets no lift. At most 14 display-list
+commands per stuck child.
+
+Not claimed: the base is put in the hit face's PLANE, so an object wider
+than the face it lands on, or stuck to a curved part of an item, still
+crosses the neighbouring faces by their turn from the hit face (none at the
+measured mine: its footprint lies on two coplanar faces); where the face is
+undecided (an edge, a corner) the object is lifted but not turned and its
+rim crosses the faces as before; a generated texture (G_TEXTURE_GEN) on the
+object is generated from its unturned normal; the game's bullet-impact
+decals on the object are drawn after the lift closes, at the game's place;
+an item of more than one joint (a parted door, a vehicle) gets no lift. The
+turn is applied in eye space at each vertex load (float), so a drawn point
+carries float rounding of a few 1e-5 eye units at these distances. No
+windowed capture of a mine stuck to a Facility gas tank was taken with the
+change built in; that visual check is open.
+
+No file under src/game is touched.
+
 ### D-056 — EGYPTIAN'S Q BRANCH PAGE CARRIES A RECOVERED FLOOR PLAN (native front end): on el-Saghira's pre-mission briefing, Q Branch page only, a line "Attachment: Recovered floor plan" under Q's text opens an annotated sketch of the Golden Gun's chamber with the safe route over its trapped floor; closed by default and on every page change; no other briefing, page or mission state changes (native-only screen change; the cartridge's briefing is untouched under `__sgi`)
 
 - **Date:**        2026-10-14
@@ -1389,16 +1600,16 @@ before the change:
   (4 new); with row 22's start put back to -100 two presentation checks
   fail.
 
-### D-042 — BUNKER 2'S HELIPAD RIM FADES INTO THE PAD (#85): under PRESENTATION XBLA the snow layer of the rim round Bunker 2's helipad takes layer weight 0 at the 28 corners that stand on the pad's own surface, and its image's two coordinates are swapped so the snow image's alpha edge runs across the rim instead of along it, so the rim reads as a soft snow border thinning from the snowfield into the concrete instead of the remaster's 14 hard white wedges; the rule (a shaped two-layer band onto its base image's surface) is general in form and enabled for Bunker 2's background alone; default ON within XBLA, `SL_WA_AS_AUTHORED=D-042` at preparation prepares the background as authored (native-only, render-only, preparation-time, the D-032 / D-033 class)
+### D-042 — BUNKER 2'S HELIPAD RIM FADES INTO THE PAD (#85): under PRESENTATION XBLA the snow layer of the rim round Bunker 2's helipad takes layer weight 0 at the 28 corners that stand on the pad's own surface, and its image's two coordinates are swapped so the snow image's alpha edge runs across the rim instead of along it, so the rim reads as a soft snow border thinning from the snowfield into the concrete instead of the remaster's 14 hard white wedges; the rule (a shaped two-layer band onto its base image's surface) is general in form and enabled for Bunker 2's background and Bunker 1's, whose rim is the same records; default ON within XBLA, `SL_WA_AS_AUTHORED=D-042` at preparation prepares the background as authored (native-only, render-only, preparation-time, the D-032 / D-033 class)
 
 - **Date:**        2026-10-07
 - **Phase:**       1 (v0.3.0 Visual Fidelity, the world-asset sprint)
-- **Commit:**      (this change) - Gitea #85: tools/worldasset/prepare.py (`band_fade`, `describe_band_fade`, `_surface_corners`, `_alpha_axis`, `BAND_EPS`, `BAND_COORD_EPS`, `BAND_AXIS_RATIO`, `DIVERGENCE_ITEMS['D-042']` names `bunker2`) and the tools self-test
+- **Commit:**      (this change) - Gitea #85: tools/worldasset/prepare.py (`band_fade`, `describe_band_fade`, `_surface_corners`, `_alpha_axis`, `BAND_EPS`, `BAND_COORD_EPS`, `BAND_AXIS_RATIO`, `DIVERGENCE_ITEMS['D-042']` names `bunker2`) and the tools self-test; Bunker 1's enable: tools/worldasset/prepare.py (`DIVERGENCE_ITEMS['D-042']` names `bunker` too) and tools/worldasset/selftest.py (the enable check names both Bunkers and not Streets or Cradle)
 - **Re-baseline:** none required - see "Why it is safe"
-- **Levels:**      bunker2 only, by an explicit enable. Forced on for every prepared background in a scratch preparation, the rule changes no other.
+- **Levels:**      bunker2 and bunker, by an explicit enable. Forced on over the sources of all 19 prepared backgrounds (2026-12-06), the rule qualifies those two rims and also two draws of Streets and one of Cradle, which are not named; the earlier scratch check covered seven backgrounds and predates Bunker 1's rim being read.
 - **First tick:**  n/a - no hashed state moves; no runtime code changes
 - **Fields:**      none. Pixels only, and only the rim's layer
-- **Toggle:**      preparation-time. `SL_WA_AS_AUTHORED=D-042` (the D-032 switch's list) and `.\tools\windows\prepare-xbla-assets.ps1 -Level bunker2 -Background` prepare the background as the source authors it - measured byte-identical to the bundle before this change (F660EAEB). ORIGINAL and COMMUNITY HD select no world-asset set and read nothing here.
+- **Toggle:**      preparation-time. `SL_WA_AS_AUTHORED=D-042` (the D-032 switch's list) and `.\tools\windows\prepare-xbla-assets.ps1 -Level bunker2 -Background` prepare the background as the source authors it - measured byte-identical to the bundle before this change (F660EAEB); `-Level bunker` under the same switch prepares Bunker 1's as authored, byte-identical to its bundle before the enable (77FB786C). ORIGINAL and COMMUNITY HD select no world-asset set and read nothing here.
 
 **What the game does**
 
@@ -1475,6 +1686,48 @@ scratch probe build), bundle F660EAEB against D4B6D142:
   layer, the Bunker-2-only enable, the switch); breaking the turn, the
   band test, the coordinate test, the orientation guard, the enable, the
   fade or the layer copy's own key each fails one or two of them.
+
+**Bunker 1 (enabled 2026-12-06)**
+
+Bunker 1's background carries the same rim: pool 13, 56 records, whose
+normal, coordinates and colours equal Bunker 2's pool 9 on every vertex
+(`docs/world-assets.md`, Bunker 1's helipad rim). It was refused until the
+layout's program scale read it; read, it draws the same hard wedges, and the
+rule takes the same decision on it: 28 of 56 corners on the pad, the fade
+along u, the snow's alpha along v (116.3 against 3.5), swapped.
+
+- **Where the wedges are.** Playtest mark 3 of run 20261206-084109-lvlboot
+  (Bunker 1, room 4, XBLA, the bundle 77FB786C that the tools prepared before
+  the enable, byte for byte). Every read draw was projected into the mark's
+  own view and rasterised on a 2-pixel grid; 95.6% of the covered samples
+  register with the mark's depth plane (median difference 1e-7). The rim draw
+  (draw 230, pool 13) is the nearest surface on 42024 registered samples.
+  There its authored layer weight is 0 on 27.6% and 1 on 63.6%; at the 1501
+  neighbouring sample pairs where that weight jumps by more than 0.5 the
+  mark's own luminance steps by a median 52 (mean 60.7), against 1.6 (mean
+  5.6) at the other 81263 rim pairs, and 62.7% of those predicted cuts carry
+  a luminance step above 40. With the rule the weight spreads (44.9% between
+  0.25 and 0.75, none at 1) and the jumps above 0.5 fall to 525
+  (`build\diag\r268`, `rim_witness.py`, `rim-witness-mark003.txt`, not
+  shipped).
+- **Item space, per quad** (`quadmetric.py`): the authored weight barely
+  falls across the rim (0.65 .. 0.69 by quarter, snowfield to pad) and
+  varies along it (spread of its along-rim means 0.38); with the rule it
+  falls 0.67, 0.56, 0.31, 0.03 and the along-rim spread is 0.03 - Bunker
+  2's figures exactly, quad by quad, since the records are the same.
+- **The bundle.** `background/bunker` prepares to EB1089DB (was 77FB786C);
+  `SL_WA_AS_AUTHORED=D-042` prepares 77FB786C byte for byte. The other 18
+  backgrounds prepare the same bytes before and after, equal to the
+  installed bundles of the v0.6.0 test identity.
+- **Not claimed.** No frame was rendered with the rule on Bunker 1; the
+  look is inferred from the measured weights, and the playtest recheck is
+  open. Three of the 14 quads keep part of a cut on both Bunkers: the quad
+  at corners 40-43 (charted the other way round), 52-55 (its across
+  coordinate reversed) and 28-31 (a narrow chart whose snowfield corners
+  wrap to the image's transparent rows). A turn decided per quad, with a
+  mirror where the image's opaque half would face the pad, settles 40-43
+  in a scratch measurement and leaves the other two; it would change Bunker
+  2's shipped bundle and is not taken (`docs/backlog.md`, B-B1RIM).
 
 ### D-041 — SURFACE 2'S PROPS COME OUT OF THE FOG WITH THE WORLD (#84): under PRESENTATION XBLA, while Surface 2's gameplay row (environment 43) fogs the game's per-object draws, a prop past the game's far-fog cut (`fogGetPropDistColor`, bgfog.c) is drawn instead of removed, fogged per vertex by that row as the background is; monitors keep the cut, the fog end stays 7662 (D-040); default ON within XBLA, `SL_XBLA_FOGGED_PROPS=0` keeps the game's cut (native-only, render-only, the D-029 / D-040 class)
 

@@ -993,7 +993,10 @@ Gfx *explosionRenderPart(struct ExplosionPart *arg0, Gfx *gdl, struct coord3d *c
     vertices[1] = spA0;
     vertices[2] = spA0;
     vertices[3] = spA0;
+#ifndef _WIN64
+    /* Preserve the original 32-bit allocation and write pattern. */
     vertices[4] = spA0;
+#endif
 
     sp8C.f[0] = sp9C->m[0][0] * sp54;
     sp8C.f[1] = sp9C->m[0][1] * sp54;
@@ -1722,8 +1725,14 @@ Gfx *explosionRenderFlyingParticles(Gfx *gdl)
 
     for (i = 0; i < max_particles; i++)
     {
+#ifdef _WIN64
+        /* The particle array is native memory; truncating its base to u32
+         * makes this invalid when the host places it above 4 GiB. */
+        particles = &g_FlyingParticlesBuffer[i];
+#else
         // HACK: regalloc has instructions backwards.
         particles = (struct FlyingParticles *)(u32)g_FlyingParticlesBuffer + i;
+#endif
 
         if (particles->unk00 > 0)
         {
@@ -2238,6 +2247,13 @@ void explosionCreateBulletImpact(struct coord3d *pos, struct coord3d *arg1, s16 
             default:
 #ifdef DEBUG
                 osSyncPrintf("Wallhit colour %d not implemented, substituting black\n", sp50->apptype);
+#endif
+#ifndef __sgi
+                /* The native fallback promises black. Leaving these two
+                 * channels uninitialized gives wall hits stray colours on
+                 * Win64, even when Paintball Mode is disabled. */
+                sp61 = 0;
+                sp62 = 0;
 #endif
                 var_s0 = 0;
             break;

@@ -7,21 +7,26 @@
     writes no registry values or live player data.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][string]$Rom)
+param(
+    [Parameter(Mandatory = $true)][string]$Rom,
+    [ValidateSet('x86', 'x64')][string]$Architecture = 'x86'
+)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $romPath = (Resolve-Path -LiteralPath $Rom).ProviderPath
-& (Join-Path $PSScriptRoot 'build-launcher.ps1') -Portable -PreviewIsolated
+& (Join-Path $PSScriptRoot 'build-launcher.ps1') -Architecture $Architecture -Portable -PreviewIsolated
 if ($LASTEXITCODE -ne 0) { throw 'Portable launcher build failed.' }
 
-$build = [IO.Path]::GetFullPath((Join-Path $repo 'build\launcher-portable-preview')).TrimEnd('\')
+$buildFolder = if ($Architecture -eq 'x64') { 'launcher-portable-preview-win64' } else { 'launcher-portable-preview' }
+$build = [IO.Path]::GetFullPath((Join-Path $repo "build\$buildFolder")).TrimEnd('\')
 $fixture = [IO.Path]::GetFullPath((Join-Path $build ('probe-' + [guid]::NewGuid().ToString('N'))))
 if (-not $fixture.StartsWith($build + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Portable probe escaped its build directory.'
 }
-$gcc = 'C:\msys64\mingw32\bin\i686-w64-mingw32-gcc.exe'
-if (-not (Test-Path -LiteralPath $gcc -PathType Leaf)) { throw 'MSYS2 i686 compiler is missing.' }
+$gcc = if ($Architecture -eq 'x64') { 'C:\msys64\mingw64\bin\x86_64-w64-mingw32-gcc.exe' }
+       else { 'C:\msys64\mingw32\bin\i686-w64-mingw32-gcc.exe' }
+if (-not (Test-Path -LiteralPath $gcc -PathType Leaf)) { throw "MSYS2 $Architecture compiler is missing." }
 
 $oldRom = $env:SL_ROM
 $oldProbe = $env:SL_PROBE_OUT
@@ -63,6 +68,7 @@ try {
         SL_CONFIG = (Join-Path $playerData 'config.ini')
         SL_TEXPACK_ROOT = (Join-Path $playerData 'assets\texpacks')
         SL_WORLDASSET_ROOT = (Join-Path $playerData 'assets\worldassets')
+        SL_ASSET_OVERRIDE_DIR = (Join-Path $playerData 'assets')
         SL_WINDOW = '1'; SL_WINDOW_SIZE = '960x720'; SL_RUN = '0'
     }
     foreach ($key in $expected.Keys) {

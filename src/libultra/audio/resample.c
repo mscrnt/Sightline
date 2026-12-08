@@ -21,6 +21,7 @@
 #include <libaudio.h>
 #include "synthInternals.h"
 #include <os.h>
+#include "native/sl_audio_addr.h"
 
 #ifdef AUD_PROFILE
 extern u32 cnt_index, resampler_num, resampler_cnt, resampler_max, resampler_min, lastCnt[];
@@ -88,7 +89,7 @@ Acmd *alResamplePull(void *filter, s16 *outp, s32 outCnt, s32 sampleOffset, Acmd
 	 */
 	incr = (s32)(f->ratio * UNITY_PITCH);
 	aSetBuffer(ptr++, 0, inp, *outp, outCnt<<1);
-	aResample(ptr++, f->first, incr, osVirtualToPhysical(f->state));
+	aResample(ptr++, f->first, incr, SL_AUDIO_ADDR(f->state));
 	f->first = 0;
     }
     

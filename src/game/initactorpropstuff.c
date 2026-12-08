@@ -129,7 +129,11 @@ s32 initResolveAnimGroupTable(struct weapon_firing_animation_table *animconfig)
 
         do
         {
+#if defined(_WIN64)
+            config->anim.anim = sl_anim_from_offset((u32)animoffset);
+#else
             config->anim.anim = (struct ModelAnimation *)(((0, animoffset)) + ((s32)ptr_animation_table));
+#endif
             endframe = floorFloatToInt(config->unk04);
             angle16 = sub_GAME_7F0001F0(config->anim.anim, 0, endframe) & 0xffff;
             duration = config->unk04;
@@ -207,7 +211,11 @@ s32 initResolveAnimTable(struct StruckAnim *entries)
             count++;
             entry++;
             ptr_animation_table_addr = (struct StruckAnim *)(&ptr_animation_table);
+#if defined(_WIN64)
+            entry[-1].struck_anim = sl_anim_from_offset((u32)address);
+#else
             entry[-1].struck_anim = (ModelAnimation *)((*((s32 *)entries)) + (0, address));
+#endif
         }
         while (entry->struck_anim != 0);
     }
@@ -216,8 +224,12 @@ s32 initResolveAnimTable(struct StruckAnim *entries)
 }
 
 
+#if defined(_WIN64)
+#define ANIM_PTR(anim) sl_anim_from_offset((uintptr_t)&anim)
+#else
 #define ANIM_PTR(anim) \
     ((ModelAnimation *)((s32)&anim + ((s32)ptr_animation_table)))
+#endif
 
 #define ANIM_FRAC(anim) \
     ((((f32)sub_GAME_7F000290(ANIM_PTR(anim), 0, ANIM_PTR(anim)->unk04 - 1)) * 0.10000001f) / \

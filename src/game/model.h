@@ -18,7 +18,7 @@ void modelAttachHead(Model *, ModelNode*,  ModelFileHeader *);
 void clear_aircraft_model_obj(Model *objinstance);
 void modelSetDistanceDisabled(s32 param_1);
 void modelSetDistanceScale(f32 param_1);
-void set_vtxallocator(s32 param_1);
+void set_vtxallocator(struct Vertex *(*allocator)(s32 numvertices));
 void modelCalculateScaledRootToOriginDir(Model* model, coord3d* coord);
 void modelGetScaledRootToOriginDir(Model* model, coord3d* coord);
 s32 modelFindNodeMtxIndex(ModelNode *node, s32 arg1);
@@ -76,7 +76,11 @@ void modelSetAnimFlipFunction(Model *model, void *callback);
 void modelSetAnimSpeed(Model *model, f32 anim_speed, f32 startframe);
 void sub_GAME_7F06FE90(Model *model, f32 arg1, f32 arg2);
 void modelSetAnimPlaySpeed(Model *model, f32 animation_rate, f32 startframe);
+#ifdef _WIN64
+void sub_GAME_7F06FF5C(Model *model, uintptr_t arg1);
+#else
 void sub_GAME_7F06FF5C(Model *model, s32 arg1);
+#endif
 void modelSetAnimFrame(Model* model, f32 frame);
 void modelSetAnimFrame2(Model* model, f32 frame1, f32 frame2);
 void modelSetAnimMergingEnabled(s32 arg0);
@@ -102,10 +106,19 @@ void sub_GAME_7F074514(s32 param_1,struct Model *param_2,struct ModelNode *param
 void sub_GAME_7F074524(Gfx *param_1,struct Model *param_2, struct ModelNode *param_3);
 void sub_GAME_7F074534(ModelRenderData* data, Model* model, ModelNode* node);
 void subdraw(ModelRenderData *arg0, struct Model *);
+#ifdef _WIN64
+uintptr_t loadAnimationFrame(ModelAnimation* anim, s32 frame, ModelSkeleton* unused);
+#else
 s32 loadAnimationFrame(ModelAnimation* anim, s32 frame, ModelSkeleton* unused);
+#endif
 void modelResetAnimationsScratchBuffer(void);
+#ifndef _WIN64
+/* In-place promotion of a model file's 32-bit segment-5 references. Win64
+ * binds model files through sl_model_runtime_bind instead: its node and
+ * rodata pointers are 8 bytes, which the file's 4-byte slots cannot hold. */
 void modelPromoteNodeOffsetsToPointers(ModelNode *node, u32 vma, u32 fileramaddr);
 void sub_GAME_7F075A90(ModelFileHeader *header, s32 vma, u32 addr);
+#endif
 s32 modelCalculateRwDataIndexes(ModelNode *basenode);
 void modelCalculateRwDataLen(struct ModelFileHeader *objheader);
 void modelInitRwData(Model *model, ModelNode *startnode);

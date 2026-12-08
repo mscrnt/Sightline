@@ -574,7 +574,6 @@ if ($ProgressProtocol) {
 }
 
 $done = New-Object System.Collections.Generic.List[string]
-$sceneryStarted = Get-Date
 foreach ($t in $targets) {
     $class = $t.Class
     $item  = $t.Item
@@ -649,16 +648,9 @@ foreach ($t in $targets) {
     if ($ProgressProtocol) {
         $targetProgress++
         $position = 1 + $targetProgress
-        $hint = 'Continuing with the next piece.'
-        if ($targetProgress -ge 3 -and $targetProgress -lt $targets.Count) {
-            $elapsed = ((Get-Date) - $sceneryStarted).TotalMinutes
-            $remaining = [math]::Ceiling($elapsed * ($targets.Count - $targetProgress) / $targetProgress)
-            if ($remaining -lt 1) {
-                $hint = 'Less than a minute estimated for remaining scenery; missions follow.'
-            } else {
-                $hint = "Roughly $remaining min for remaining scenery; missions follow."
-            }
-        }
+        # Time remaining is estimated by setup's controller (prepare-xbla.ps1)
+        # from all progress steps, so the step detail carries none of its own.
+        $hint = 'Continuing with the next piece; missions follow.'
         Write-Output "SL_PROGRESS|$position|$progressTotal|Scenery $targetProgress of $($targets.Count) ready|$hint"
     }
 }
@@ -683,7 +675,6 @@ if ($Characters -or $Player -or $Props) {
 # plan in the runtime table's order. Each step below is the same call a
 # single-stage run makes.
 $stageNo = 0
-$stageStarted = Get-Date
 foreach ($lv in $stageList) {
     $stageNo++
     if ($ProgressProtocol) {
@@ -761,18 +752,9 @@ foreach ($lv in $stageList) {
     }
     if ($ProgressProtocol) {
         $position = 1 + $targets.Count + $stageNo
-        $hint = 'Calculating time remaining.'
+        $hint = 'Continuing with the next mission.'
         if ($stageNo -eq $stageList.Count) {
             $hint = 'Finishing environment colors.'
-        }
-        if ($stageNo -ge 3 -and $stageNo -lt $stageList.Count) {
-            $elapsed = ((Get-Date) - $stageStarted).TotalMinutes
-            $remaining = [math]::Ceiling($elapsed * ($stageList.Count - $stageNo) / $stageNo)
-            if ($remaining -lt 1) {
-                $hint = 'Less than a minute estimated for the remaining missions.'
-            } else {
-                $hint = "Roughly $remaining min for the remaining missions; this estimate can change."
-            }
         }
         Write-Output "SL_PROGRESS|$position|$progressTotal|Mission $stageNo of $($stageList.Count) complete|$hint"
     }

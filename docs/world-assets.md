@@ -5992,6 +5992,83 @@ Bunker 2's background alone by `DIVERGENCE_ITEMS['D-042']`.
   Dam, Facility, Runway, Surface, Bunker 1, Silo and Frigate backgrounds
   prepare the same bytes with the tools before and after.
 
+### Bunker 1's helipad rim: the layout's scale as its programs apply it (r227)
+
+Playtest run 20261205-180939-lvlboot (installed v0.6.0 test identity,
+presentation XBLA), mark 1: a solid blue area round the helipad, seen from
+Bunker 1's exit doorway (stage 9, room 4; rooms 4 and 30 requested).
+
+* **The blue is the clear colour.** Every blue pixel of the mark carries
+  depth 1.0 and the colour 00 10 42, and the cartridge path emitted no
+  triangles (`frame-triangles 0`): the replacement background draws the
+  rooms there, and nothing of it covered those pixels.
+* **What is missing: the rim, pool 13.** Bunker 1's item carries the
+  helipad's rim as a 32-byte two-layer pool (pool 13, 56 vertices, item
+  y 850, x -2050 .. 4000, z -12783 .. -6650), drawn by one quad-list draw
+  of 56 indices naming slots 0 and 1. The reader refused it ("no texture
+  coordinate found") and dropped its draw: none of its values lands on a
+  divisor, its item's 24-byte pools measure 1/64 to 1/512 (no item scale),
+  and it is the item's only 32-byte pool (no layout scale, round bk2c).
+  Projected into the mark's own view (its projection and view-to-world rows;
+  world = item x `room_data_float2` / 4.32, the mark's render origin over
+  its unscaled origin giving 1.854206), the rim's triangles are the nearest
+  source surface under all 9703 blue samples of a 4-pixel grid, and the
+  read draws register with the mark's depth to a median difference of
+  0.000000 over 101247 samples. Its records are Bunker 2's rim (pool 9):
+  bytes 12 .. 31 (normal, both coordinate pairs, both colours) equal on all
+  56 vertices, positions equal on 29 and one float ULP apart on the rest.
+* **The scale its own programs apply.** The item holds three vertex
+  programs that fetch a 32-byte record (a full fetch of the position at +0,
+  mini fetches of +16 and +20 as signed 16-bit integer pairs, exponent
+  adjust 0). Evaluated on tagged inputs (`run_vertex_program`), each exports
+  interpolator 1 as the +16 pair and interpolator 2 as the +20 pair, each
+  times c255 - the literal bank in front of the program - in the lane that
+  holds 1/256: c255.x where the bank is (1/256, 0, 0, 0), c255.y where it
+  is (1, 1/256, 0, 0). Nothing else reaches either interpolator. A
+  two-layer pool that neither the item's nor the layout's scale reads now
+  takes that divisor (`layout_program_scale`): every program of the layout
+  must export both pairs times one factor on two tagged trials, all must
+  agree, and the reciprocal must be a coordinate divisor; still through
+  the edge test and the validation. On Bunker 2 the same evaluation gives
+  256, the scale `layout_scale` reads there.
+* **The bank is not every item's measured scale.** Over the 17 stage items
+  with 32-byte programs, the bank's coordinate value equals the measured
+  divisor of 22 of the 31 read 32-byte pools and differs for 9 (Archives pool 4 at 1/512 against
+  1/256; Jungle pool 6 at 1/256 against 1/512; Runway pool 6 at 1/128
+  against 1/256; Silo pools 1 and 7 at 1/256 and 1/64 against 1/512; Statue
+  pool 2, Surface pools 8 and 9 at 1/64 against 1/256; Egyptian pool 2 at
+  1/128 against 1/1024). Those pools measure their own scale and are not
+  changed here (`docs/backlog.md`, B-B1RIM). On the Dam, Runway, Silo,
+  Aztec and Control the evaluation has no answer at all: a second program
+  family there reads +20 as a 2_10_10_10 word, so not every 32-byte program
+  exports a scaled base pair. The rule is asked only of a pool every other
+  rule refused, which over the 19 prepared backgrounds is Bunker 1's rim
+  alone.
+* **The bundle.** `background/bunker` prepares to 77FB786C (was 55478B1B):
+  235 draws kept of 236 (one 3-vertex 24-byte pool stays refused), the rim
+  read at 1/256 and carried as a two-layer draw by `LAYER_CONTRACT`, 24251
+  vertices and 23744 triangles at load (24083 and 23688 before). The other
+  18 backgrounds prepare byte-identical to the bundles of the v0.6.0 test
+  identity.
+* **Witnessed** (copied v0.6.0 test binary, teleport outside the exit
+  doorway, room 30, eye y 553, the frame at input record 70, `SL_SHOT`):
+  under XBLA the frame held 481583 pixels of the clear colour before and 0
+  after, and exactly those pixels changed. The rim draws as the remaster's
+  own two-layer surface - cracked concrete under hard-edged snow wedges, the
+  look round bk2d witnessed for Bunker 2's rim before D-042. Original and
+  Community HD draw the soft snow border of the cartridge's rim and do not
+  read the bundle. The start frame (room 29) is byte-identical before and
+  after. Stepping out of the doorway ends the mission, so a later frame
+  there is the title sequence; at the doorway itself the exit door is shut
+  at the start of the stage and does not open to B.
+* **Since taken (2026-12-06):** D-042's band fade names Bunker 1 as well
+  (`DIVERGENCE_ITEMS['D-042']`). A playtest mark of the rim under XBLA
+  (run 20261206-084109-lvlboot, mark 3) registers with this draw and shows
+  its luminance cuts where the authored layer weight jumps; with the rule
+  the bundle is EB1089DB, and `SL_WA_AS_AUTHORED=D-042` prepares 77FB786C.
+  The measurements and the three quads the rule leaves are in
+  `docs/divergences.md`, D-042, Bunker 1.
+
 ## Statue's background, props and characters (#86)
 
 The game builds Statue (stage 22, Statue Park) from `bg_stat_all_p`, scale

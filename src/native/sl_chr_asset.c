@@ -79,9 +79,30 @@ extern const char *sl_wa_set(void);
 extern int         sl_presentation_prop_fit(const char *world_set, const char *item);
 extern int         sl_vm_asset_skip(const void *node);
 
+/* THE TABLES ARE THE SESSION'S. The maps, trees and prop maps below are
+ * derived once and kept for the life of the process - records point into
+ * them, nothing frees them, and the stage never resets them - so each is
+ * sized to the whole game, not to a stage. A table that fills refuses every
+ * NEW key from then on: that character or prop draws the game's own model
+ * for the rest of the session (table_full says so, once).
+ *   trees: one per character model file drawn, keyed by its header in
+ *     c_item_entries - 80 files (assets/obseg/chr/chrModelFileRecords.inc.c).
+ *   maps: one per (body file, item) pair drawn - the body's own item and each
+ *     head item worn on it. The campaign's stage inventories
+ *     (tools/worldasset/stagechars.py, all 20 stages) name 24 bodies and 26
+ *     heads: at most 631 pairs, plus the player's own bodies. One stage alone
+ *     bounds up to 162 (Statue: 6 bodies, 26 heads).
+ *   prop maps: one per prop model file drawn - 340 in PitemZ_entries
+ *     (assets/obseg/prop/propItemModelFileRecord.inc.c).
+ * The 32 maps, 16 trees and 64 prop maps these replaced were each reachable
+ * in one session (16 trees by the campaign's 24 bodies, 32 maps by one
+ * stage's guards), and past them a character drew the cartridge model under
+ * XBLA with nothing said. Measured 2026-12-06: Valentin at Statue, nine
+ * stages into one process, drew the game's own lists; a fresh process at the
+ * same viewpoint, same items, drew the item. */
 #define SL_CHR_RING       256
-#define SL_CHR_MAPS       32
-#define SL_CHR_TREES      16
+#define SL_CHR_MAPS       1024
+#define SL_CHR_TREES      128
 #define SL_CHR_ITEM_MAX   32
 
 static struct sl_chr_draw g_ring[SL_CHR_RING];
@@ -161,6 +182,17 @@ extern int sl_chr_item_owns_head(const void *asset);
 extern HATTYPE get_hat_model(PropRecord *prop);        /* propobj.c */
 extern s32 modelFindNodeMtxIndex(ModelNode *node, s32 arg1);   /* model.c */
 static int pres_on(void);
+
+/* THE GAME'S FADE. chrRenderProp (chr.c) draws a character whose fade alpha -
+ * chr->fadealpha, scaled by the fog's visibility - is below 255 as PropType 8,
+ * with that alpha in the low byte of the render data's env colour, and draws
+ * it only in the translucent walk (flags 3). Every list of the character's
+ * walk, its held weapons and worn hat included, is scaled by that alpha
+ * (B-043, src/gfx/sl_gfx_dl.c), so each record this walk emits carries it. */
+static unsigned char chr_fade(const ModelRenderData *mr)
+{
+    return (mr->PropType == 8) ? (unsigned char) (mr->envcolour.word & 0xff) : 255;
+}
 
 void sl_chr_player_model(const void *model, const void *hdr, int body, int head)
 {
@@ -251,13 +283,27 @@ static int gather(const ModelFileHeader *hdr, struct sl_chr_tree *t)
  * character but the player, whose header is a private copy that the view
  * model's buffer reuses between lives, so a cache keyed by it could answer
  * for a different file. */
+/* A session table refused a NEW key because it is full (THE TABLES ARE THE
+ * SESSION'S): said once per table. */
+#define FULL_TREES   1u
+#define FULL_MAPS    2u
+#define FULL_PROPS   4u
+static void table_full(unsigned which, const char *table, int cap, const char *file)
+{
+    static unsigned said;
+    if (said & which) return;
+    said |= which;
+    fprintf(stderr, "sl_chrasset: the %s table is full (%d) - %s and every later new key: "
+                    "the game's model draws\n", table, cap, file != NULL ? file : "-");
+}
+
 static const struct sl_chr_tree *tree_for(const void *key, const ModelFileHeader *hdr)
 {
     int i;
     for (i = 0; i < g_ntrees; i++)
         if (g_trees[i].hdr == key)
             return g_trees[i].ok ? &g_trees[i].tree : NULL;
-    if (g_ntrees >= SL_CHR_TREES) return NULL;
+    if (g_ntrees >= SL_CHR_TREES) { table_full(FULL_TREES, "skeleton", SL_CHR_TREES, NULL); return NULL; }
     i = g_ntrees++;
     g_trees[i].hdr = key;
     g_trees[i].ok = gather(hdr, &g_trees[i].tree);
@@ -274,7 +320,7 @@ static const struct sl_chr_map *map_for(const void *key, const ModelFileHeader *
     for (i = 0; i < g_nmaps; i++)
         if (g_maps[i].hdr == key && g_maps[i].asset == asset)
             return g_maps[i].ok ? &g_maps[i].map : NULL;
-    if (g_nmaps >= SL_CHR_MAPS) return NULL;
+    if (g_nmaps >= SL_CHR_MAPS) { table_full(FULL_MAPS, "character map", SL_CHR_MAPS, file); return NULL; }
     i = g_nmaps++;
     g_maps[i].hdr = key;
     g_maps[i].asset = asset;
@@ -320,12 +366,14 @@ void sl_chr_asset_begin(ChrRecord *chr, ModelRenderData *mr)
     if (!seam_on() || !sl_wa_active()) return;
     if (chr == NULL || mr == NULL || chr->model == NULL || chr->model->obj == NULL) return;
     if (mr->unk18 != 0) return;                   /* a sorting walk emits nothing */
-    /* PropType 8 is a character the game is FADING: it draws as the game's -
-     * except the player's body, whose every external appearance (the intro
-     * swirl, the death camera) ends in the game's fade, and which the
-     * renderer fades by the same alpha (chr_asset_draw, THE GAME'S FADE) */
+    /* PropType 8 is a character the game is FADING (chr_fade): a killed
+     * guard fading out, one at the fog's edge, the player's body at the end
+     * of the intro swirl and the death camera. The replacement stays drawn
+     * through it and the renderer fades it by the game's alpha
+     * (chr_asset_draw, THE GAME'S FADE); handing the fade back to the game's
+     * model switched the character to the cartridge's look mid-fade. */
     player = chr->prop != NULL && chr->prop->type == PROP_TYPE_VIEWER;
-    if (mr->PropType != 7 && !(player && mr->PropType == 8)) return;
+    if (mr->PropType != 7 && mr->PropType != 8) return;
     body = (int) chr->bodynum;
     head = (int) chr->headnum;
     hdr = chr->model->obj;
@@ -435,9 +483,8 @@ emit:
         r->shade[2] = (unsigned char) ((mr->fogcolour.word >> 8) & 0xff);
         r->shade[3] = (unsigned char) (mr->fogcolour.word & 0xff);
         r->wears_head = !(parts & SL_CHR_DRAW_BUILTIN_HEAD);
-        r->fade = (mr->PropType == 8) ? (unsigned char) (mr->envcolour.word & 0xff) : 255;
-        gdl->words.w0 = (u32) SL_CHR_DL_W0;
-        gdl->words.w1 = (u32) r;
+        r->fade = chr_fade(mr);
+        sl_asset_bridge_emit(gdl, SL_CHR_DL_W0, r);
         mr->gdl = gdl + 1;
         g_emitted++;
         g_ctx.record = r;
@@ -558,6 +605,13 @@ int sl_chr_draw_ok(const void *p)
     return ((const struct sl_chr_draw *) p)->magic == SL_CHR_DRAW_MAGIC;
 }
 
+void sl_asset_bridge_emit(void *gdl, unsigned w0, const void *record)
+{
+    Gfx *g = (Gfx *) gdl;
+    g->words.w0 = (u32) w0;
+    g->words.w1 = (uintptr_t) record;   /* full width: see sl_chr_asset.h */
+}
+
 /* ---- THE STAGE'S RIGID PROPS (src/sl_chr_asset.h) ---------------------
  *
  * The prop's model draws through the same bridge and the same ring as a
@@ -581,6 +635,7 @@ extern unsigned sl_prop_item_passes(const void *asset);
 extern int sl_screen_place(const void *asset, const struct sl_chr_map *map,
                            const float quad[4][3], float out[4][3]);
 extern union ModelRwData *modelGetNodeRwData(Model *Objinst, ModelNode *root);
+extern ModelRoData_BoundingBoxRecord *chrobjGetBboxFromObjFile(ModelFileHeader *obj);
 
 /* SL_PROP_SCREEN_PLACE=0: a monitor's screen stays where the game puts it
  * (THE SCREEN'S PLACE, src/sl_chr_asset.h). */
@@ -650,7 +705,7 @@ static int sl_prop_two_pass_on(void)
     return on;
 }
 
-#define SL_PROP_MAPS 64
+#define SL_PROP_MAPS 384      /* >= 340 prop model files (THE TABLES ARE THE SESSION'S) */
 static struct { const void *hdr, *asset; int ok; struct sl_chr_map map; } g_pmaps[SL_PROP_MAPS];
 static int g_npmaps;
 static struct {
@@ -663,6 +718,9 @@ static struct {
     int door_open;                          /* THE DYNAMIC DOOR: SL_DOOR_DL_W0 open */
     int destroyed;                          /* THE DESTROYED AUTOGUN: the game's level */
     int destroyed_mtx;                      /* and the deformed list's matrix, -1 when none */
+    const void *asset;                      /* the item and map prop_emit drew */
+    const struct sl_chr_map *map;
+    int lift_open;                          /* THE STUCK ITEM'S LIFT: SL_LIFT_DL_W0 open */
 } g_pctx;
 
 /* A weapon model's muzzle-flash switch `k` (THE COLLECTABLE), or NULL when
@@ -868,7 +926,7 @@ static const struct sl_chr_map *prop_map(const ModelFileHeader *key, const Model
     for (i = 0; i < g_npmaps; i++)
         if (g_pmaps[i].hdr == key && g_pmaps[i].asset == asset)
             return g_pmaps[i].ok ? &g_pmaps[i].map : NULL;
-    if (g_npmaps >= SL_PROP_MAPS) return NULL;
+    if (g_npmaps >= SL_PROP_MAPS) { table_full(FULL_PROPS, "prop map", SL_PROP_MAPS, file); return NULL; }
     i = g_npmaps++;
     g_pmaps[i].hdr = key;
     g_pmaps[i].asset = asset;
@@ -925,6 +983,8 @@ static struct sl_chr_draw *prop_emit(ObjectRecord *obj, const ModelFileHeader *h
     struct sl_chr_draw *r;
     Gfx *gdl;
     unsigned passes = 0;
+    g_pctx.asset = asset;
+    g_pctx.map = map;
     /* THE PROP'S TWO PASSES (src/sl_chr_asset.h): the record draws the
      * item's draws of this walk; a walk the item has none for emits nothing */
     if (sl_prop_two_pass_on()) {
@@ -946,8 +1006,7 @@ static struct sl_chr_draw *prop_emit(ObjectRecord *obj, const ModelFileHeader *h
     r->shade[3] = (unsigned char) (mr->fogcolour.word & 0xff);
     r->fade = 255;
     r->passes = (unsigned char) passes;
-    gdl->words.w0 = (u32) SL_CHR_DL_W0;
-    gdl->words.w1 = (u32) r;
+    sl_asset_bridge_emit(gdl, SL_CHR_DL_W0, r);
     mr->gdl = gdl + 1;
     g_emitted++;
     g_pctx.record = r;
@@ -984,6 +1043,7 @@ static void hat_begin(ChrRecord *chr, ModelRenderData *mr)
     map = prop_map(PitemZ_entries[obj->obj].header, hdr, file, asset, 0);
     if (map == NULL || map->count != 1) return;
     g_hat.rec = prop_emit(obj, hdr, asset, map, mr);
+    if (g_hat.rec != NULL) g_hat.rec->fade = chr_fade(mr);   /* fades with its wearer */
     g_hat.root = hdr->RootNode;
     g_hat.on = 1;
     g_hat.asset = asset;
@@ -1026,7 +1086,10 @@ static void held_begin(ChrRecord *chr, ModelRenderData *mr)
         hdr = obj->model->obj;
         map = prop_map(PitemZ_entries[obj->obj].header, hdr, file, asset, 1);
         if (map == NULL || map->count != 1) continue;
-        (void) prop_emit(obj, hdr, asset, map, mr);
+        {
+            struct sl_chr_draw *r = prop_emit(obj, hdr, asset, map, mr);
+            if (r != NULL) r->fade = chr_fade(mr);            /* fades with its carrier */
+        }
         g_held[hand].on = 1;
         g_held[hand].root = hdr->RootNode;
         g_held[hand].flash[0] = gunfire_switch(hdr, SL_PROP_GUNFIRE_A);
@@ -1233,7 +1296,7 @@ static int deformed_mtx(const ModelFileHeader *hdr)
     return -1;
 }
 
-void sl_chr_prop_begin(PropRecord *prop, ModelRenderData *mr)
+static void prop_begin(PropRecord *prop, ModelRenderData *mr)
 {
     ObjectRecord *obj;
     const ModelFileHeader *hdr;
@@ -1293,6 +1356,275 @@ void sl_chr_prop_begin(PropRecord *prop, ModelRenderData *mr)
     }
 }
 
+/* ---- THE STUCK ITEM'S LIFT (src/sl_chr_asset.h) -------------------------
+ *
+ * The props an item stood in for in the frame being built. An entry carries
+ * the frame it was resolved in - the renderer's count of submitted frames
+ * (sl_gfx_dl_frame), constant while the game builds one frame's lists - and
+ * whether the item's record went out in a walk of that frame. A prop's own
+ * seam updates its entry at every walk that draws (not a sorting walk): kept
+ * and marked when the item rides it again, removed when it does not
+ * (destroyed, refused, no item, no set).
+ *
+ * A stuck child is lifted only through an entry of the CURRENT frame whose
+ * item has been emitted - in this walk, or in an earlier walk of this frame.
+ * The order is the game's: sub_GAME_7F0B3C8C (bg.c) renders every room's
+ * props in pass 0 and pass 2 (the opaque walk, flags 1) before any in pass 1
+ * (the translucent walk, flags 2; a fading prop draws only there, flags 3),
+ * and a prop's children are drawn inside its own object render, after its
+ * seam (propobj.c, sub_GAME_7F04AC20: seam, subdraw, end, then the child
+ * loop). So in the translucent walk an item of solid draws only, which emits
+ * nothing there, is still the one on screen, and its children keep the lift
+ * the opaque walk gave them. A parent culled this frame, or destroyed and
+ * not drawn, leaves an entry of an older frame, which lifts nothing; an item
+ * not yet emitted this frame lifts nothing. Sixteen are kept: a parent pushed
+ * out gets no lift, never a wrong one. */
+#define SL_LIFT_PARENTS 16
+static int float_mtx_ok(const float *m);
+static struct {
+    const ObjectRecord *obj;
+    const void *asset;
+    const struct sl_chr_map *map;
+    unsigned frame;                         /* sl_gfx_dl_frame() when resolved */
+    int shown;                              /* the item emitted in that frame */
+} g_drawn[SL_LIFT_PARENTS];
+static unsigned g_drawn_at;
+static unsigned g_lift_emitted, g_lift_nohit, g_lift_badmtx;
+static unsigned g_lift_turned, g_lift_unturned, g_lift_full;
+extern s32 dynGetFreeGfx(Gfx *gdl);
+
+static int prop_lift_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("SL_PROP_LIFT");
+                  on = (v == NULL || *v != '0'); }
+    return on;
+}
+
+/* SL_PROP_LIFT_TURN=0: the lift without its turn (src/sl_chr_asset.h, THE
+ * TURN) - a developer diagnostic to compare the two, not a setting. */
+static int prop_lift_turn_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("SL_PROP_LIFT_TURN");
+                  on = (v == NULL || *v != '0'); }
+    return on;
+}
+
+/* SL_PROP_LIFT_DBG=<frame>: a developer witness, inert unless set. At that
+ * sl_gfx_dl_frame() it prints, for every prop an item stands in for, the
+ * model file, the game matrix the item rides (eye space, Mtxf rows), the map
+ * and the camera's view-to-world matrix; and at every frame, each stuck
+ * child's ray (contact, axis, reach) and its lift. Read-only; what an
+ * offline check needs to repeat sl_prop_lift on a real item. */
+extern Mtxf *currentPlayerGetViewToWorldMtxf(void);
+static long lift_dbg_frame(void)
+{
+    static long f = -2;
+    if (f == -2) {
+        const char *v = getenv("SL_PROP_LIFT_DBG");
+        f = -1;
+        if (v != NULL && *v >= '0' && *v <= '9') {
+            f = 0;
+            for (; *v >= '0' && *v <= '9'; v++) f = f * 10 + (*v - '0');
+        }
+    }
+    return f;
+}
+
+static void lift_dbg_mtx(const char *what, const float *m)
+{
+    fprintf(stderr, "sl_proplift: %s %.9g %.9g %.9g %.9g  %.9g %.9g %.9g %.9g  "
+                    "%.9g %.9g %.9g %.9g  %.9g %.9g %.9g %.9g\n", what,
+            (double) m[0], (double) m[1], (double) m[2], (double) m[3],
+            (double) m[4], (double) m[5], (double) m[6], (double) m[7],
+            (double) m[8], (double) m[9], (double) m[10], (double) m[11],
+            (double) m[12], (double) m[13], (double) m[14], (double) m[15]);
+}
+
+static void lift_dbg_parent(const ObjectRecord *obj, const struct sl_chr_map *map)
+{
+    const Model *m = obj->model;
+    const float *g;
+    if (lift_dbg_frame() < 0 || (unsigned long) lift_dbg_frame() != (unsigned long) sl_gfx_dl_frame())
+        return;
+    if (m == NULL || m->render_pos == NULL || map == NULL || map->count != 1
+        || map->mtx[0] < 0 || m->obj == NULL || map->mtx[0] >= m->obj->numMatrices)
+        return;
+    g = (const float *) m->render_pos + 16 * map->mtx[0];
+    fprintf(stderr, "sl_proplift: parent frame=%u file=%s obj=%p scale=%.9g bind=%.9g %.9g %.9g "
+                    "rot=%d mtx=%d\n", sl_gfx_dl_frame(),
+            (obj->obj >= 0) ? PitemZ_entries[obj->obj].filename : "?", (const void *) obj,
+            (double) map->scale, (double) map->bind[0][0], (double) map->bind[0][1],
+            (double) map->bind[0][2], map->rot[0], map->mtx[0]);
+    if (float_mtx_ok(g)) lift_dbg_mtx("parent-mtx", g);
+    else fprintf(stderr, "sl_proplift: parent-mtx not a float matrix at this walk\n");
+    lift_dbg_mtx("viewtoworld", (const float *) currentPlayerGetViewToWorldMtxf());
+}
+
+static int drawn_find(const ObjectRecord *obj)
+{
+    int i;
+    for (i = 0; i < SL_LIFT_PARENTS; i++)
+        if (g_drawn[i].obj != NULL && g_drawn[i].obj == obj) return i;
+    return -1;
+}
+
+/* One drawing walk of `obj` resolved: replaced by `asset` through `map` or
+ * not, and the item's record emitted in this walk or not. */
+static void drawn_update(const ObjectRecord *obj, int replaced, const void *asset,
+                         const struct sl_chr_map *map, int emitted)
+{
+    unsigned now = sl_gfx_dl_frame();
+    int i = drawn_find(obj);
+    if (!replaced) {
+        if (i >= 0) g_drawn[i].obj = NULL;
+        return;
+    }
+    if (i < 0 || g_drawn[i].asset != asset || g_drawn[i].map != map) {
+        if (i < 0) i = (int) (g_drawn_at++ % SL_LIFT_PARENTS);
+        g_drawn[i].obj = obj;
+        g_drawn[i].asset = asset;
+        g_drawn[i].map = map;
+        g_drawn[i].frame = now;
+        g_drawn[i].shown = 0;
+    }
+    if (g_drawn[i].frame != now) {
+        g_drawn[i].frame = now;
+        g_drawn[i].shown = 0;
+    }
+    if (emitted) g_drawn[i].shown = 1;
+}
+
+/* A float matrix as the draw builds it (Mtxf): finite, last column 0 0 0 1.
+ * The game converts render_pos to the RSP's fixed point in place after its
+ * last pass (bondviewTransformManyPosToViewMatrix); that form fails here.
+ * Finite without isfinite: the decomp's math.h (include/ultra64.h) has none,
+ * and NaN fails x == x, an infinity x - x == 0. */
+static int float_mtx_ok(const float *m)
+{
+    int k;
+    for (k = 0; k < 16; k++)
+        if (!(m[k] == m[k]) || !(m[k] - m[k] == 0.0f)) return 0;
+    return m[3] == 0.0f && m[7] == 0.0f && m[11] == 0.0f && m[15] == 1.0f;
+}
+
+static void lift_put(Gfx *g, unsigned k, float f)
+{
+    union { float f; u32 u; } bits;
+    bits.f = f;
+    g->words.w0 = (u32) (SL_LIFT_DL_W0 | k);
+    g->words.w1 = bits.u;
+}
+
+static void embed_lift(PropRecord *prop, ModelRenderData *mr)
+{
+    ObjectRecord *obj = prop->obj, *pobj;
+    Model *m = obj->model, *pm;
+    PropRecord *parent = prop->parent;
+    ModelRoData_BoundingBoxRecord *bb;
+    const void *asset = NULL;
+    const struct sl_chr_map *map = NULL;
+    const float *c, (*pg)[16];
+    float at[3], up[3], ul, r[3], ext[3], limit, t, nrm[3], rot[9], tr[3];
+    Gfx *gdl;
+    int i, k, st, turned, words;
+
+    if (!prop_lift_on() || !seam_on() || !prop_seam_on() || !sl_wa_active()) return;
+    if (!(obj->runtime_bitflags & RUNTIMEBITFLAG_EMBEDDED)) return;
+    if ((int) (u8) obj->type != SL_PROP_KIND_COLLECTABLE) return;  /* a thrown object */
+    if (mr->unk18 != 0 || !(mr->flags & 3) || mr->gdl == NULL) return;
+    if (parent == NULL || m == NULL || m->obj == NULL || m->render_pos == NULL
+        || m->attachedto == NULL)
+        return;
+    pobj = parent->obj;
+    i = drawn_find(pobj);
+    if (i < 0 || g_drawn[i].frame != sl_gfx_dl_frame() || !g_drawn[i].shown)
+        return;                                  /* no item of the parent's on screen this frame */
+    asset = g_drawn[i].asset;
+    map = g_drawn[i].map;
+    if (asset == NULL || map == NULL) return;
+    pm = pobj->model;
+    if (pm == NULL || pm != m->attachedto || pm->obj == NULL || pm->render_pos == NULL) return;
+    bb = chrobjGetBboxFromObjFile(m->obj);
+    if (bb == NULL) return;
+    c = (const float *) m->render_pos;            /* the child's root matrix, eye space */
+    pg = (const float (*)[16]) pm->render_pos;
+    if (!float_mtx_ok(c)) { g_lift_badmtx++; return; }
+    for (i = 0; i < pm->obj->numMatrices; i++)
+        if (!float_mtx_ok(pg[i])) { g_lift_badmtx++; return; }
+    /* the contact: model (0, ymin, 0), along the model's y axis (sub_GAME_7F0439B8) */
+    for (k = 0; k < 3; k++) {
+        at[k] = bb->Bounds.ymin * c[4 + k] + c[12 + k];
+        up[k] = c[4 + k];
+    }
+    ul = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+    if (!(ul > 1e-6f)) return;
+    for (k = 0; k < 3; k++) {
+        up[k] /= ul;
+        r[k] = sqrtf(c[4 * k] * c[4 * k] + c[4 * k + 1] * c[4 * k + 1] + c[4 * k + 2] * c[4 * k + 2]);
+    }
+    ext[0] = (bb->Bounds.xmax - bb->Bounds.xmin) * r[0];
+    ext[1] = (bb->Bounds.ymax - bb->Bounds.ymin) * r[1];
+    ext[2] = (bb->Bounds.zmax - bb->Bounds.zmin) * r[2];
+    limit = sqrtf(ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]);  /* the child's own size */
+    st = sl_prop_lift(asset, map, pg, pm->obj->numMatrices, at, up, limit, &t, nrm);
+    if (st == 0) {
+        g_lift_nohit++;
+        if (lift_dbg_frame() >= 0)
+            fprintf(stderr, "sl_proplift: child frame=%u at %.9g %.9g %.9g up %.9g %.9g %.9g "
+                            "reach %.9g: no surface\n", sl_gfx_dl_frame(), (double) at[0],
+                    (double) at[1], (double) at[2], (double) up[0], (double) up[1],
+                    (double) up[2], (double) limit);
+        return;
+    }
+    /* THE TURN: about the contact, up onto the face's normal (src/sl_chr_asset.h) */
+    turned = (st == 1) && prop_lift_turn_on() && sl_prop_lift_turn(up, nrm, rot);
+    if (lift_dbg_frame() >= 0)
+        fprintf(stderr, "sl_proplift: child frame=%u at %.9g %.9g %.9g up %.9g %.9g %.9g "
+                        "reach %.9g: lift %.9g face %d normal %.9g %.9g %.9g turn %s\n",
+                sl_gfx_dl_frame(), (double) at[0], (double) at[1], (double) at[2],
+                (double) up[0], (double) up[1], (double) up[2], (double) limit, (double) t,
+                st, (double) nrm[0], (double) nrm[1], (double) nrm[2],
+                turned ? "drawn" : (st == 2 ? "undecided face" : "none"));
+    if (t == 0.0f && !turned) return;
+    words = turned ? 13 : 4;                     /* the open's words and the close */
+    gdl = mr->gdl;
+    if (dynGetFreeGfx(gdl) < words + SL_LIFT_DL_RESERVE) { g_lift_full++; return; }
+    for (k = 0; k < 3; k++) {
+        tr[k] = t * up[k];
+        if (turned)
+            tr[k] += at[k] - (at[0] * rot[k] + at[1] * rot[3 + k] + at[2] * rot[6 + k]);
+    }
+    if (turned) {
+        for (k = 0; k < 9; k++) lift_put(gdl++, 4u + (unsigned) k, rot[k]);
+        g_lift_turned++;
+    } else if (st == 2) {
+        g_lift_unturned++;
+    }
+    lift_put(gdl + 0, 1u, tr[0]);
+    lift_put(gdl + 1, 2u, tr[1]);
+    lift_put(gdl + 2, 3u, tr[2]);
+    mr->gdl = gdl + 3;
+    g_pctx.lift_open = 1;
+    g_lift_emitted++;
+}
+
+void sl_chr_prop_begin(PropRecord *prop, ModelRenderData *mr)
+{
+    int replaced;
+    prop_begin(prop, mr);
+    if (prop == NULL || prop->obj == NULL || mr == NULL) return;
+    replaced = g_pctx.state == PART_REPLACED && g_pctx.asset != NULL && g_pctx.map != NULL
+               && g_pctx.destroyed == 0;
+    if (mr->unk18 == 0) {                        /* a sorting walk draws nothing */
+        drawn_update(prop->obj, replaced, g_pctx.asset, g_pctx.map, g_pctx.record != NULL);
+        if (replaced && g_pctx.record != NULL) lift_dbg_parent(prop->obj, g_pctx.map);
+    }
+    if (!replaced && !g_pctx.active)
+        embed_lift(prop, mr);
+}
+
 static void prop_report(void)
 {
     static const char *const nm[] = { "-", "MISS", "REFUSED", "DAMAGED", "REPLACED", "-" };
@@ -1318,6 +1650,13 @@ static void prop_report(void)
 
 void sl_chr_prop_end(ModelRenderData *mr)
 {
+    if (g_pctx.lift_open && mr != NULL && mr->gdl != NULL) {
+        Gfx *gdl = mr->gdl;
+        gdl->words.w0 = (u32) SL_LIFT_DL_W0;     /* k 0: close */
+        gdl->words.w1 = 0u;
+        mr->gdl = gdl + 1;
+    }
+    g_pctx.lift_open = 0;
     /* THE DYNAMIC DOOR: close the bracket its lists were drawn in */
     if (g_pctx.door_open && mr != NULL && (mr->flags & 1)) {
         Gfx *gdl = mr->gdl;
@@ -1360,6 +1699,12 @@ void sl_chr_asset_report(void *f)
 {
     fprintf(f, "sl_chrasset: bridge draws=%u withheld native lists=%u maps=%d trees=%d\n",
             g_emitted, g_withheld, g_nmaps, g_ntrees);
+    if (g_lift_emitted || g_lift_nohit || g_lift_badmtx || g_lift_full)
+        fprintf(f, "sl_chrasset: stuck item lifts=%u (turned onto the face=%u, face undecided "
+                   "so not turned=%u), no surface within reach=%u, matrix not readable=%u, "
+                   "no display-list room=%u (SL_PROP_LIFT=0: off)\n",
+                g_lift_emitted, g_lift_turned, g_lift_unturned, g_lift_nohit, g_lift_badmtx,
+                g_lift_full);
 }
 
 /* For the crash report (src/native/sl_crash_model.c): whether this session

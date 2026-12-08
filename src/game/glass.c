@@ -1,6 +1,7 @@
 #include <ultra64.h>
 #include <limits.h>
 #include <music.h>
+#include "dyn.h"
 #include "glass.h"
 #include "image_bank.h"
 #include "lv.h"
@@ -302,8 +303,17 @@ Gfx *glassRenderShards(Gfx *gdl)
     #undef WINDOW_PIECE
 
     gSPClearGeometryMode(gdl++, G_LIGHTING | G_TEXTURE_GEN);
+#ifdef __sgi
     gSPMatrix(gdl++, (u32)currentPlayerGetProjectionMatrix(), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
     gSPMatrix(gdl++, (u32)currentPlayerGetMatrix10C8(), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+#else
+    /* A G_MTX operand is the matrix's address (ucode05.txt 01 rsp_uc05_matrix;
+     * gDma1p stores it as uintptr_t). The (u32) above keeps only its low half
+     * on Win64; these take the address as the earlier G_MTX in this function
+     * does, whole. */
+    gSPMatrix(gdl++, osVirtualToPhysical(currentPlayerGetProjectionMatrix()), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
+    gSPMatrix(gdl++, osVirtualToPhysical(currentPlayerGetMatrix10C8()), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+#endif
 
     return gdl;
 }

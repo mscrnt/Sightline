@@ -26,6 +26,15 @@ struct move_bond_collision {
     struct coord3d sp1A8;
 };
 
+#ifdef _WIN64
+/* The special-tile query returns two N64 words, not a locus callback record.
+ * Keeping them typed separately matters when a host pointer is eight bytes. */
+struct StanSpecialTileFlags {
+    s32 force_crouch;
+    s32 ladder;
+};
+#endif
+
 typedef enum StanCollisionResult {
     STAN_COLLISION_NONE = -2,
     STAN_COLLISION_FOUND = 2,
@@ -91,9 +100,15 @@ s32 stanTestVolume(StandTile **, f32 posX, f32 posY, f32 radius, s32 cdtypes, f3
 s32 getTileRoom(StandTile* tile);
 PropRecord *sub_GAME_7F0B1410(StandTile *arg0, f32 arg1, f32 arg2, f32 arg3, f32 arg4, s32 arg5);
 void copy_tile_RGB_as_24bit(StandTile *tile, f32 p_x, f32 p_z, u8 *rtn);
+#ifdef _WIN64
+s32 stanTileDistanceRelated(struct StandTile **arg0, f32 arg1, f32 arg2, f32 arg3, struct StanSpecialTileFlags *arg4);
+s32 stanGetLocusField0(struct StanSpecialTileFlags *arg0);
+s32 stanGetLocusCount(struct StanSpecialTileFlags *arg0);
+#else
 s32 stanTileDistanceRelated(struct StandTile **arg0, f32 arg1, f32 arg2, f32 arg3, struct StandTileLocusCallbackRecord *arg4);
 s32 stanGetLocusField0(struct StandTileLocusCallbackRecord *arg0);
 s32 stanGetLocusCount(struct StandTileLocusCallbackRecord *arg0);
+#endif
 f32 distBetweenPoints2d(f32 o_x,f32 o_z,f32 p_x,f32 p_z);
 bool stanPointProjectsOntoEdge(f32 x1, f32 z1, f32 x2, f32 z2, f32 x3, f32 z3);
 f32 stanGetSignedPointLineDistance(f32 x1, f32 z1, f32 x2, f32 z2, f32 x3, f32 z3);

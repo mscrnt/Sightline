@@ -94,7 +94,11 @@ typedef struct  {
 } CheatInfo;
 
 
+#ifdef __sgi
 extern u8 g_CheatPlayerTextRelated[0x4C];
+#else
+extern u8 g_CheatPlayerTextRelated[CHEAT_INVALID + 1];
+#endif
 
 //public Functions
 bool cheatIsEnemyRockets(CHEAT_ID cheatindex);

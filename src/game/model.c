@@ -7,6 +7,7 @@
 #include "chrobjdata.h"
 #include "gbi_extension.h"
 #include "initunk_005520.h"
+#include "initanitable.h"
 #include "math_asinfacosf.h"
 #include "math_floor.h"
 #include "math_ceil.h"
@@ -42,6 +43,16 @@ typedef struct ModelGroupMtxBuildArg {
 // forward declarations
 void modelSetAnimFrame2WithChrStuff(struct Model *model, f32 framea, f32 frameb, f32 frame2a, f32 frame2b);
 
+#ifdef _WIN64
+#define SL_SLOT_FREE(slot) ((slot).model.obj == NULL)
+#define SL_SLOT_DATA(slot) ((slot).model.datas)
+#define SL_SLOT_RWDATALEN(slot) ((slot).model.rwdatalen)
+#else
+#define SL_SLOT_FREE(slot) ((slot).unk08 == 0)
+#define SL_SLOT_DATA(slot) ((slot).unk10)
+#define SL_SLOT_RWDATALEN(slot) ((slot).unk02)
+#endif
+
 
 
 //newfile per EU
@@ -74,7 +85,7 @@ Model *modelmgrInstantiateModel(ModelFileHeader *header)
 
         for (i = 0; i < (g_MaxModelSlots - 30); i++) 
         {
-            if (g_ModelSlots[i].unk08 == 0) 
+            if (SL_SLOT_FREE(g_ModelSlots[i]))
             {
                 model = (Model *)&g_ModelSlots[i];
                 break;
@@ -83,12 +94,24 @@ Model *modelmgrInstantiateModel(ModelFileHeader *header)
 
         if (model == NULL) 
         {
-            model = mempAllocBytesInBank(0x20, MEMPOOL_STAGE);
+            model = mempAllocBytesInBank(
+#ifdef _WIN64
+                sizeof(Model),
+#else
+                0x20,
+#endif
+                MEMPOOL_STAGE);
         }
 
         if (header->numRecords > 0) 
         {
-            rwdata = mempAllocBytesInBank((((header->numRecords * 4) + 0xf) | 0xf) ^ 0xf, MEMPOOL_STAGE);
+            rwdata = mempAllocBytesInBank(
+#ifdef _WIN64
+                header->numRecords * sizeof(void *),
+#else
+                (((header->numRecords * 4) + 0xf) | 0xf) ^ 0xf,
+#endif
+                MEMPOOL_STAGE);
             rwdatalen = header->numRecords;
         }
     } 
@@ -98,10 +121,10 @@ Model *modelmgrInstantiateModel(ModelFileHeader *header)
 
         for (i = 0; i < g_MaxModelSlots; i++) 
         {
-            if (g_ModelSlots[i].unk08 == 0 && modelmgrCanSlotFitRwdata((Model *)&g_ModelSlots[i], header)) 
+            if (SL_SLOT_FREE(g_ModelSlots[i]) && modelmgrCanSlotFitRwdata((Model *)&g_ModelSlots[i], header))
             {
-                rwdata = g_ModelSlots[i].unk10;
-                rwdatalen = g_ModelSlots[i].unk02;
+                rwdata = SL_SLOT_DATA(g_ModelSlots[i]);
+                rwdatalen = SL_SLOT_RWDATALEN(g_ModelSlots[i]);
                 model = (Model *)&g_ModelSlots[i];
                 break;
             }
@@ -111,7 +134,7 @@ Model *modelmgrInstantiateModel(ModelFileHeader *header)
     if (model != NULL) 
     {
         modelInit(model, header, rwdata);
-        ((struct ModelSlot *)model)->unk02 = rwdatalen;
+        model->rwdatalen = rwdatalen;
     }
 
     return model;
@@ -144,7 +167,7 @@ Model *modelmgrInstantiateModelWithAnim(ModelFileHeader *modelFileHeader)
     {
         for (i = 0; i < (g_MaxAnimModelSlots - 10); i++) 
         {
-            if (g_AnimModelSlots[i].unk08 == 0)
+            if (SL_SLOT_FREE(g_AnimModelSlots[i]))
             {
                 newModel = (Model *)&g_AnimModelSlots[i];
                 break;
@@ -153,7 +176,13 @@ Model *modelmgrInstantiateModelWithAnim(ModelFileHeader *modelFileHeader)
 
         if (newModel == NULL) 
         {
-            newModel = mempAllocBytesInBank(0xc0, MEMPOOL_STAGE);
+            newModel = mempAllocBytesInBank(
+#ifdef _WIN64
+                sizeof(Model),
+#else
+                0xc0,
+#endif
+                MEMPOOL_STAGE);
         }
 
         requiredRwdatalen = modelFileHeader->numRecords;
@@ -165,7 +194,13 @@ Model *modelmgrInstantiateModelWithAnim(ModelFileHeader *modelFileHeader)
         if (requiredRwdatalen > 0) 
         {
             i = requiredRwdatalen;
-            rwdatas = mempAllocBytesInBank((((i * 4) + 0xf) | 0xf) ^ 0xf, MEMPOOL_STAGE);
+            rwdatas = mempAllocBytesInBank(
+#ifdef _WIN64
+                i * sizeof(void *),
+#else
+                (((i * 4) + 0xf) | 0xf) ^ 0xf,
+#endif
+                MEMPOOL_STAGE);
             rwdatalen = modelFileHeader->numRecords;
         }
     } 
@@ -175,14 +210,43 @@ Model *modelmgrInstantiateModelWithAnim(ModelFileHeader *modelFileHeader)
 
         for (i2 = 0; i2 < g_MaxAnimModelSlots; i2++) 
         {
-            if ((g_AnimModelSlots[i2].unk08 == 0) && ((requiredRwdatalen <= 0) || ((g_AnimModelSlots[i2].unk10 != NULL) &&(g_AnimModelSlots[i2].unk02 >= requiredRwdatalen)))) 
+            if (SL_SLOT_FREE(g_AnimModelSlots[i2]) && ((requiredRwdatalen <= 0) || ((SL_SLOT_DATA(g_AnimModelSlots[i2]) != NULL) && (SL_SLOT_RWDATALEN(g_AnimModelSlots[i2]) >= requiredRwdatalen))))
             {
                 newModel = (Model *)&g_AnimModelSlots[i2];
-                rwdatas = g_AnimModelSlots[i2].unk10;
-                rwdatalen = g_AnimModelSlots[i2].unk02;
+                rwdatas = SL_SLOT_DATA(g_AnimModelSlots[i2]);
+                rwdatalen = SL_SLOT_RWDATALEN(g_AnimModelSlots[i2]);
                 break;
             }
         }
+#ifdef _WIN64
+        /* The reusable slots start with cartridge-sized record arrays. A
+         * promoted native model can need more pointer records (the gunbarrel
+         * Bond body needs 153, above the old 140-record spare). Grow one free
+         * slot in the stage arena instead of rejecting a valid model. */
+        if (newModel == NULL)
+        {
+            for (i2 = 0; i2 < g_MaxAnimModelSlots; i2++)
+            {
+                if (SL_SLOT_FREE(g_AnimModelSlots[i2]))
+                {
+                    if (requiredRwdatalen > 0)
+                    {
+                        rwdatas = mempAllocBytesInBank(
+                            (size_t)requiredRwdatalen * sizeof(void *), MEMPOOL_STAGE);
+                        if (rwdatas == NULL)
+                        {
+                            break;
+                        }
+                        g_AnimModelSlots[i2].model.datas = rwdatas;
+                        g_AnimModelSlots[i2].model.rwdatalen = requiredRwdatalen;
+                    }
+                    newModel = (Model *)&g_AnimModelSlots[i2];
+                    rwdatalen = requiredRwdatalen;
+                    break;
+                }
+            }
+        }
+#endif
     }
 
     if (newModel != NULL) 
@@ -234,8 +298,8 @@ void sub_GAME_7F06C418(Vew4s32 *src, Vew4s32 *dst) {
 }
 
 
-void set_vtxallocator(s32 param_1) {
-  vtxallocator = param_1;
+void set_vtxallocator(struct Vertex *(*allocator)(s32 numvertices)) {
+  vtxallocator = allocator;
 }
 
 
@@ -1339,36 +1403,35 @@ void sub_GAME_7F06DB5C(ModelRenderData *arg0, Model *arg1, ModelNode *arg2, quat
     s32 sp4C;
     RenderPosView *sp48;
     s32 sp44;
-    s32 *new_var;
+    ModelNode *parentnode;
     s32 sp40;
     quatf sp2C;
     Mtxf *sp28;
     f32 sp24;
     s32 _gap20;
-    s32 sp1C;
+    Mtxf *matrix0;
 
     spA4 = arg2->Opcode;
     spA0 = (ModelRoData_GroupRecord *)arg2->Data;
     sp54 = spA0->MatrixID0;
     sp50 = spA0->MatrixID1;
     sp4C = spA0->MatrixID2;
-    new_var = &sp1C;
     sp48 = arg1->render_pos;
-    sp1C = (s32)arg2->Parent;
+    parentnode = arg2->Parent;
 
-    if (*new_var != 0) {
+    if (parentnode != NULL) {
         sp9C = arg0->basemtx;
-        sp9C = modelFindNodeMtx(arg1, (ModelNode *)sp1C, 0);
+        sp9C = modelFindNodeMtx(arg1, parentnode, 0);
     } else {
         sp9C = arg0->basemtx;
     }
 
     if (sp9C != 0) {
         quaternion_to_transform_matrix(&spA0->Origin, arg3, &sp58);
-        sp1C = (s32)&sp48[sp54];
-        matrix_4x4_multiply_homogeneous(sp9C, &sp58, (Mtxf *)sp1C);
+        matrix0 = (Mtxf *)&sp48[sp54];
+        matrix_4x4_multiply_homogeneous(sp9C, &sp58, matrix0);
         if (g_ModelJointPositionedFunc != NULL) {
-            ((void (*)(s32, s32, s32)) g_ModelJointPositionedFunc)(sp54, sp1C, sp1C);
+            g_ModelJointPositionedFunc(sp54, matrix0);
         }
     } else {
         quaternion_to_transform_matrix(&spA0->Origin, arg3, (Mtxf *)&sp48[sp54]);
@@ -2569,7 +2632,9 @@ void modelCopyAnimForMerge(Model *model, f32 timemerge)
 void modelSetAnimation2(Model *model, ModelAnimation *anim, s32 flip, f32 frame, f32 speed, f32 arg5)
 {
     s32 hadNoAnim = !model->anim;
-#ifndef __sgi
+#if defined(_WIN64)
+    anim = sl_anim_resolve(anim);
+#elif !defined(__sgi)
     /* anims referenced directly by ANIM_DATA_* symbol bypass the table
      * expansion where headers get their byte swap; the seen-set makes
      * this idempotent for table anims (see sl_anim_header_swap) */
@@ -2714,7 +2779,9 @@ void modelSetAnimationWithMerge(Model *model, ModelAnimation *modelAnimation, s3
 
 
 void modelSetAnimation(Model *model, ModelAnimation *modelAnimation, s32 flip, f32 startframe, f32 speed, f32 merge) {
-#ifndef __sgi
+#if defined(_WIN64)
+    modelAnimation = sl_anim_resolve(modelAnimation);
+#elif !defined(__sgi)
     {
         extern void sl_anim_header_swap(void *);
         if (modelAnimation != NULL)
@@ -2844,7 +2911,11 @@ void modelSetAnimPlaySpeed(Model *model, f32 animation_rate, f32 startframe) {
 }
 
 
+#ifdef _WIN64
+void sub_GAME_7F06FF5C(Model *model, uintptr_t arg1) {
+#else
 void sub_GAME_7F06FF5C(Model *model, s32 arg1) {
+#endif
     model->unka0 = arg1;
 }
 
@@ -5179,7 +5250,13 @@ void subdraw(ModelRenderData *mrData, Model *mdl)
     }
     else
     {
+#ifdef __sgi
         osSyncPrintf("subdraw: object not initialised! (0x%X)\n", (u32)mdl->obj);
+#else
+        /* Native osSyncPrintf formats through the CRT, so %p shows the whole
+         * host address instead of its low 32 bits. */
+        osSyncPrintf("subdraw: object not initialised! (%p)\n", (void *)mdl->obj);
+#endif
         return_null();
     }
     #endif
@@ -5214,7 +5291,11 @@ void sub_GAME_7F074790(ModelRenderData* arg0, Model* arg1)
 {
     subcalcpos(arg1);
     subcalcmatrices(arg0, arg1);
+#ifdef __sgi
     subdraw((s32) arg0, arg1);
+#else
+    subdraw(arg0, arg1);
+#endif
 }
 
 
@@ -5696,12 +5777,21 @@ u32 *sub_GAME_7F07549C(void *arg0, f32 *arg1, f32 *arg2, ModelNode **nodeptr)
  * Address 7F0754BC.
  * Copy animation from ROM to RAM
 */
+#ifdef _WIN64
+uintptr_t loadAnimationFrame(ModelAnimation* anim, s32 frame, ModelSkeleton* unused)
+#else
 s32 loadAnimationFrame(ModelAnimation* anim, s32 frame, ModelSkeleton* unused)
+#endif
 {
+#ifdef _WIN64
+    uintptr_t ret;
+    uintptr_t dest;
+#else
     s32 ret;
+    u32 dest;
+#endif
     s32 source;
     s32 frameSize;
-    u32 dest;
     u32 size;
 
     ret = 0;
@@ -5715,7 +5805,11 @@ s32 loadAnimationFrame(ModelAnimation* anim, s32 frame, ModelSkeleton* unused)
     else if (D_80036414 != NULL) // should never be NULL after initAnimationsBuffer is called
     {
         // Get dest from this D_80036414 which points to an array. Align to 16 bytes.
+#ifdef _WIN64
+        dest = ((uintptr_t)D_80036414->animBufferPtr2 + 15u) & ~(uintptr_t)15u;
+#else
         dest = ((u32) (D_80036414->animBufferPtr2 + 15) >> 4) * 16;
+#endif
         ret = dest;
 
         // Get source of this animation in ROM with the offset of the frame we'll load
@@ -5758,6 +5852,13 @@ void modelResetAnimationsScratchBuffer(void)
 }
 
 
+#ifndef _WIN64
+/* The cartridge and x86 promote a model file in place: each 32-bit
+ * segment-5 reference becomes the 32-bit address of its target. Win64 does
+ * not compile this: ModelNode and ModelRoData pointers are 8 bytes there,
+ * the file's slots are 4, and model files are bound by
+ * sl_model_runtime_bind, which reads the references as file offsets and
+ * builds host-width records. */
 #define PROMOTE(var) \
     if (var) \
         var = (void *)((u32)var + diff)
@@ -6006,6 +6107,7 @@ void sub_GAME_7F075A90(ModelFileHeader *header, s32 vma, u32 addr) {
     }
     modelPromoteNodeOffsetsToPointers(header->RootNode, vma, addr);
 }
+#endif /* !_WIN64 */
 
 /**
  * unreferenced
@@ -6301,6 +6403,12 @@ void modelInit(struct Model *objinst, struct ModelFileHeader *header, u32 *data)
   objinst->obj = header;
   objinst->datas = data;
   objinst->rwdatalen = -1;
+#ifdef _WIN64
+    /* instcalcmatrices assigns this before rendering. A fresh stage pool can
+     * contain arbitrary prior bytes until that first render; do not leave a
+     * stale address in an otherwise live native Model. */
+    objinst->render_pos = NULL;
+#endif
   objinst->attachedto = NULL;
   objinst->attachedto_objinst = NULL;
   objinst->scale = 1.0;

@@ -8,7 +8,7 @@
  * read them out of a locally extracted copy of that segment and compiled them
  * into the executable as static const arrays - 528 bytes of ROM-derived data
  * inside sightline.exe, measured at 0x1fce00 / 0x1fce20 of the v0.1.0 build
- * (docs/releases/v0.1.0.md) - which project rule 2 does not allow to ship.
+ * (docs/releases/v0.1.0.md) - and no ROM-derived data may ship.
  * Now they are read out of the ROM the player supplies, in memory, once,
  * before the game boots. Nothing of them exists in the build tree or in the
  * executable: no table, no default, no fallback.

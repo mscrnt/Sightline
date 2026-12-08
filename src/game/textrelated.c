@@ -93,6 +93,50 @@ extern u8 _fontzurichboldSegmentRomStart;
 extern u8 _fontzurichboldSegmentStart;
 extern u8 _fontbankgothicSegmentStart;
 
+#ifdef _WIN64
+#include "../sl_endian.h"
+
+/* Font files use 169 big-endian kerning words followed by 94 fixed 24-byte
+ * character records. The final word of each record is a file-relative pixel
+ * offset; it cannot be read as a native pointer. */
+static struct font *slLoadFontNative(const void *romstart, u32 len)
+{
+    const u32 tablebytes = 13 * 13 * 4 + 94 * 24;
+    struct font *font;
+    u8 *raw;
+    u32 i;
+
+    if (len < tablebytes) {
+        extern void sl_fatalf(const char *fmt, unsigned value);
+        sl_fatalf("sightline native: short font segment (%u bytes)\n", len);
+    }
+
+    font = mempAllocBytesInBank(sizeof(struct font) + len, MEMPOOL_STAGE);
+    raw = (u8 *)font + sizeof(struct font);
+    romCopy(raw, romstart, len);
+
+    for (i = 0; i < 13 * 13; i++)
+        font->kerning[i] = (s32)sl_be32r(raw + i * 4);
+
+    for (i = 0; i < 94; i++) {
+        const u8 *record = raw + 13 * 13 * 4 + i * 24;
+        u32 offset = sl_be32r(record + 20);
+        struct fontchar *ch = &font->chars[i];
+        if (offset >= len) {
+            extern void sl_fatalf(const char *fmt, unsigned value);
+            sl_fatalf("sightline native: font pixel offset out of range (%u)\n", offset);
+        }
+        ch->index = (s32)sl_be32r(record);
+        ch->baseline = (s32)sl_be32r(record + 4);
+        ch->height = (s32)sl_be32r(record + 8);
+        ch->width = (s32)sl_be32r(record + 12);
+        ch->kerningindex = (s32)sl_be32r(record + 16);
+        ch->pixeldata = raw + offset;
+    }
+    return font;
+}
+#endif
+
 void load_font_tables(void)
 {
     u32 len;
@@ -109,6 +153,10 @@ void load_font_tables(void)
     text_t = 0;
 
     len = (romptr_t)&_fontbankgothicSegmentEnd - (romptr_t)&_fontbankgothicSegmentStart;
+#ifdef _WIN64
+    ptrFontBankGothic = slLoadFontNative(&_fontbankgothicSegmentRomStart, len);
+    ptrFontBankGothicChars = ptrFontBankGothic->chars;
+#else
 	ptrFontBankGothic = (struct font *)mempAllocBytesInBank(len, MEMPOOL_STAGE);
 	ptrFontBankGothicChars = ptrFontBankGothic->chars;
 
@@ -125,8 +173,13 @@ void load_font_tables(void)
 	for (i = 0; i < 94; i++) {
 		ptrFontBankGothicChars[i].pixeldata += (uintptr_t)ptrFontBankGothic;
 	}
+#endif
 
     len = (romptr_t)&_fontzurichboldSegmentEnd - (romptr_t)&_fontzurichboldSegmentStart;
+#ifdef _WIN64
+    ptrFontZurichBold = slLoadFontNative(&_fontzurichboldSegmentRomStart, len);
+    ptrFontZurichBoldChars = ptrFontZurichBold->chars;
+#else
 	ptrFontZurichBold = (struct font *)mempAllocBytesInBank(len, MEMPOOL_STAGE);
 	ptrFontZurichBoldChars = ptrFontZurichBold->chars;
 
@@ -143,6 +196,7 @@ void load_font_tables(void)
 	for (i = 0; i < 94; i++) {
 		ptrFontZurichBoldChars[i].pixeldata += (uintptr_t)ptrFontZurichBold;
 	}
+#endif
 }
 
 Gfx *microcode_constructor(Gfx *gdl) //fontGfxSetup

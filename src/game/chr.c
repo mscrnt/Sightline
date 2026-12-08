@@ -25,6 +25,11 @@
 #include "joy.h"
 #include "lv.h"
 #include "language.h"
+#ifndef __sgi
+/* vtxstore_allocate (chrCreateBloodStain) returns a Vertex pointer; without
+ * its declaration Win64 keeps only the low half. */
+#include "vtxstore.h"
+#endif
 #include "matrixmath.h"
 #include "objecthandler.h"
 #include "player.h"
@@ -1174,9 +1179,9 @@ s32 get_numguards(void)
 }
 
 
-void get_ptr_allocated_block_for_vertices(int param_1)
+struct Vertex *get_ptr_allocated_block_for_vertices(s32 numvertices)
 {
-  dynAllocate(param_1 << 4);
+  return dynAllocate(numvertices * sizeof(struct Vertex));
 }
 
 
@@ -1615,7 +1620,11 @@ PropRecord *init_GUARDdata_with_set_values(PropRecord *arg0, Model *arg1, struct
     arg0->pos.f[2] = arg2->f[2];
     arg0->stan = arg4;
 
+#ifdef _WIN64
+    sub_GAME_7F06FF5C(arg1, (uintptr_t) sub_GAME_7F01FC10);
+#else
     sub_GAME_7F06FF5C(arg1, (s32) sub_GAME_7F01FC10);
+#endif
 
     arg1->unk00 = 0xA;
     arg1->chr = var_s0;
@@ -1726,7 +1735,7 @@ PropRecord *init_GUARDdata_with_set_values(PropRecord *arg0, Model *arg1, struct
 /**
  * Address 0x7F0203B8.
  */
-PropRecord * chrAllocate( Model * arg0, coord3d * arg1, f32 arg2,  StandTile * arg3, s32 arg4)
+PropRecord * chrAllocate( Model * arg0, coord3d * arg1, f32 arg2,  StandTile * arg3, void *arg4)
 {
     PropRecord * ret;
     s32 phi_a0;

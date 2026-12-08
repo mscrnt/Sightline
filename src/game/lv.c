@@ -36,6 +36,7 @@
 #include "objective.h"
 #include "mpmenu.h"
 #include "vtxstore.h"
+#include "sky.h"
 #include "initunk_005450.h"
 #include "initobjects.h"
 #include "initguards.h"

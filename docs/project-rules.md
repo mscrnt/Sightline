@@ -1,8 +1,10 @@
 # Project rules — Sightline
 
 The standing rules for anyone contributing to this repository. Other
-documents, source comments and tool docstrings cite these by number
-("project rules, rule 2"), so the numbering is stable: do not renumber.
+documents and tool docstrings cite these by number ("project rules, rule 2"),
+so the numbering is stable: do not renumber. Source comments do not cite rule
+numbers — they state the reason itself, so the code stays readable to anyone
+who has not read this file.
 
 `ROADMAP.md` summarizes published releases and the next player-facing
 milestone. This file holds standing engineering rules. Phase-specific examples

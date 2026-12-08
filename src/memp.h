@@ -46,7 +46,13 @@ typedef enum MEMP_ADD_ENTRY_RESULT
 } MEMP_ADD_ENTRY_RESULT;
 
 void mempInit(void);
+#ifdef __sgi
 void mempCheckMemflagTokens(int bstart,int bsize);
+#else
+/* Natively the pool area's start is the host pointer itself, at full width;
+ * its size stays a size. */
+void mempCheckMemflagTokens(u8 *bstart, s32 bsize);
+#endif
 void mempSetBankStarts(s32 banks[8]);
 void *mempAllocBytesInBank(u32 bytes,u8 bank);
 MEMP_ADD_ENTRY_RESULT mempAddEntryOfSizeToBank(void *allocation, s32 newsize, u8 poolnum);

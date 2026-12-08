@@ -73,6 +73,11 @@ OSSched os_scheduler;
 /* Native accessor so the platform layer can drive the game's own retrace
  * handler without taking a dependency on the OSSched type. */
 void *sl_os_scheduler_ptr(void) { return &os_scheduler; }
+/* One retrace's step of the count __scHandleRetrace keeps and notifies the
+ * audio manager by (every even value), for the wheel-hold audio fill: each of
+ * its services stands in for a retrace the slow motion removed, so it takes
+ * that retrace's place in the count. Returns the new value. */
+u32 sl_os_scheduler_count_retrace(void) { return ++os_scheduler.frameCount; }
 #endif
 OSScClient gfxClient[3];
 u32 g_DisplayPerformanceCounters[4]; // clock, cmc, pipe, tmem
@@ -337,7 +342,9 @@ void __scHandleRetrace(OSSched *sc) {
             __scExec(sc, sp, dp);
     }
     for (client = sc->clientList; client != 0; client = client->next) {
-        if ((*((s32*)client + 2) == 0) || ((sc->frameCount & 1) == 0)) {
+        /* osScAddClient stores the cadence flag in client[1].next. The old
+         * 32-bit word offset reads the high half of client->next on Win64. */
+        if ((client[1].next == NULL) || ((sc->frameCount & 1) == 0)) {
             osSendMesg(client->msgQ, (OSMesg) &sc->retraceMsg, OS_MESG_NOBLOCK);
         }
     }

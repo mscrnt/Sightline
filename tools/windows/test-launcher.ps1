@@ -6,14 +6,18 @@
     A local, compatible GoldenEye 007 (USA) .z64 file. It is only read.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][string]$Rom)
+param(
+    [Parameter(Mandatory = $true)][string]$Rom,
+    [ValidateSet('x86', 'x64')][string]$Architecture = 'x86'
+)
 
 $ErrorActionPreference = 'Stop'
 $romPath = (Resolve-Path -LiteralPath $Rom).ProviderPath
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$exe = Join-Path $repo 'build\launcher\Sightline.exe'
+$launcherFolder = if ($Architecture -eq 'x64') { 'launcher-preview-win64' } else { 'launcher' }
+$exe = Join-Path $repo "build\$launcherFolder\Sightline.exe"
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Build the launcher first.' }
-$testDir = Join-Path $repo 'build\launcher\verify-fixture'
+$testDir = Join-Path $repo "build\$launcherFolder\verify-fixture"
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
 
 function Assert-RomResult {

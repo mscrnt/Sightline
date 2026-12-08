@@ -5,14 +5,14 @@
 .DESCRIPTION
     Run from an ordinary Windows PowerShell prompt:
 
-        .\tools\windows\validate-package.ps1 -Path <staged dir | Sightline-vX.Y.Z-win32.zip>
-                                             [-Version X.Y.Z] [-Rom <your ROM>]
+        .\tools\windows\validate-package.ps1 -Path <staged dir | Sightline-vX.Y.Z-win32.zip> `
+            [-Version X.Y.Z] [-Architecture x86|x64] [-Rom <your ROM>]
 
     Exits 0 only when the package holds nothing it must not and everything it
     must. Any failure is printed as a FAIL line and the exit code is 1, so a
     packager that runs this before compressing and again on the finished ZIP
     cannot publish a package this script rejected. Every rule is the project's
-    own (project rules, rule 2, and the public-export gates in
+    own (no ROM-derived data in the repository, and the public-export gates in
     tools/publish/public-export.json), not merely .gitignore.
 
     PROHIBITED, by name: ROM dumps (*.z64 / *.n64 / *.v64), saves and EEPROM
@@ -44,13 +44,37 @@
     executable's import table names (read with objdump when it can be found,
     transitively), and a CC-BY ATTRIBUTION.md for every third-party controller
     model that ships. With -Version, the top-level folder must be
-    Sightline-vX.Y.Z-win32 and VERSION.txt must name that version.
+    Sightline-vX.Y.Z-win32 or Sightline-vX.Y.Z-win64, according to
+    -Architecture, and VERSION.txt must name that version.
+
+    ONE ARCHITECTURE: every .exe and .dll in the package must be a Windows
+    image of -Architecture - machine 0x14c with a PE32 optional header for
+    x86, machine 0x8664 with a PE32+ optional header for x64. A game of one
+    width beside a DLL of the other fails only when Windows loads it, so a
+    mixed payload is rejected here rather than shipped.
+
+    With -ImageOnly, every .exe, .dll and .pyd under -Path is checked the
+    same way. A .pyd is a Python extension module, a DLL that python.exe
+    loads, so an x86 one beside an x64 interpreter fails only when it is
+    imported. The XBLA runtime and toolkit gates (build-xbla-toolkit.ps1,
+    build-installer-preview.ps1) use -ImageOnly over the vendored Python,
+    whose wheels carry such modules. A staged package without -ImageOnly
+    checks .exe and .dll only; it ships no Python.
 
 .PARAMETER Path
-    A staged package directory, or a finished .zip.
+    A staged package directory, or a finished .zip. With -ImageOnly, a single
+    .exe / .dll / .pyd or a directory of them.
 
 .PARAMETER Version
     X.Y.Z. Checks the top-level folder name and the VERSION.txt version line.
+
+.PARAMETER Architecture
+    x86 (the default) or x64: the width every shipped image must have.
+
+.PARAMETER ImageOnly
+    Check only the architecture of the .exe / .dll / .pyd images under -Path,
+    with none of the package rules. The packagers use it for inputs that are
+    not part of the staged package, such as the launcher and the XBLA runtime.
 
 .PARAMETER Rom
     The user's own GoldenEye 007 (U) .z64 dump. Enables the ROM-derived
@@ -65,8 +89,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$Path,
     [string]$Version,
+    [ValidateSet('x86', 'x64')][string]$Architecture = 'x86',
     [string]$Rom,
-    [string]$Objdump
+    [string]$Objdump,
+    [switch]$ImageOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +102,63 @@ $script:Notes    = New-Object System.Collections.Generic.List[string]
 function Fail  { param([string]$Rule, [string]$What) $script:Failures.Add(("{0}: {1}" -f $Rule, $What)) }
 function Note  { param([string]$Text) $script:Notes.Add($Text) }
 function Latin { param([byte[]]$Bytes) return [System.Text.Encoding]::GetEncoding(28591).GetString($Bytes) }
+
+# The image's width, read from its COFF machine and optional-header magic:
+# 'x86' (0x14c + PE32 0x10b), 'x64' (0x8664 + PE32+ 0x20b), or a description
+# of whatever else it is. Never throws on a short or malformed file.
+function Get-ImageArchitecture {
+    param([string]$File)
+    $fs = [System.IO.File]::OpenRead($File)
+    try {
+        if ($fs.Length -lt 64) { return 'not a PE image (shorter than a DOS header)' }
+        $br = New-Object System.IO.BinaryReader($fs)
+        if ($br.ReadUInt16() -ne 0x5a4d) { return 'not a PE image (no MZ header)' }
+        $fs.Position = 0x3c
+        $pe = [long]$br.ReadUInt32()
+        if ($pe + 26 -gt $fs.Length) { return 'not a PE image (PE header outside the file)' }
+        $fs.Position = $pe
+        if ($br.ReadUInt32() -ne 0x00004550) { return 'not a PE image (no PE signature)' }
+        $machine = $br.ReadUInt16()
+        $fs.Position = $pe + 24
+        $magic = $br.ReadUInt16()
+    } finally { $fs.Dispose() }
+    if ($machine -eq 0x14c -and $magic -eq 0x10b) { return 'x86' }
+    if ($machine -eq 0x8664 -and $magic -eq 0x20b) { return 'x64' }
+    return ('machine 0x{0:x} with optional-header magic 0x{1:x}' -f $machine, $magic)
+}
+
+function Test-ImageArchitecture {
+    param([string]$File, [string]$Label)
+    $actual = Get-ImageArchitecture $File
+    if ($actual -cne $Architecture) {
+        Fail 'pe-architecture' ("{0} is {1}; this {2} package needs {3}" -f $Label, $actual, $Architecture,
+            $(if ($Architecture -eq 'x64') { 'machine 0x8664 with a PE32+ header' } else { 'machine 0x14c with a PE32 header' }))
+    }
+}
+
+if ($ImageOnly) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Write-Host "validate-package: no such path: $Path"
+        exit 1
+    }
+    $target = Get-Item -LiteralPath $Path
+    $images = if ($target.PSIsContainer) {
+        @(Get-ChildItem -LiteralPath $target.FullName -Recurse -File -Force |
+            Where-Object { $_.Extension -match '^\.(exe|dll|pyd)$' } | Sort-Object FullName)
+    } else { @($target) }
+    if ($images.Count -eq 0) {
+        Write-Host "validate-package: -ImageOnly found no .exe, .dll or .pyd under $Path"
+        exit 1
+    }
+    foreach ($image in $images) { Test-ImageArchitecture $image.FullName $image.FullName }
+    if ($script:Failures.Count -eq 0) {
+        Write-Host ("validate-package: image architecture PASS ({0} image(s), {1})" -f $images.Count, $Architecture)
+        exit 0
+    }
+    foreach ($fl in $script:Failures) { Write-Host "  FAIL: $fl" }
+    Write-Host ("validate-package: image architecture REJECTED - {0} failure(s)" -f $script:Failures.Count)
+    exit 1
+}
 
 if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+$') {
     Write-Host "validate-package: -Version must be X.Y.Z (got '$Version')."
@@ -105,12 +188,20 @@ if (-not $item.PSIsContainer) {
         $root = $tempRoot
     } else {
         $root = $top[0].FullName
-        if ($Version -and $top[0].Name -ne "Sightline-v$Version-win32") {
-            Fail 'zip-layout' ("top-level folder is '{0}', expected 'Sightline-v{1}-win32'" -f $top[0].Name, $Version)
+        $packageArch = if ($Architecture -eq 'x64') { 'win64' } else { 'win32' }
+        if ($Version -and $top[0].Name -ne "Sightline-v$Version-$packageArch") {
+            Fail 'zip-layout' ("top-level folder is '{0}', expected 'Sightline-v{1}-{2}'" -f $top[0].Name, $Version, $packageArch)
         }
     }
 } else {
     $root = $item.FullName
+    if ($Version) {
+        $packageArch = if ($Architecture -eq 'x64') { 'win64' } else { 'win32' }
+        $expectedName = "Sightline-v$Version-$packageArch"
+        if ($item.Name -cne $expectedName) {
+            Fail 'directory-layout' ("folder is '{0}', expected '{1}'" -f $item.Name, $expectedName)
+        }
+    }
 }
 $rootPrefix = (Resolve-Path -LiteralPath $root).Path.TrimEnd('\') + '\'
 
@@ -207,8 +298,12 @@ foreach ($f in $files) {
                     $peSignature = $reader.ReadUInt32()
                     $stream.Position = $peOffset + 24
                     $peMagic = $reader.ReadUInt16()
-                    if ($peSignature -eq 0x4550 -and $peMagic -eq 0x10b) {
-                        $stream.Position = $peOffset + 24 + 128
+                    # The certificate table is data directory 4: optional-header
+                    # offset 128 in a PE32 image, 144 in a PE32+ image, whose
+                    # ImageBase and four stack/heap sizes are 8 bytes wide.
+                    $certificateEntry = if ($peMagic -eq 0x10b) { 128 } elseif ($peMagic -eq 0x20b) { 144 } else { 0 }
+                    if ($peSignature -eq 0x4550 -and $certificateEntry -gt 0) {
+                        $stream.Position = $peOffset + 24 + $certificateEntry
                         $certificateOffset = $reader.ReadUInt32()
                         $certificateSize = $reader.ReadUInt32()
                         if ($certificateOffset -gt 0 -and $certificateSize -ge 8 -and
@@ -318,16 +413,13 @@ if ($Version -and $present.Contains('VERSION.txt')) {
     if ($vt -notmatch ('(?m)^version\s+' + [regex]::Escape($Version) + '\s*$')) { Fail 'version-mismatch' "VERSION.txt does not carry 'version $Version'" }
 }
 
-# the executable must be a normal (non-demo) 32-bit console image
+# Every shipped image must match the package architecture: the game and each
+# DLL beside it, so a payload of mixed widths never reaches a player.
+$shippedImages = @($files | Where-Object { $_.Extension -match '^\.(exe|dll)$' })
+foreach ($image in $shippedImages) { Test-ImageArchitecture $image.FullName $rel[$image.FullName] }
+Note ("image architecture: {0} .exe/.dll file(s) checked against {1}" -f $shippedImages.Count, $Architecture)
 if ($present.Contains('sightline.exe')) {
     $exe = Join-Path $root 'sightline.exe'
-    $fs = [System.IO.File]::OpenRead($exe)
-    try {
-        $br = New-Object System.IO.BinaryReader($fs)
-        $fs.Position = 0x3C; $pe = $br.ReadUInt32(); $fs.Position = $pe
-        $sig = $br.ReadUInt32(); $machine = $br.ReadUInt16()
-        if ($sig -ne 0x00004550 -or $machine -ne 0x14c) { Fail 'exe-format' 'sightline.exe is not a PE32 / i386 image' }
-    } finally { $fs.Dispose() }
     $exeText = Latin ([System.IO.File]::ReadAllBytes($exe))
     if ($exeText.IndexOf('sightline\demo\', [System.StringComparison]::Ordinal) -ge 0) {
         Note 'sightline.exe carries the demo save-path string (present in every build; the -DSL_DEMO_BUILD identity is checked through .build_key by the packager)'
@@ -337,8 +429,9 @@ if ($present.Contains('sightline.exe')) {
 # -------------------------------------------- import-table cross-check ---
 
 if (-not $Objdump) {
+    $mingwArch = if ($Architecture -eq 'x64') { 'mingw64' } else { 'mingw32' }
     foreach ($r in @("$env:SystemDrive\msys64", 'C:\msys64', 'C:\msys32', "$env:ProgramFiles\msys64", "$env:LOCALAPPDATA\Programs\msys64")) {
-        if ($r -and (Test-Path (Join-Path $r 'mingw32\bin\objdump.exe'))) { $Objdump = Join-Path $r 'mingw32\bin\objdump.exe'; break }
+        if ($r -and (Test-Path (Join-Path $r "$mingwArch\bin\objdump.exe"))) { $Objdump = Join-Path $r "$mingwArch\bin\objdump.exe"; break }
     }
 }
 if ($Objdump -and (Test-Path -LiteralPath $Objdump) -and $present.Contains('sightline.exe')) {

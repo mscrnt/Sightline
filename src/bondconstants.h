@@ -1265,6 +1265,10 @@ typedef enum CHEAT_IDS
     CHEAT_UNLOCK_AZTEK,
     CHEAT_UNLOCK_EGYPT,
 
+#ifndef __sgi
+    CHEAT_ALL_LEVELS, /* Sightline: runtime access, never writes save progress */
+#endif
+
     CHEAT_INVALID,
 
     CHEAT_MAX = CHEAT_INVALID+5

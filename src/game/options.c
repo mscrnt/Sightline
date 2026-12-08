@@ -7,6 +7,7 @@
 #include <snd.h>
 #include <random.h>
 #include "options.h"
+#include "bondinv.h"
 #include "bondview.h"
 #include "dyn.h"
 #include "file.h"
@@ -15,6 +16,8 @@
 #include "player.h"
 #include "textrelated.h"
 #include "glass.h"
+#include "gun.h"
+#include "objective_status.h"
 #include "frametiming.h"
 #include "assets/obseg/text/LoptionE.h"
 #ifndef __sgi
@@ -40,8 +43,8 @@
  * horizontal works": both vertical directions became UP and both horizontal
  * directions became RIGHT, so only one axis appeared to respond.
  *
- * This is a NATIVE ABI defect, not one of Rare's - rule 5 is satisfied because
- * the fix restores the ROM's behaviour rather than changing it. joy.h is
+ * This is a NATIVE ABI defect, not one of Rare's - the fix RESTORES the
+ * ROM's behaviour rather than changing it. joy.h is
  * self-contained and its four declarations match src/joy.c exactly, so the only
  * thing this changes is that the native compiler now knows the return type. */
 #include "joy.h"
@@ -76,6 +79,10 @@ extern int  sl_mouse_invert_y_get(void);
 extern void sl_mouse_invert_y_set(int on);
 extern int  sl_sprint_enabled(void);
 extern void sl_sprint_enabled_set(int on);
+extern int  sl_weapon_wheel_enabled(void);
+extern void sl_weapon_wheel_enabled_set(int on);
+extern int  sl_weapon_wheel_mode(void);
+extern void sl_weapon_wheel_mode_set(int toggle);
 /* #56: the GAMEPLAY child's SPRINT MODE / CROUCH MODE (HOLD / TOGGLE),
  * through the same two calls the front end's GAMEPLAY tab makes
  * (sl_settings_apply.c; which 0 = CROUCH, 1 = SPRINT). */
@@ -340,10 +347,6 @@ u16 mTrack2Vol = 0x7FFF;
 
 //D:80040B5C
 coord3d g_ControllerPos = {0.0f, 200.0f, -200.0f};
-
-typedef struct WatchContButtonPositions {
-    f32 words[55]; /* 0xdc bytes */
-} WatchContButtonPositions;
 
 //D:80040B68
 // 3D positions for the buttons at the sides of the screen for the 1x control styles.
@@ -1127,7 +1130,9 @@ static const struct sl_watch_view sl_watch_views[SL_WVIEW_COUNT] = {
     { "gameplay\n",  { { "sprint\n",         SL_WROW_TOGGLE_SPRINT, 0 },
                        { "sprint mode\n",    SL_WROW_TOGGLE_SMODE, 0 },    /* #56: hold / toggle */
                        { "crouch mode\n",    SL_WROW_TOGGLE_CMODE, 0 },    /* #56 */
-                       { "back\n",           SL_WROW_BACK, 0 } }, 4 },
+                       { "weapon wheel\n",   SL_WROW_TOGGLE_WHEEL, 0 },    /* off / on, ships off */
+                       { "wheel mode\n",     SL_WROW_TOGGLE_WHEELMODE, 0 }, /* hold / toggle */
+                       { "back\n",           SL_WROW_BACK, 0 } }, 6 },
     /* #52 (2026-09-20): the three output rows before the two content rows,
      * as the front end's DISPLAY tab - six rows with one bar, well inside
      * the face (CONTROLS holds nine with two). #87: FRAME RATE after VSYNC,
@@ -2093,8 +2098,11 @@ Gfx *draw_background_health_and_armor(Gfx *gdl, Mtx *arg1, s32 zoom_squish)
 
     sp48 = dynAllocateVertices(WATCH_BACKGROUND_VERTEX_COUNT);
     sp44 = dynAllocateVertices(WATCH_BACKGROUND_VERTEX_COUNT);
-    sp40 = dynAllocate(0xF8);
-    sp3C = dynAllocate(0xF8);
+    /* draw_watch_background emits at most 29 commands.  The original
+     * 0xF8-byte reservation holds 31 N64 commands, but native Win64 Gfx
+     * records are wider than the cartridge's eight-byte commands. */
+    sp40 = dynAllocate(31 * sizeof(Gfx));
+    sp3C = dynAllocate(31 * sizeof(Gfx));
 
     /**
      * It seems at this point in rendering the background watch arms (hour,minute,second)
@@ -2304,11 +2312,11 @@ Gfx *draw_abort_cancel_confirm(Gfx *gdl)
     s32 sp64;
     s32 sp60;
 
-    s32 pFontFile;
-    s32 pFontChars;
-    s32 sp54;
-    s32 sp50;
-    s32 sp4C;
+    SL_HOST_ADDR pFontFile;
+    SL_HOST_ADDR pFontChars;
+    SL_HOST_ADDR sp54;
+    SL_HOST_ADDR sp50;
+    SL_HOST_ADDR sp4C;
 
     pFontFile = ptrFontBankGothic;
     pFontChars = ptrFontBankGothicChars;
@@ -2378,14 +2386,14 @@ Gfx *draw_abort_cancel_confirm(Gfx *gdl)
 
 Gfx *draw_text_mission_status(Gfx *gdl)
 {
-    s32 txtptr_1;
-    s32 txtptr_2;
+    SL_HOST_ADDR txtptr_1;
+    SL_HOST_ADDR txtptr_2;
     s32 sp64;
     s32 sp60;
     s32 sp5C;
     s32 sp58;
-    s32 pFontFile;
-    s32 pFontChars;
+    SL_HOST_ADDR pFontFile;
+    SL_HOST_ADDR pFontChars;
     s32 sp4C;
     s32 joffset;
 
@@ -2436,13 +2444,13 @@ Gfx *empty_draw_function(Gfx *gdl) {
 
 Gfx *draw_text_q_watch_v201_beta(Gfx *gdl)
 {
-    s32 txtptr;
+    SL_HOST_ADDR txtptr;
     s32 sp50;
     s32 sp4C;
     s32 sp48;
     s32 sp44;
-    s32 pFontFile;
-    s32 pFontChars;
+    SL_HOST_ADDR pFontFile;
+    SL_HOST_ADDR pFontChars;
     s32 joffset;
 
     txtptr = langGet(getStringID(LOPTIONS, OPTION_STR_2B_QWATCHVERSION_LF)); //q watch v2.01 beta
@@ -2502,8 +2510,8 @@ Gfx* draw_current_hand_item_and_ammo(Gfx* gdl) {
     s32 sp88;
     s32 sp84;
     s32 sp80;
-    s32 sp7C;
-    s32 sp78;
+    SL_HOST_ADDR sp7C;
+    SL_HOST_ADDR sp78;
     s32 temp_v0;
     s32 sp70;
     f32 sp6C;
@@ -2783,12 +2791,12 @@ Gfx *draw_watch_inventory_page(Gfx *gdl, Mtx *param_2)
             s32 i;
             s32 textheight;
             s32 textwidth;
-            s32 pFontFile2;
-            s32 pFontChars2;
+            SL_HOST_ADDR pFontFile2;
+            SL_HOST_ADDR pFontChars2;
             char string_builder_allocation[2000];
 
 #if defined(VERSION_JP) || defined(VERSION_EU)
-            s32 pFontFile;
+            SL_HOST_ADDR pFontFile;
             s32 base_y;
             char formattedString[32];
 #endif
@@ -2853,9 +2861,9 @@ Gfx *draw_watch_inventory_page(Gfx *gdl, Mtx *param_2)
             {
 #if !defined(VERSION_JP) && !defined(VERSION_EU)
                 char formattedString[32];
-                s32 pFontFile;
+                SL_HOST_ADDR pFontFile;
 #endif
-                s32 pFontChars;
+                SL_HOST_ADDR pFontChars;
                 s32 x2;
                 s32 y2;
                 char *invItemName;
@@ -2909,8 +2917,8 @@ Gfx *unused_draw_watch_inventory_page(Gfx *gdl, Mtx *param_2) {
     s32 sp5C;
     s32 sp58;
     s32 sp54;
-    s32 pFontFile;
-    s32 pFontChars;
+    SL_HOST_ADDR pFontFile;
+    SL_HOST_ADDR pFontChars;
 
     u16 *long_name;
     s32 temp_2;
@@ -3641,7 +3649,7 @@ Gfx *sub_GAME_7F0A9AB8(Gfx *gdl)
 
 Gfx *display_text_buttons_dual_control(Gfx *gdl)
 {
-    s32 textptr_aux;
+    SL_HOST_ADDR textptr_aux;
 
     gdl = microcode_constructor(gdl);
 
@@ -3853,7 +3861,13 @@ Gfx *draw_watch_controller(Gfx *gdl)
     }
     else
     {
+#ifdef __sgi
         gdl = watchRenderControllerOpaque(gdl, &finalmtx, 1, (s32) watchTable, &contpadnum0);
+#else
+        /* watchTable points at a stack local; an s32 cast would drop the
+         * upper half of a 64-bit stack address */
+        gdl = watchRenderControllerOpaque(gdl, &finalmtx, 1, watchTable, &contpadnum0);
+#endif
     }
 
     if (controllerCheckDualControllerTypesAllowed())
@@ -3904,7 +3918,11 @@ Gfx *draw_watch_controller(Gfx *gdl)
         }
         else
         {
+#ifdef __sgi
             gdl = watchRenderControllerOpaque(gdl, &finalmtx, 1, (s32) (&table2), &contpadnum1);
+#else
+            gdl = watchRenderControllerOpaque(gdl, &finalmtx, 1, &table2, &contpadnum1);
+#endif
         }
     }
 
@@ -3948,8 +3966,8 @@ Gfx *draw_watch_control_options_page(Gfx *gdl, Mtx *param_2) {
     s32 sp58;
     s32 sp54;
     s32 sp50;
-    s32 pFontFile;
-    s32 pFontChars;
+    SL_HOST_ADDR pFontFile;
+    SL_HOST_ADDR pFontChars;
 
     gdl = draw_background_health_and_armor(gdl, param_2, 0);
 
@@ -4266,6 +4284,10 @@ static u32 sl_sightline_toggle_get(s32 kind)
 {
     if (kind == SL_WROW_TOGGLE_SPRINT)
         return sl_sprint_enabled() ? 1 : 0;
+    if (kind == SL_WROW_TOGGLE_WHEEL)
+        return sl_weapon_wheel_enabled() ? 1 : 0;
+    if (kind == SL_WROW_TOGGLE_WHEELMODE)      /* 0 hold / 1 toggle */
+        return sl_weapon_wheel_mode() ? 1 : 0;
     if (SL_WROW_IS_MODE(kind))                 /* #56: 0 hold / 1 toggle */
         return sl_action_mode(kind == SL_WROW_TOGGLE_SMODE ? 1 : 0) ? 1 : 0;
     if (kind == SL_WROW_TOGGLE_VSYNC)          /* #52: the applied swap interval */
@@ -4283,6 +4305,10 @@ static void sl_sightline_toggle_set(s32 kind, u32 on)
 {
     if (kind == SL_WROW_TOGGLE_SPRINT)
         sl_sprint_enabled_set(on != 0);
+    else if (kind == SL_WROW_TOGGLE_WHEEL)
+        sl_weapon_wheel_enabled_set(on != 0);  /* live on the next poll, no restart */
+    else if (kind == SL_WROW_TOGGLE_WHEELMODE)
+        sl_weapon_wheel_mode_set(on != 0);
     else if (SL_WROW_IS_MODE(kind))
         sl_action_mode_set(kind == SL_WROW_TOGGLE_SMODE ? 1 : 0, on != 0);
     else if (kind == SL_WROW_TOGGLE_VSYNC)
@@ -4443,6 +4469,8 @@ void sl_sightline_click(s32 row, s32 value)
         break;
     case SL_WROW_TOGGLE_MINV:
     case SL_WROW_TOGGLE_SPRINT:
+    case SL_WROW_TOGGLE_WHEEL:
+    case SL_WROW_TOGGLE_WHEELMODE:
     case SL_WROW_TOGGLE_SMODE:
     case SL_WROW_TOGGLE_CMODE:
     case SL_WROW_TOGGLE_VSYNC:
@@ -4814,6 +4842,8 @@ Gfx *sl_draw_watch_sightline_page(Gfx *gdl, Mtx *param_2)
                 break;
             case SL_WROW_TOGGLE_MINV:
             case SL_WROW_TOGGLE_SPRINT:
+            case SL_WROW_TOGGLE_WHEEL:
+            case SL_WROW_TOGGLE_WHEELMODE:
             case SL_WROW_TOGGLE_SMODE:
             case SL_WROW_TOGGLE_CMODE:
             case SL_WROW_TOGGLE_VSYNC:
@@ -4896,8 +4926,8 @@ Gfx *draw_watch_game_options_page(Gfx *gdl, Mtx *param_2) {
     s32 sp4C;
     s32 sp48;
 
-    s32 pFontFile;
-    s32 pFontChars;
+    SL_HOST_ADDR pFontFile;
+    SL_HOST_ADDR pFontChars;
 
     gdl = draw_background_health_and_armor(gdl, param_2, 0);
 

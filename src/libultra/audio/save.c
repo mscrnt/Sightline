@@ -22,6 +22,7 @@
 #include "synthInternals.h"
 #include <os.h>
 #include "include/assert.h"
+#include "native/sl_audio_addr.h"
 
 Acmd *alSavePull(void *filter, s16 *outp, s32 outCount, s32 sampleOffset,
                  Acmd *p) 
@@ -46,7 +47,6 @@ s32 alSaveParam(void *filter, s32 paramID, void *param)
 {
     ALSave *a = (ALSave *) filter;
     ALFilter *f = (ALFilter *) filter;
-    s32 pp = (s32) param;
 
     switch (paramID) {
         case (AL_FILTER_SET_SOURCE):
@@ -54,7 +54,11 @@ s32 alSaveParam(void *filter, s32 paramID, void *param)
             break;
 
         case (AL_FILTER_SET_DRAM): 
-            a->dramout = pp;
+#ifdef _WIN64
+            a->dramout = (s32)SL_AUDIO_ADDR(param);
+#else
+            a->dramout = (s32)param;
+#endif
             break;
             
         default:

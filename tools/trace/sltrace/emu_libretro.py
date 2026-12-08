@@ -38,7 +38,7 @@ from pathlib import Path
 #: needed to boot the retail ROM from ordinary Windows Python.
 #:
 #: Nothing here is committed or vendored - the core is an external dependency
-#: that stays outside git (project rule 2), so this only ever
+#: that stays outside git, so this only ever
 #: DISCOVERS one. A user's absolute home directory is never written down:
 #: the default is derived from Path.home() at runtime.
 if sys.platform == "win32":

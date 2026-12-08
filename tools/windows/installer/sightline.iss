@@ -1,5 +1,6 @@
 ; The package source and mode are supplied by build-installer-preview.ps1.
-; The application runs per user and keeps saves in LocalAppData on uninstall.
+; The application runs per user and keeps saves in LocalAppData on uninstall,
+; unless an interactive uninstall chooses to remove them (playerdata.iss).
 #ifndef PayloadDir
   #error PayloadDir must point to a validated Sightline package directory
 #endif
@@ -15,10 +16,31 @@
 #ifndef CommunitySha
   #error CommunitySha must come from the validated package pin
 #endif
+#ifndef CommunityProjectUrl
+  #error CommunityProjectUrl must come from the validated package pin
+#endif
 #ifndef XblaToolkitDir
   #error XblaToolkitDir must point to a verified internal converter
 #endif
-#ifdef PreviewIsolated
+#if defined(TestIdentity)
+  ; A disposable installed-preview test identity (build-installer-preview.ps1
+  ; -TestIdentity): every identity below is its own, the desktop shortcut and
+  ; its task do not exist, and the launcher is the matching test build.
+  #ifdef SignReleaseInstaller
+    #error TestIdentity is never signed
+  #endif
+  #ifndef PreviewIsolated
+    #error TestIdentity is only for the isolated preview
+  #endif
+  #if Len(TestIdentity) != 8
+    #error TestIdentity must be 8 hexadecimal characters
+  #endif
+  #define SightlineAppId "SightlineTestPreview-" + TestIdentity
+  #define SightlineAppName "Sightline Test " + TestIdentity
+  #define SightlineInstallFolder "Sightline Test " + TestIdentity
+  #define PlayerDataFolder "sightline-test-" + TestIdentity
+  #define PlayerRegPath "Software\SightlineTest-" + TestIdentity
+#elif defined(PreviewIsolated)
   #define SightlineAppId "{{CA7682B8-48E6-447B-87D9-7D79EC6DBB14}"
   #define SightlineAppName "Sightline Preview"
   #define SightlineInstallFolder "Sightline Preview"
@@ -36,6 +58,10 @@
 AppId={#SightlineAppId}
 AppName={#SightlineAppName}
 AppVersion={#PreviewVersion}
+#ifdef Win64Payload
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 AppPublisher=Sightline
 DefaultDirName={localappdata}\Programs\{#SightlineInstallFolder}
 DefaultGroupName={#SightlineAppName}
@@ -60,6 +86,7 @@ SignedUninstaller=yes
 
 [Files]
 Source: "{#LauncherPath}"; DestDir: "{app}"; DestName: "Sightline.exe"; Flags: ignoreversion
+Source: "{#LauncherPath}"; DestDir: "{app}"; DestName: "Sightline Launcher.exe"; Flags: ignoreversion
 Source: "{#LauncherPath}"; DestDir: "{tmp}"; DestName: "rom-check.exe"; Flags: dontcopy
 Source: "..\..\..\docs\brand\sightline-logo-800.png"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "{#PayloadDir}\sightline.exe"; DestDir: "{app}"; DestName: "sightline-game.exe"; Flags: ignoreversion
@@ -76,22 +103,34 @@ Source: "{#XblaToolkitDir}\vendor\7z.exe"; DestDir: "{tmp}"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\Sightline"; Filename: "{app}\Sightline.exe"
-Name: "{group}\Sightline settings"; Filename: "{app}\Sightline.exe"; Parameters: "--settings"
+Name: "{group}\Sightline Launcher"; Filename: "{app}\Sightline Launcher.exe"
 Name: "{group}\Change game file"; Filename: "{app}\Sightline.exe"; Parameters: "--change-rom"
 Name: "{group}\Uninstall Sightline"; Filename: "{uninstallexe}"
+#ifndef TestIdentity
 Name: "{autodesktop}\Sightline"; Filename: "{app}\Sightline.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-
-[Run]
-#ifdef PreviewIsolated
-Filename: "{app}\Sightline.exe"; Description: "Start Sightline Preview"; Flags: nowait postinstall skipifsilent unchecked
-#else
-Filename: "{app}\Sightline.exe"; Description: "Start Sightline"; Flags: nowait postinstall skipifsilent
 #endif
 
+; Not offered after a failed XBLA preparation (XblaPrepStartAllowed in
+; xblaprep.iss): its artwork or setting may need attention before playing.
+[Run]
+#ifdef PreviewIsolated
+Filename: "{app}\Sightline.exe"; Parameters: "--settings"; Description: "Start Sightline Preview"; Flags: nowait postinstall skipifsilent; Check: XblaPrepStartAllowed
+#else
+Filename: "{app}\Sightline.exe"; Parameters: "--settings"; Description: "Start Sightline"; Flags: nowait postinstall skipifsilent; Check: XblaPrepStartAllowed
+#endif
+
+[Messages]
+ConfirmUninstall=Uninstall %1 now?%n%nThis removes the program files. Saves and settings are removed only if you chose to remove them. Game files are never removed.
+
 [Code]
+#include "romplace.iss"
+#include "playerdata.iss"
+#include "xblaprep.iss"
+#include "upgradecleanup.iss"
+
 var
   GameFilePage: TInputFileWizardPage;
   RomActionPage: TInputOptionWizardPage;
@@ -99,30 +138,65 @@ var
   CommunityPage: TInputOptionWizardPage;
   XblaPage: TInputFileWizardPage;
   DownloadPage: TDownloadWizardPage;
-  ArtworkProgressPage: TOutputProgressWizardPage;
-  ArtworkOutputError: Boolean;
   WelcomeLogo: TBitmapImage;
+  UninstallDataAction: Integer;
 
-procedure OnArtworkLog(const S: String; const Error, FirstLine: Boolean);
+{ The artwork page's link opens the pack's project page (its credits) in the
+  default browser only when clicked. If that fails, the address stays on the
+  page in a read-only box it can be copied from. }
+procedure CommunityLinkClick(Sender: TObject; const Link: String; LinkType: TSysLinkType);
 var
-  Parts: TArrayOfString;
-  Position, Maximum: Integer;
+  ErrorCode: Integer;
 begin
-  if Error then begin
-    ArtworkOutputError := True;
-    ArtworkProgressPage.SetText('Sightline could not read the artwork progress.',
-      'Setup will report whether preparation finished.');
-    Exit;
-  end;
-  if Pos('SL_PROGRESS|', S) <> 1 then Exit;
-  Parts := StringSplit(S, ['|'], stAll);
-  if GetArrayLength(Parts) <> 5 then Exit;
-  Position := StrToIntDef(Parts[1], -1);
-  Maximum := StrToIntDef(Parts[2], -1);
-  if (Maximum < 1) or (Position < 0) or (Position > Maximum) then Exit;
-  ArtworkProgressPage.SetText(Parts[3], Parts[4]);
-  ArtworkProgressPage.SetProgress(Position, Maximum);
-  Log(Format('XBLA progress: %d of %d: %s', [Position, Maximum, Parts[3]]));
+  if (LinkType <> sltID) or (Link <> 'project') then Exit;
+  if not ShellExecAsOriginalUser('open', '{#CommunityProjectUrl}', '', '',
+      SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+    MsgBox('Sightline could not open your browser. The project page is:' + #13#10 +
+      '{#CommunityProjectUrl}', mbInformation, MB_OK);
+end;
+
+procedure CommunityCreateCredit;
+var
+  Credit: TNewStaticText;
+  Link: TNewLinkLabel;
+  Address: TNewEdit;
+begin
+  { One option needs one row; the credit sits below it, never over it. }
+  CommunityPage.CheckListBox.Anchors := [akLeft, akTop, akRight];
+  CommunityPage.CheckListBox.Height := ScaleY(32);
+
+  Credit := TNewStaticText.Create(CommunityPage);
+  Credit.AutoSize := False;
+  Credit.WordWrap := True;
+  Credit.Left := 0;
+  Credit.Top := CommunityPage.CheckListBox.Top + CommunityPage.CheckListBox.Height + ScaleY(8);
+  Credit.Width := CommunityPage.SurfaceWidth;
+  Credit.Anchors := [akLeft, akTop, akRight];
+  Credit.Caption := 'Community HD is the GoldenEye 007 HD pack, created by intermissionfb with contributions from GhostlyDark and dickalan.';
+  Credit.Parent := CommunityPage.Surface;
+  Credit.AdjustHeight;
+
+  Link := TNewLinkLabel.Create(CommunityPage);
+  Link.AutoSize := False;
+  Link.Left := 0;
+  Link.Top := Credit.Top + Credit.Height + ScaleY(6);
+  Link.Width := CommunityPage.SurfaceWidth;
+  Link.Anchors := [akLeft, akTop, akRight];
+  Link.Caption := '<a id="project">View project and credits</a>';
+  Link.UseVisualStyle := HighContrastActive;
+  Link.TabStop := True;
+  Link.OnLinkClick := @CommunityLinkClick;
+  Link.Parent := CommunityPage.Surface;
+  Link.AdjustHeight;
+
+  Address := TNewEdit.Create(CommunityPage);
+  Address.Left := 0;
+  Address.Top := Link.Top + Link.Height + ScaleY(4);
+  Address.Width := CommunityPage.SurfaceWidth;
+  Address.Anchors := [akLeft, akTop, akRight];
+  Address.ReadOnly := True;
+  Address.Text := '{#CommunityProjectUrl}';
+  Address.Parent := CommunityPage.Surface;
 end;
 
 procedure InitializeWizard;
@@ -172,13 +246,14 @@ begin
   FirstRunPage.Add('Widescreen (16:9)');
   FirstRunPage.Add('Sprint');
   FirstRunPage.Add('Optimized Rendering');
-  FirstRunPage.Add('Check for signed Sightline updates when starting the game');
+  FirstRunPage.Add('Check for Updates');
 
   CommunityPage := CreateInputOptionPage(FirstRunPage.ID, 'Optional artwork',
     'Community HD is available as an optional download.',
     'If selected, Sightline downloads about 135 MB from the pack''s maintainers, verifies it, and prepares it on this PC. This can take several minutes. The installer contains no game artwork.',
     False, False);
   CommunityPage.Add('Download and prepare Community HD');
+  CommunityCreateCredit;
   XblaPage := CreateInputFilePage(CommunityPage.ID, 'XBLA artwork',
     'Optional: choose your own remaster source archive.',
     'Leave this blank to use Original or Community HD. Sightline does not include or download XBLA artwork.');
@@ -186,8 +261,13 @@ begin
   DownloadPage := CreateDownloadPage('Downloading Community HD',
     'From the texture pack maintainers. Sightline verifies the file before using it.', nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
-  ArtworkProgressPage := CreateOutputProgressPage('Preparing XBLA artwork',
+  XblaPrepCreatePage('Preparing XBLA artwork',
     'Sightline is converting your archive on this PC.');
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  XblaPrepCancelClick(Cancel, Confirm);
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -202,6 +282,7 @@ var
   SelectedPath: String;
   DestinationPath: String;
   DownloadError: String;
+  Problem: String;
 begin
   Result := True;
   if WizardSilent then Exit;
@@ -269,13 +350,9 @@ begin
     Exit;
   end;
   ExtractTemporaryFile('rom-check.exe');
-  if not Exec(ExpandConstant('{tmp}\rom-check.exe'),
-    '--verify-rom "' + SelectedPath + '"', '', SW_HIDE,
-    ewWaitUntilTerminated, ResultCode) then begin
-    MsgBox('Sightline could not check that game file. Choose it again.', mbError, MB_OK);
-    Result := False;
-  end else if ResultCode <> 0 then begin
-    MsgBox('That file does not match the compatible GoldenEye 007 (USA) game file. Choose another file.', mbError, MB_OK);
+  Problem := GameFileProblem(ExpandConstant('{tmp}\rom-check.exe'), SelectedPath);
+  if Problem <> '' then begin
+    MsgBox(Problem, mbError, MB_OK);
     Result := False;
   end;
 end;
@@ -284,12 +361,23 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   DataDir, ConfigPath, TempPath, ConfigText: String;
   PowerShellPath, ScriptPath, ArchivePath: String;
-  SourceRom, FinalRom, DestinationRom, TempRom: String;
-  ResultCode: Integer;
+  SourceRom, FinalRom, DestinationRom, Problem, XblaMessage: String;
+  RegisteredUninstaller: String;
+  ResultCode, XblaResult: Integer;
   CommunityReady, XblaReady, CopiedNow, RomStored: Boolean;
   PresentationValue: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
+  { Upgrade from a 32-bit install mode installation (upgradecleanup.iss). }
+  if Is64BitInstallMode then begin
+    if not RegQueryStringValue(HKEY_CURRENT_USER,
+        'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#SightlineAppId}') + '_is1',
+        'UninstallString', RegisteredUninstaller) then
+      RegisteredUninstaller := '';
+    RetireOtherModeUninstallLogs(ExpandConstant('{app}'), ExpandConstant('{uninstallexe}'),
+      RegisteredUninstaller, ExpandConstant('{#SightlineAppId}'));
+  end;
+  RemoveLegacySettingsLink(ExpandConstant('{group}'), ExpandConstant('{app}'));
   DataDir := ExpandConstant('{localappdata}\{#PlayerDataFolder}');
   SourceRom := GameFilePage.Values[0];
   FinalRom := SourceRom;
@@ -297,34 +385,10 @@ begin
   RomStored := False;
   if (not WizardSilent) and (SourceRom <> '') and (RomActionPage.SelectedValueIndex > 0) then begin
     DestinationRom := ExpandConstant('{app}\baserom.u.z64');
-    TempRom := DestinationRom + '.installer.tmp';
-    if CompareText(SourceRom, DestinationRom) = 0 then
-      FinalRom := DestinationRom
-    else if FileExists(DestinationRom) then begin
-      ExtractTemporaryFile('rom-check.exe');
-      if (not Exec(ExpandConstant('{tmp}\rom-check.exe'),
-          '--verify-rom "' + DestinationRom + '"', '', SW_HIDE,
-          ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
-        MsgBox('The existing game file in Sightline could not be verified. Your original remains untouched.', mbError, MB_OK)
-      else
-        FinalRom := DestinationRom;
-    end else if FileExists(TempRom) or (not CopyFile(SourceRom, TempRom, True)) then
-      MsgBox('Sightline could not copy the game file. It is still in its original location.', mbError, MB_OK)
-    else begin
-      ExtractTemporaryFile('rom-check.exe');
-      if (not Exec(ExpandConstant('{tmp}\rom-check.exe'),
-          '--verify-rom "' + TempRom + '"', '', SW_HIDE,
-          ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then begin
-        DeleteFile(TempRom);
-        MsgBox('The copied game file did not pass verification. Your original remains untouched.', mbError, MB_OK);
-      end else if not RenameFile(TempRom, DestinationRom) then begin
-        DeleteFile(TempRom);
-        MsgBox('Sightline could not finish placing the game file. Your original remains untouched.', mbError, MB_OK);
-      end else begin
-        FinalRom := DestinationRom;
-        CopiedNow := True;
-      end;
-    end;
+    ExtractTemporaryFile('rom-check.exe');
+    Problem := PlaceGameFile(SourceRom, DestinationRom,
+      ExpandConstant('{tmp}\rom-check.exe'), FinalRom, CopiedNow);
+    if Problem <> '' then MsgBox(Problem, mbError, MB_OK);
     if FinalRom = DestinationRom then begin
       RomStored := RegWriteStringValue(HKCU, '{#PlayerRegPath}', 'RomPath', FinalRom);
       if not RomStored then
@@ -354,32 +418,20 @@ begin
       MsgBox('Community HD could not be prepared. Sightline is installed and will use Original artwork. Run this installer again to retry the optional download.', mbError, MB_OK);
   end;
 
+  { Optional; the page offers "Skip XBLA artwork" and only a finished
+    conversion is reported ready (xblaprep.iss). }
   XblaReady := False;
   if (not WizardSilent) and (XblaPage.Values[0] <> '') then begin
     PowerShellPath := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
     ScriptPath := ExpandConstant('{app}\tools\xbla\tools\windows\prepare-xbla.ps1');
-    ArtworkOutputError := False;
-    ArtworkProgressPage.SetText('Reading XBLA textures',
-      'Scenery and mission models will follow. The time left depends on your PC.');
-    ArtworkProgressPage.SetProgress(0, 50);
-    ArtworkProgressPage.Show;
-    try
-      try
-        if ExecAndLogOutput(PowerShellPath,
-          '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath +
-          '" -Rom "' + FinalRom + '" -Archive "' + XblaPage.Values[0] +
-          '" -PlayerData "' + DataDir + '"', ExpandConstant('{app}'),
-          SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode, @OnArtworkLog) then
-          XblaReady := (ResultCode = 0) and (not ArtworkOutputError);
-      except
-        ArtworkOutputError := True;
-        Log('XBLA conversion output could not be read.');
-      end;
-    finally
-      ArtworkProgressPage.Hide;
-    end;
-    if not XblaReady then
-      MsgBox('XBLA artwork could not be prepared. Sightline is installed and will use Original or Community HD. Run setup again to retry with your archive.', mbError, MB_OK);
+    XblaResult := XblaPrepRun(PowerShellPath, ScriptPath, FinalRom, XblaPage.Values[0],
+      DataDir, ExpandConstant('{app}'), XblaMessage);
+    XblaReady := XblaResult = XblaPrepReady;
+    { An existing config.ini is left as it is below, so on an upgrade it may
+      still select XBLA. The message names the exact folder when earlier
+      artwork had to be kept aside. }
+    if XblaResult = XblaPrepFailed then
+      XblaPrepReportFailureFor(XblaMessage, DataDir + '\config.ini', CommunityReady);
   end;
 
   { The game's config parser fills in all omitted rows with its own defaults.
@@ -413,4 +465,77 @@ begin
     if not FileExists(ConfigPath) then
       MsgBox('Sightline could not save your first-run settings.', mbError, MB_OK);
   end;
+end;
+
+{ Uninstall: the player data and settings choice. A silent uninstall keeps
+  them (PlayerDataAction). The choice is offered only when the identity has a
+  data folder or settings key; Cancel stops the uninstall before anything is
+  removed. Removal runs after the program files are gone (usPostUninstall), so
+  an uninstall that stops early removes no player data. }
+function InitializeUninstall: Boolean;
+var
+  DataDir: String;
+  Answer: Integer;
+begin
+  Result := True;
+  UninstallDataAction := PD_KEEP;
+  if UninstallSilent then begin
+    Log('Silent uninstall: player data and settings are kept.');
+    Exit;
+  end;
+  DataDir := ExpandConstant('{localappdata}\{#PlayerDataFolder}');
+  if (not DirExists(DataDir)) and (not RegKeyExists(HKEY_CURRENT_USER, '{#PlayerRegPath}')) then begin
+    Log('No player data folder or settings key: nothing to ask.');
+    Exit;
+  end;
+  Answer := TaskDialogMsgBox('Keep your saves and settings?',
+    'Uninstall removes the Sightline program files.' + #13#10#13#10 +
+    'Your saves, settings, recordings and artwork are in' + #13#10 + DataDir + #13#10 +
+    'with more settings in the Windows registry. You can keep them or remove them.' + #13#10#13#10 +
+    'Removing them deletes everything in that folder''s assets subfolder, including texture packs you put there yourself. ' +
+    'Artwork folders anywhere else are not touched, and a linked folder is removed only as a link, never what it points to.' + #13#10#13#10 +
+    'Game files are never removed, including a copy in the install folder.',
+    mbConfirmation, MB_YESNOCANCEL, [
+      'Keep my saves and settings'#13#10'Recommended. Reinstalling Sightline uses them again.',
+      'Remove my saves and settings'#13#10'Deletes them from that folder and the registry, including every pack in its assets subfolder. This cannot be undone.'],
+    0);
+  UninstallDataAction := PlayerDataAction(False, Answer);
+  Log('Player data choice: ' + IntToStr(UninstallDataAction) + ' (0 keep, 1 remove, 2 cancel; dialog result ' + IntToStr(Answer) + ')');
+  Result := UninstallDataAction <> PD_CANCEL;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Guarded: TArrayOfString;
+  RomPath, DataDir: String;
+  DataResult, KeyResult: Integer;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  { Folders an upgrade from a 32-bit install mode installation left out of
+    this install's log; empty ones only (upgradecleanup.iss). }
+  RemoveEmptyInstallDirs(ExpandConstant('{app}'));
+  if UninstallDataAction <> PD_REMOVE then Exit;
+  SetArrayLength(Guarded, 0);
+  PDProtect(Guarded, ExpandConstant('{app}'));
+  if RegQueryStringValue(HKEY_CURRENT_USER, '{#PlayerRegPath}', 'RomPath', RomPath) then
+    PDProtect(Guarded, RomPath);
+  PDProtect(Guarded, GetEnv('SL_ROM'));
+  PDProtect(Guarded, GetEnv('SL_CONFIG'));
+  PDProtect(Guarded, GetEnv('SL_ASSET_OVERRIDE_DIR'));
+  PDProtect(Guarded, GetEnv('SL_TEXPACK_ROOT'));
+  PDProtect(Guarded, GetEnv('SL_WORLDASSET_ROOT'));
+  PDProtect(Guarded, GetEnv('SL_EEPROM'));
+  PDProtect(Guarded, GetEnv('SL_EEPROM_RW'));
+  PDProtect(Guarded, GetEnv('SL_CRASH_DIR'));
+  PDProtect(Guarded, GetEnv('SL_RUN_DIR'));
+  DataDir := ExpandConstant('{localappdata}\{#PlayerDataFolder}');
+  DataResult := RemovePlayerData(ExpandConstant('{localappdata}'), '{#PlayerDataFolder}', Guarded);
+  KeyResult := RemovePlayerSettings('{#PlayerRegPath}');
+  Log('Player data removal: data ' + IntToStr(DataResult) + ', settings ' + IntToStr(KeyResult) +
+    ', removed ' + IntToStr(PDRemovedCount) + ', kept ' + IntToStr(GetArrayLength(PDKept)));
+  if ((DataResult = PD_COMPLETE) or (DataResult = PD_ABSENT)) and
+     ((KeyResult = PD_COMPLETE) or (KeyResult = PD_ABSENT)) then
+    MsgBox(PlayerDataReport(DataDir, DataResult, KeyResult), mbInformation, MB_OK)
+  else
+    MsgBox(PlayerDataReport(DataDir, DataResult, KeyResult), mbError, MB_OK);
 end;

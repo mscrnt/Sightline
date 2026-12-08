@@ -25,6 +25,10 @@
 extern ChrRecord *g_CurModelChr;
 
 u8 fileGetBondForFolder(u32 folder);
+save_data *fileGetSaveForFoldernum(u32 folder);
+#ifndef __sgi
+bool fileIsAllLevelsEarnedForFolder(s32 foldernum);
+#endif
 void fileValidateSaves(void);
 bool fileGetIsCheatUnlocked(save_data *save, s32 cheat);
 STAGESTATUS fileIsStageUnlockedAtDifficulty(s32 foldernum, LEVEL_SOLO_SEQUENCE levelid, DIFFICULTY difficulty);

@@ -6,15 +6,15 @@
 
 // bss
 //CODE.bss:8008C640
-s32 g_LangBanks[45];
+u32 *g_LangBanks[45];
 
 #ifndef __sgi
 /* T4: language files are a u32 offset table (BE) at the head — table extent
  * is the first string's offset — followed by raw string bytes.  Swap the
  * table words exactly once, at load. */
-static void sl_lang_swap(s32 bank)
+static void sl_lang_swap(u32 *bank)
 {
-    u32 *w = (u32 *) bank;
+    u32 *w = bank;
     u32 limit = 0;
     u32 i, v;
 
@@ -428,10 +428,9 @@ u8 * langGet(s32 slotID)
 #endif
     u32 textslot_offset = textbank_ptr[slotID & 0x03FF]; /* load the textbank ptr table then get the slot's offset */
 
-    u32 output_slot = textslot_offset; /* add the text slot offset to the base ptr to get the ptr to text file's slot */
-    output_slot += (u32)textbank_ptr;
+    u8 *output_slot = (u8 *)textbank_ptr + textslot_offset; /* offset is in bytes, not table words */
     #ifdef DEBUG
     return (textslot_offset != 0) ? (u8 *)output_slot : "Sorry, string not loaded.";
     #endif
-    return (textslot_offset != 0) ? (u8*)output_slot : NULL;
+    return (textslot_offset != 0) ? output_slot : NULL;
 }

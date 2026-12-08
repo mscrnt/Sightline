@@ -189,7 +189,10 @@ unsigned int sl_audio_set_frequency(unsigned int rate)
     { const char *p = getenv("SL_AUDIO_BE"); g_swap = !(p && *p == '0'); }
     g_ai_rate = achieved;
     sl_audio_dump_open();
-    sl_audio_open(req);
+    /* The console DAC consumes the achieved divider rate, not the requested
+     * rate. Keep the host playback clock aligned with the same PCM stream;
+     * 22050 versus 22047 alone drifts by about half a second per hour. */
+    sl_audio_open(achieved);
     return achieved;
 }
 
@@ -535,6 +538,17 @@ unsigned int sl_audio_get_length(void)
         return s;
     }
     return g_ai_q[0];
+}
+
+/* The modelled DAC queue AS IT STANDS, for the audio-service timeline
+ * (SL_TRACE_CHR_AUDIO): the head entry's bytes still owed and the number of
+ * entries occupied. A plain read of the two statics above - it does not go
+ * through sl_audio_get_length (which latches SL_AI_LEN on first use) and moves
+ * nothing, so sampling it cannot change what the audio manager is told. */
+void sl_audio_ai_peek(unsigned *head, unsigned *depth)
+{
+    if (head)  *head  = g_ai_qn > 0 ? g_ai_q[0] : 0u;
+    if (depth) *depth = g_ai_qn > 0 ? (unsigned) g_ai_qn : 0u;
 }
 
 /* Bytes the device consumes per second, from what it GRANTED. Zero when no

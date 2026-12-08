@@ -20,6 +20,7 @@
 #include "chrobjdata.h"
 #include "file2.h"
 #include "front.h"
+#include "gun.h"
 #ifndef __sgi
 #include "../sl_asset_override.h"
 #include <stdio.h>
@@ -49,6 +50,9 @@
 #include "ob.h"
 #include "gbi_extension.h"
 #include "model.h"
+#ifndef __sgi
+#include "viewport.h"   /* zbufSetBuffer takes the depth buffer at full width */
+#endif
 
 #if defined(SL_DEMO_BUILD) && !defined(__sgi)
 /* THE DEMO ACCESS POLICY, in the three places this file needs it.
@@ -375,7 +379,7 @@ s32 is_emulating_spectrum = FALSE;
 s32 is_cheat_menu_available = FALSE;
 
 u8 * ptr_logo_and_walletbond_DL = NULL;
-s32 ptr_menu_videobuffer = 0;
+SL_HOST_ADDR ptr_menu_videobuffer = 0;   /* host address: SL_HOST_ADDR, PR/ultratypes.h */
 struct Model *logoinst = NULL;
 struct Model * walletinst[] = { NULL, NULL, NULL, NULL};
 
@@ -1022,14 +1026,14 @@ Gfx *constructor_menu19_spectrum(Gfx *DL);
 void disable_all_switches(Model *arg0);
 void set_item_visibility_in_objinstance(Model* objinstance, s32 item, s32 mode);
 void set_cursor_to_stage_solo(LEVEL_SOLO_SEQUENCE level);
-Gfx *display_aligned_white_text_to_screen(Gfx *dl, s32 arg1, s32 arg2, s32 halign, s32 valign, u8 *arg5, s32 arg6, s32 arg7);
+Gfx *display_aligned_white_text_to_screen(Gfx *dl, s32 arg1, s32 arg2, s32 halign, s32 valign, u8 *arg5, SL_HOST_ADDR arg6, SL_HOST_ADDR arg7);
 void setCursorPOSforMode(int mode);
 void set_cursor_pos_difficulty(int difficulty);
 
 // end forward declarations.
 
 
-Gfx *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, s32 second_font_table, s32 first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga)
+Gfx *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, SL_HOST_ADDR second_font_table, SL_HOST_ADDR first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga)
 {
     if (j_text_trigger != 0)
     {
@@ -1103,10 +1107,24 @@ Gfx *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, s32 second_font_table, s
 #define fileIsAztecCompletedOnSecretOr00ForFolder(f)    (TRUE)
 #define fileIsEgyptCompletedOn00ForFolder(folder)       (TRUE)
 #endif
+#ifndef __sgi
+extern int sl_cheat_menu_unlock_all(void);
+extern int sl_cheat_launch_all_levels(void);
+extern void sl_cheat_apply_launcher_levels(void);
+#define SL_MENU_CHEAT_AVAILABLE(query) (sl_cheat_menu_unlock_all() || (query))
+#else
+#define SL_MENU_CHEAT_AVAILABLE(query) (query)
+#endif
+
 s32 frontCheckIfCheatIsUnlocked(s32 cheat)
 {
     switch(cheat)
     {
+#ifndef __sgi
+        case CHEAT_ALL_LEVELS:
+            return sl_cheat_menu_unlock_all() || sl_cheat_launch_all_levels() ||
+                   fileIsAllLevelsEarnedForFolder(selected_folder_num);
+#endif
         case CHEAT_EXTRA_MP_CHARS:
         case CHEAT_MAXAMMO:
         case CHEAT_DEBUG_UNK5:
@@ -1161,73 +1179,73 @@ s32 frontCheckIfCheatIsUnlocked(s32 cheat)
             return 0;
 
         case CHEAT_INVINCIBILITY:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_FACILITY);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_FACILITY));
 
         case CHEAT_ALLGUNS:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_EGYPT);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_EGYPT));
 
         case CHEAT_NO_RADAR_MP:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_FRIGATE);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_FRIGATE));
 
         case CHEAT_FAST_ANIMATION:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_STATUE);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_STATUE));
 
         case CHEAT_INVISIBILITY:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_ARCHIVES);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_ARCHIVES));
 
         case CHEAT_INFINITE_AMMO:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_CONTROL);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_CONTROL));
 
         case CHEAT_DK_MODE:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_RUNWAY);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_RUNWAY));
 
         case CHEAT_TINY_BOND:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_SURFACE2);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_SURFACE2));
 
         case CHEAT_SLOW_ANIMATION:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_DEPOT);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_DEPOT));
 
         case CHEAT_PAINTBALL:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_DAM);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_DAM));
 
         case CHEAT_SILVER_PP7:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_TRAIN);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_TRAIN));
 
         case CHEAT_GOLD_PP7:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_CRADLE);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_CRADLE));
 
         case CHEAT_ENEMY_ROCKETS:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_STREETS);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_STREETS));
 
         case CHEAT_2X_ROCKET_LAUNCHER:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_BUNKER1);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_BUNKER1));
 
         case CHEAT_2X_GRENADE_LAUNCHER:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_SURFACE1);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_SURFACE1));
 
         case CHEAT_2X_RCP90:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_CAVERNS);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_CAVERNS));
 
         case CHEAT_2X_THROWING_KNIFE:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_BUNKER2);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_BUNKER2));
 
         case CHEAT_2X_HUNTING_KNIFE:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_JUNGLE);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_JUNGLE));
 
         case CHEAT_2X_LASER:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_AZTEC);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_AZTEC));
 
         case CHEAT_TURBO_MODE:
-            return fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_SILO);
+            return SL_MENU_CHEAT_AVAILABLE(fileGetIsCheatUnlocked( fileGetSaveForFoldernum(selected_folder_num), SP_LEVEL_SILO));
 
         case CHEAT_MAGNUM:
-            return fileIsCradleCompletedForFolder(selected_folder_num);
+            return SL_MENU_CHEAT_AVAILABLE(fileIsCradleCompletedForFolder(selected_folder_num));
 
         case CHEAT_LASER:
-            return fileIsAztecCompletedOnSecretOr00ForFolder(selected_folder_num);
+            return SL_MENU_CHEAT_AVAILABLE(fileIsAztecCompletedOnSecretOr00ForFolder(selected_folder_num));
 
         case CHEAT_GOLDEN_GUN:
-            return fileIsEgyptCompletedOn00ForFolder(selected_folder_num);
+            return SL_MENU_CHEAT_AVAILABLE(fileIsEgyptCompletedOn00ForFolder(selected_folder_num));
 
         default:
             do {/* WARNING: Do nothing block with infinite loop */
@@ -1242,10 +1260,11 @@ s32 frontCheckIfCheatIsUnlocked(s32 cheat)
 #undef fileIsAztecCompletedOnSecretOr00ForFolder
 #undef fileIsEgyptCompletedOn00ForFolder
 #endif
+#undef SL_MENU_CHEAT_AVAILABLE
 
 
-int frontGetPlayersFavoriteWeaponInHand(int player,int hand) {
-    return get_ptr_long_watch_text_for_item(array_favweapon[player][hand]);
+char *frontGetPlayersFavoriteWeaponInHand(int player,int hand) {
+    return (char *)get_ptr_long_watch_text_for_item(array_favweapon[player][hand]);
 }
 
 
@@ -1666,7 +1685,7 @@ void interface_menu00_legalscreen(void)
 /**
  * Render a string of standard text on the legal screen e.g. "TWYCROSS BOARD OF GAME CLASSIFICATION"
  */
-Gfx *display_aligned_white_text_to_screen(Gfx *dl, s32 arg1, s32 arg2, s32 halign, s32 valign, u8 *text, s32 arg6, s32 arg7)
+Gfx *display_aligned_white_text_to_screen(Gfx *dl, s32 arg1, s32 arg2, s32 halign, s32 valign, u8 *text, SL_HOST_ADDR arg6, SL_HOST_ADDR arg7)
 {
     s32 sp4C;
     s32 sp48;
@@ -2452,7 +2471,14 @@ void load_walletbond(void)
             b = (struct ModelNode *)mnode;
             srecord = b->Data;
 
+#ifdef _WIN64
+            /* Model loading has already replaced the segment-05 token with
+             * the expanded, pointer-width display list. Adding BaseAddr to
+             * its low 24 bits points into unrelated memory on Win64. */
+            arg0 = srecord->Primary;
+#else
             arg0 = (s32)srecord->BaseAddr + ((s32)srecord->Primary & 0xffffff);
+#endif
             bgApplyDynamicCCRMLUT(arg0, NULL, CCRMLUT_WALLETBOND);
         }
     }
@@ -2482,7 +2508,7 @@ void frontCleanUpWalletBond(void)
 void init_menu05_fileselect(void)
 {
     s32 size = 0x6e000;
-    Gfx* DL = (s32)(ptr_logo_and_walletbond_DL) + (s32)(4096*10);
+    u8 *DL = ptr_logo_and_walletbond_DL + 4096 * 10;
     int i;
 
     prev_keypresses = FALSE;
@@ -2508,6 +2534,11 @@ void init_menu05_fileselect(void)
     }
     g_AppendCheatSinglePlayer = FALSE;
     g_AppendCheatMultiPlayer = FALSE;
+#ifndef __sgi
+    /* Apply the launcher preference after Rare's reset, through the same
+     * cheat-state deriver the in-game menu uses. */
+    sl_cheat_apply_launcher_levels();
+#endif
 }
 
 
@@ -3656,6 +3687,16 @@ s32 get_highest_unlocked_difficulty_for_level(s32 arg0)
     return -1;
 #endif
 
+#ifndef __sgi
+    /* This Sightline cheat grants mission access only. The save's completion
+     * records, awards and the normal no-progress rule for cheats stay intact. */
+    if (g_CheatActivated[CHEAT_ALL_LEVELS] &&
+        mission_folder_setup_entries[pull_and_display_text_for_folder_a0(arg0)].stage_id >= 0)
+    {
+        return DIFFICULTY_00;
+    }
+#endif
+
     if (mission_folder_setup_entries[pull_and_display_text_for_folder_a0(arg0)].stage_id >= 0)
     {
         num = DIFFICULTY_00;
@@ -3667,6 +3708,14 @@ s32 get_highest_unlocked_difficulty_for_level(s32 arg0)
         for (difficulty=num; difficulty >= 0; difficulty--)
         {
             temp_v0 = fileIsStageUnlockedAtDifficulty(selected_folder_num, arg0, difficulty);
+#ifndef __sgi
+            /* Cheats suppress completion credit, but mission availability still
+             * follows this folder's progress, including Dam on a new save. */
+            if (temp_v0 != STAGESTATUS_LOCKED)
+            {
+                return difficulty;
+            }
+#else
             if (g_AppendCheatSinglePlayer == 0)
             {
                 if (temp_v0 != DIFFICULTY_AGENT)
@@ -3678,6 +3727,7 @@ s32 get_highest_unlocked_difficulty_for_level(s32 arg0)
             {
                 return difficulty;
             }
+#endif
         }
     }
 
@@ -3804,7 +3854,13 @@ void interface_menu07_missionsel(void)
             }
         }
 
+#ifndef __sgi
+        /* The no-unlocked-row fallback leaves var_s4 at 5. That is a valid
+         * mission index (Silo), but it is not a selected unlocked mission. */
+        mission_difficulty_highlighted = var_s4 < 5 ? (var_s2 * 5) + var_s4 : -1;
+#else
         mission_difficulty_highlighted = (var_s2 * 5) + var_s4;
+#endif
     }
 
     mnode = walletinst[0]->obj->Switches[0x15];
@@ -3814,7 +3870,7 @@ void interface_menu07_missionsel(void)
         temp_s4 = (struct ModelRoData_DisplayList_CollisionRecord *)mnode->Data;
 
         temp_s1 = (struct ModelRwData_DisplayList_CollisionRecord *)modelGetNodeRwData(walletinst[0], mnode);
-        temp_s1->Vertices = dynAllocateVertices(temp_s4->numVertices);
+        temp_s1->Vertices = (Vertex *)dynAllocate(temp_s4->numVertices * sizeof(Vertex));
 
         for (i = 0; i < temp_s4->numVertices; i++)
         {
@@ -3858,7 +3914,12 @@ void interface_menu07_missionsel(void)
 
             sndPlaySfx((struct ALBankAlt_s *) g_musicSfxBufferPtr, DOOR_METAL_CLOSE2_SFX, NULL);
         }
+#ifndef __sgi
+        else if (mission_difficulty_highlighted >= 0 &&
+                 get_highest_unlocked_difficulty_for_level(mission_difficulty_highlighted) >= 0)
+#else
         else if (mission_difficulty_highlighted >= 0)
+#endif
         {
             briefingpage = pull_and_display_text_for_folder_a0(mission_difficulty_highlighted);
             selected_stage = mission_folder_setup_entries[briefingpage].stage_id;
@@ -5701,13 +5762,53 @@ s32 frontCalculateCharacterImageAlpha(s32 arg0, s32 arg1, s32 arg2)
     return 0xFF;
 }
 
+#ifdef __sgi
+#define SL_PORTRAIT_VERTEX Vertex
+#else
+/* frontRenderCharacterPortrait writes 16 records into the buffer
+ * dynAllocateVertices(16) reserves - count * sizeof(Vtx) bytes - and passes it
+ * to gSPVertex, whose G_VTX command carries n * sizeof(Vtx) bytes; the native
+ * display-list walker (src/gfx/sl_gfx_dl.c, OP_VTX) copies n * 16 bytes. The
+ * cartridge writes through Vertex, which bondtypes.h describes as binary
+ * compatible with gbi Vtx. That holds only while a pointer is four bytes:
+ * Vertex's 0x8 union also holds LinkedTo and CollisionRelatedNode, so at
+ * 8-byte pointer width the record is 24 bytes and the 16 writes reach byte 380
+ * of the 256-byte reservation (measured: tools/windows/test-portrait-vertex.ps1).
+ * This record keeps Vertex's member names and offsets without the pointer
+ * union, so the function's text is the cartridge's and its stride is the
+ * reservation's and the walker's at either width. */
+typedef struct sl_portrait_vertex
+{
+    coord16 coord;  /* 0x0 */
+    s16 index;      /* 0x6 */
+    s16 s;          /* 0x8 */
+    s16 t;          /* 0xa */
+    u8 r;           /* 0xc */
+    u8 g;           /* 0xd */
+    u8 b;           /* 0xe */
+    u8 a;           /* 0xf */
+} sl_portrait_vertex;
+typedef char sl_portrait_vertex_size_matches[
+    sizeof(sl_portrait_vertex) == sizeof(Vtx) ? 1 : -1];
+typedef char sl_portrait_vertex_ob_matches[
+    __builtin_offsetof(sl_portrait_vertex, coord) == __builtin_offsetof(Vtx_t, ob) ? 1 : -1];
+typedef char sl_portrait_vertex_flag_matches[
+    __builtin_offsetof(sl_portrait_vertex, index) == __builtin_offsetof(Vtx_t, flag) ? 1 : -1];
+typedef char sl_portrait_vertex_tc_matches[
+    __builtin_offsetof(sl_portrait_vertex, s) == __builtin_offsetof(Vtx_t, tc) &&
+    __builtin_offsetof(sl_portrait_vertex, t) == __builtin_offsetof(Vtx_t, tc) + 2 ? 1 : -1];
+typedef char sl_portrait_vertex_cn_matches[
+    __builtin_offsetof(sl_portrait_vertex, r) == __builtin_offsetof(Vtx_t, cn) &&
+    __builtin_offsetof(sl_portrait_vertex, a) == __builtin_offsetof(Vtx_t, cn) + 3 ? 1 : -1];
+#define SL_PORTRAIT_VERTEX sl_portrait_vertex
+#endif
 
 // Address 0x7F01231C NTSC
 Gfx *frontRenderCharacterPortrait(Gfx *DL, s32 arg1, s32 arg2, s32 arg3, s32 arg4, s32 arg5, s32 arg6)
 {
     Mtx* spD4;
     Mtx* spD0;
-    Vertex* spCC;
+    SL_PORTRAIT_VERTEX* spCC;
     s32 padding[26];
     u32 var_s2;
     u32 var_s3;
@@ -7146,11 +7247,11 @@ void set_briefing_page(WATCH_BRIEFING_PAGE page)
 // Address 0x7F015520 NTSC
 void load_briefing_text_for_stage(void)
 {
-    Gfx *temp_s0;
+    u8 *temp_s0;
     s32 argg;
 
     // what is this
-    temp_s0 = (s32)(ptr_logo_and_walletbond_DL) + (s32)(4096*10);
+    temp_s0 = ptr_logo_and_walletbond_DL + 4096 * 10;
 
     // alright
     argg = 0x200;
@@ -7180,7 +7281,9 @@ void load_briefing_text_for_stage(void)
 #endif
 
     // what is this
-    temp_s0 += argg / 8;
+    /* The 0x200-byte briefing precedes the language bank in a 0x78000-byte
+     * buffer. Gfx is 16 bytes on Win64, so this must advance in bytes. */
+    temp_s0 += argg;
 
     // what is this
     argg *= 879;
@@ -8368,7 +8471,7 @@ Gfx *constructor_menu16_nocontrollers(Gfx *DL)
     s32 x2;
     s32 x;
     s32 y;
-    s32 text;
+    SL_HOST_ADDR text;
     s32 conConnected = joyGetConnectedControllers();
     s32 numContCon = 0;
 
@@ -8524,7 +8627,14 @@ void init_menu18_displaycast(void)
 
     bufferRemaining = bufferRemaining + allocSize; 
 
+#ifdef __sgi
     zbufSetBuffer(ALIGN64_V2(bufferPtr + bufferRemaining), Z_BUFFER_4_3_WIDTH, Z_BUFFER_4_3_HEIGHT);
+#else
+    /* ALIGN64_V2 casts through u32, which keeps only the low half of a Win64
+     * address; the same alignment at the address's full width */
+    zbufSetBuffer(((((SL_HOST_ADDR) (bufferPtr + bufferRemaining)) + 0x3f) | 0x3f) ^ 0x3f,
+                  Z_BUFFER_4_3_WIDTH, Z_BUFFER_4_3_HEIGHT);
+#endif
     texInitPool(&texPool, bufferPtr, allocSize);
 
     bufferRemaining -= allocSize;

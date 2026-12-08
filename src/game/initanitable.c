@@ -3,6 +3,13 @@
 #include "initanitable.h"
 #include "objecthandler.h"
 #include "bondgame.h"
+#if defined(_WIN64)
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "native/sl_host_alloc.h"
+extern void exit(int status);
+#endif
 
 //bss
 
@@ -24,7 +31,11 @@ struct bondstruct_unk_animation_related D_80029D60 = {
     &animations_frame_buffer
 };
 
+#if defined(_WIN64)
+uintptr_t animation_table_ptrs1[] = {
+#else
 s32 animation_table_ptrs1[] = {
+#endif
     PTR_ANIM_idle,
     PTR_ANIM_fire_standing,
     PTR_ANIM_fire_standing_fast,
@@ -230,6 +241,95 @@ struct anim_entry
     s32 unk10;
 };
 
+#if defined(_WIN64)
+/* The ROM table packs headers at 20-byte wire offsets. A native
+ * ModelAnimation has 8-byte pointers and cannot be written over that table. */
+static ModelAnimation **sl_native_anims;
+static size_t sl_native_anim_slots;
+static size_t sl_native_anim_bytes;
+static uintptr_t sl_native_anim_base;
+
+static u16 sl_anim_be16(const u8 *p)
+{
+    return (u16)(((u16)p[0] << 8) | p[1]);
+}
+
+static u32 sl_anim_be32(const u8 *p)
+{
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) |
+           ((u32)p[2] << 8) | p[3];
+}
+
+static void sl_anim_bad_offset(const char *field, uintptr_t offset)
+{
+    fprintf(stderr, "sightline native: animation %s offset outside table: %llx\n",
+            field, (unsigned long long)offset);
+    exit(2);
+}
+
+ModelAnimation *sl_anim_from_offset(uintptr_t offset)
+{
+    const u8 *wire;
+    ModelAnimation *host;
+    u32 descriptor_offset, stream_offset, frame_offset;
+    uintptr_t rom_base;
+    size_t slot;
+
+    if (sl_native_anims == NULL || (offset & 3) != 0 ||
+        offset > sl_native_anim_bytes || sl_native_anim_bytes - offset < 0x14)
+        sl_anim_bad_offset("header", offset);
+    slot = offset / 4;
+    if (slot >= sl_native_anim_slots)
+        sl_anim_bad_offset("slot", offset);
+    if (sl_native_anims[slot] != NULL)
+        return sl_native_anims[slot];
+
+    wire = ptr_animation_table->data + offset;
+    descriptor_offset = sl_anim_be32(wire + 8);
+    stream_offset = sl_anim_be32(wire + 0x10);
+    frame_offset = sl_anim_be32(wire);
+    if (descriptor_offset > sl_native_anim_bytes ||
+        sl_native_anim_bytes - descriptor_offset < sizeof(ModelAnimBitField))
+        sl_anim_bad_offset("descriptors", descriptor_offset);
+    if (stream_offset >= sl_native_anim_bytes)
+        sl_anim_bad_offset("bitstream", stream_offset);
+    rom_base = (uintptr_t)&_animation_entriesSegmentRomStart;
+    if (rom_base > INT32_MAX || frame_offset > INT32_MAX - rom_base)
+        sl_anim_bad_offset("frame ROM", frame_offset);
+
+    host = calloc(1, sizeof(*host));
+    if (host == NULL) {
+        fprintf(stderr, "sightline native: animation host allocation failed\n");
+        exit(2);
+    }
+    host->address = (s32)(rom_base + frame_offset);
+    host->unk04 = sl_anim_be16(wire + 4);
+    host->unk06 = wire[6];
+    host->unk07 = wire[7];
+    host->bitDescriptors = (ModelAnimBitField *)(ptr_animation_table->data + descriptor_offset);
+    host->unk0C = sl_anim_be16(wire + 0x0c);
+    host->unk0E = sl_anim_be16(wire + 0x0e);
+    host->bitStream = ptr_animation_table->data + stream_offset;
+    sl_native_anims[slot] = host;
+    return host;
+}
+
+ModelAnimation *sl_anim_resolve(const void *pointer)
+{
+    uintptr_t addr = (uintptr_t)pointer;
+    size_t i;
+    if (pointer == NULL || addr == 1)
+        return (ModelAnimation *)pointer;
+    if (addr >= sl_native_anim_base && addr - sl_native_anim_base < sl_native_anim_bytes)
+        return sl_anim_from_offset(addr - sl_native_anim_base);
+    for (i = 0; i < sl_native_anim_slots; ++i)
+        if (sl_native_anims[i] == pointer)
+            return sl_native_anims[i];
+    fprintf(stderr, "sightline native: animation pointer outside decoded table: %p\n", pointer);
+    exit(2);
+}
+#endif
+
 void expand_ani_table_entries(s32** arg0)
 {
     s32** var_v0;
@@ -273,12 +373,34 @@ void alloc_load_expand_ani_table(void)
     ptr_animation_table = mempAllocBytesInBank(animsDataSegmentSize, MEMPOOL_PERMANENT);
 
     romCopy(ptr_animation_table, &_animation_dataSegmentRomStart, animsDataSegmentSize);
-#ifndef __sgi
+#if !defined(__sgi) && !defined(_WIN64)
     {
         extern void sl_anim_swap_region(void *base, u32 size);
         sl_anim_swap_region(ptr_animation_table, animsDataSegmentSize);
     }
 #endif
+#if defined(_WIN64)
+    {
+        size_t i;
+        sl_native_anim_bytes = (size_t)animsDataSegmentSize;
+        sl_native_anim_base = (uintptr_t)ptr_animation_table->data;
+        sl_native_anim_slots = (sl_native_anim_bytes + 3) / 4;
+        sl_native_anims = calloc(sl_native_anim_slots, sizeof(*sl_native_anims));
+        if (sl_native_anims == NULL) {
+            fprintf(stderr, "sightline native: animation index allocation failed\n");
+            exit(2);
+        }
+        for (i = 0; animation_table_ptrs1[i] != 0; ++i) {
+            if (animation_table_ptrs1[i] != 1)
+                animation_table_ptrs1[i] = (uintptr_t)sl_anim_from_offset(animation_table_ptrs1[i]);
+        }
+        for (i = 0; animation_table_ptrs2[i] != NULL; ++i) {
+            if (animation_table_ptrs2[i] != (ModelAnimation *)1)
+                animation_table_ptrs2[i] = sl_anim_from_offset((uintptr_t)animation_table_ptrs2[i]);
+        }
+    }
+#else
     expand_ani_table_entries((s32*)&animation_table_ptrs1);
     expand_ani_table_entries((s32*)&animation_table_ptrs2);
+#endif
 }

@@ -27,6 +27,392 @@
 #include "model.h"
 #include "token.h"
 
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+#include "../native/sl_setup_decode_paths.h"
+#include "../native/sl_setup_decode_refs.h"
+#include "../native/sl_setup_decode_pads.h"
+#include "../native/sl_setup_decode_intro.h"
+#include "../native/sl_setup_decode_objects.h"
+#include "../native/sl_setup_decode_stage.h"
+static SlSetupNativeStage sl_current_native_stage;
+extern void sl_fatalf(const char *fmt, unsigned value);
+typedef char sl_intro_camera_host_size_matches[
+    sizeof(SetupIntroCamera) == sizeof(SlSetupHostIntroCamera) ? 1 : -1];
+typedef char sl_intro_camera_host_lang1c_matches[
+    __builtin_offsetof(SetupIntroCamera, lang1c) ==
+    __builtin_offsetof(SlSetupHostIntroCamera, lang1c) ? 1 : -1];
+typedef char sl_intro_camera_host_lang20_matches[
+    __builtin_offsetof(SetupIntroCamera, lang20) ==
+    __builtin_offsetof(SlSetupHostIntroCamera, lang20) ? 1 : -1];
+typedef char sl_intro_camera_host_prev_matches[
+    __builtin_offsetof(SetupIntroCamera, prev) ==
+    __builtin_offsetof(SlSetupHostIntroCamera, prev) ? 1 : -1];
+typedef char sl_intro_credits_host_size_matches[
+    sizeof(CreditsEntry) == sizeof(SlSetupHostCredits) ? 1 : -1];
+typedef char sl_intro_credits_host_position_matches[
+    __builtin_offsetof(CreditsEntry, Position2) ==
+    __builtin_offsetof(SlSetupHostCredits, position2) ? 1 : -1];
+/* The decoded section can be passed to the existing waypoint consumers only
+ * when its native layout matches their runtime struct exactly. */
+typedef char sl_waypoint_host_size_matches[
+    sizeof(waypoint) == sizeof(SlSetupHostWaypoint) ? 1 : -1];
+typedef char sl_waypoint_host_pad_matches[
+    __builtin_offsetof(waypoint, padID) ==
+    __builtin_offsetof(SlSetupHostWaypoint, pad_id) ? 1 : -1];
+typedef char sl_waypoint_host_neighbours_match[
+    __builtin_offsetof(waypoint, neighbours) ==
+    __builtin_offsetof(SlSetupHostWaypoint, neighbours) ? 1 : -1];
+typedef char sl_waypoint_host_group_matches[
+    __builtin_offsetof(waypoint, groupNum) ==
+    __builtin_offsetof(SlSetupHostWaypoint, group_num) ? 1 : -1];
+typedef char sl_waypoint_host_dist_matches[
+    __builtin_offsetof(waypoint, dist) ==
+    __builtin_offsetof(SlSetupHostWaypoint, dist) ? 1 : -1];
+typedef char sl_waygroup_host_size_matches[
+    sizeof(waygroup) == sizeof(SlSetupHostWaygroup) ? 1 : -1];
+typedef char sl_waygroup_host_neighbours_match[
+    __builtin_offsetof(waygroup, neighbours) ==
+    __builtin_offsetof(SlSetupHostWaygroup, neighbours) ? 1 : -1];
+typedef char sl_waygroup_host_waypoints_match[
+    __builtin_offsetof(waygroup, waypoints) ==
+    __builtin_offsetof(SlSetupHostWaygroup, waypoints) ? 1 : -1];
+typedef char sl_waygroup_host_dist_matches[
+    __builtin_offsetof(waygroup, dist) ==
+    __builtin_offsetof(SlSetupHostWaygroup, dist) ? 1 : -1];
+typedef char sl_path_host_size_matches[
+    sizeof(PathRecord) == sizeof(SlSetupHostPath) ? 1 : -1];
+typedef char sl_path_host_waypoints_match[
+    __builtin_offsetof(PathRecord, waypoints) ==
+    __builtin_offsetof(SlSetupHostPath, waypoints) ? 1 : -1];
+typedef char sl_path_host_id_matches[
+    __builtin_offsetof(PathRecord, ID) ==
+    __builtin_offsetof(SlSetupHostPath, id) ? 1 : -1];
+typedef char sl_path_host_loop_matches[
+    __builtin_offsetof(PathRecord, isLoop) ==
+    __builtin_offsetof(SlSetupHostPath, is_loop) ? 1 : -1];
+typedef char sl_path_host_len_matches[
+    __builtin_offsetof(PathRecord, len) ==
+    __builtin_offsetof(SlSetupHostPath, len) ? 1 : -1];
+typedef char sl_ailist_host_size_matches[
+    sizeof(AIListRecord) == sizeof(SlSetupHostAIList) ? 1 : -1];
+typedef char sl_ailist_host_script_matches[
+    __builtin_offsetof(AIListRecord, ailist) ==
+    __builtin_offsetof(SlSetupHostAIList, script) ? 1 : -1];
+typedef char sl_ailist_host_id_matches[
+    __builtin_offsetof(AIListRecord, ID) ==
+    __builtin_offsetof(SlSetupHostAIList, id) ? 1 : -1];
+typedef char sl_name_host_size_matches[
+    sizeof(pname) == sizeof(SlSetupHostName) ? 1 : -1];
+typedef char sl_name_host_pointer_matches[
+    __builtin_offsetof(pname, p) ==
+    __builtin_offsetof(SlSetupHostName, name) ? 1 : -1];
+typedef char sl_pad_host_size_matches[
+    sizeof(PadRecord) == sizeof(SlSetupHostPad) ? 1 : -1];
+typedef char sl_pad_host_plink_matches[
+    __builtin_offsetof(PadRecord, plink) ==
+    __builtin_offsetof(SlSetupHostPad, plink) ? 1 : -1];
+typedef char sl_pad_host_stan_matches[
+    __builtin_offsetof(PadRecord, stan) ==
+    __builtin_offsetof(SlSetupHostPad, stan) ? 1 : -1];
+typedef char sl_boundpad_host_size_matches[
+    sizeof(BoundPadRecord) == sizeof(SlSetupHostBoundPad) ? 1 : -1];
+typedef char sl_boundpad_host_plink_matches[
+    __builtin_offsetof(BoundPadRecord, plink) ==
+    __builtin_offsetof(SlSetupHostBoundPad, plink) ? 1 : -1];
+typedef char sl_boundpad_host_stan_matches[
+    __builtin_offsetof(BoundPadRecord, stan) ==
+    __builtin_offsetof(SlSetupHostBoundPad, stan) ? 1 : -1];
+typedef char sl_boundpad_host_bbox_matches[
+    __builtin_offsetof(BoundPadRecord, bbox) ==
+    __builtin_offsetof(SlSetupHostBoundPad, bbox) ? 1 : -1];
+typedef char sl_object_host_size_matches[
+    sizeof(ObjectRecord) == sizeof(SlSetupHostObject) ? 1 : -1];
+typedef char sl_object_host_obj_matches[
+    __builtin_offsetof(ObjectRecord, obj) ==
+    __builtin_offsetof(SlSetupHostObject, obj) ? 1 : -1];
+typedef char sl_object_host_flags_matches[
+    __builtin_offsetof(ObjectRecord, flags2) ==
+    __builtin_offsetof(SlSetupHostObject, flags2) ? 1 : -1];
+typedef char sl_object_host_prop_matches[
+    __builtin_offsetof(ObjectRecord, prop) ==
+    __builtin_offsetof(SlSetupHostObject, prop) ? 1 : -1];
+typedef char sl_object_host_model_matches[
+    __builtin_offsetof(ObjectRecord, model) ==
+    __builtin_offsetof(SlSetupHostObject, model) ? 1 : -1];
+typedef char sl_object_host_mtx_matches[
+    __builtin_offsetof(ObjectRecord, mtx) ==
+    __builtin_offsetof(SlSetupHostObject, mtx) ? 1 : -1];
+typedef char sl_object_host_runtime_pos_matches[
+    __builtin_offsetof(ObjectRecord, runtime_pos) ==
+    __builtin_offsetof(SlSetupHostObject, runtime_pos) ? 1 : -1];
+typedef char sl_object_host_collision_matches[
+    __builtin_offsetof(ObjectRecord, ptr_allocated_collisiondata_block) ==
+    __builtin_offsetof(SlSetupHostObject, collision) ? 1 : -1];
+typedef char sl_object_host_projectile_matches[
+    __builtin_offsetof(ObjectRecord, projectile) ==
+    __builtin_offsetof(SlSetupHostObject, projectile) ? 1 : -1];
+typedef char sl_object_host_damage_matches[
+    __builtin_offsetof(ObjectRecord, maxdamage) ==
+    __builtin_offsetof(SlSetupHostObject, maxdamage) ? 1 : -1];
+typedef char sl_object_host_colour_matches[
+    __builtin_offsetof(ObjectRecord, nextcol) ==
+    __builtin_offsetof(SlSetupHostObject, nextcol) ? 1 : -1];
+typedef char sl_guard_host_size_matches[
+    sizeof(GuardRecord) == sizeof(SlSetupHostGuard) ? 1 : -1];
+typedef char sl_guard_host_id_matches[
+    __builtin_offsetof(GuardRecord, AIListID) ==
+    __builtin_offsetof(SlSetupHostGuard, ai_list_id) ? 1 : -1];
+typedef char sl_guard_host_head_matches[
+    __builtin_offsetof(GuardRecord, HeadID) ==
+    __builtin_offsetof(SlSetupHostGuard, head_id) ? 1 : -1];
+typedef char sl_guard_host_data_matches[
+    __builtin_offsetof(GuardRecord, Data) ==
+    __builtin_offsetof(SlSetupHostGuard, data) ? 1 : -1];
+typedef char sl_weapon_host_size_matches[
+    sizeof(WeaponObjRecord) == sizeof(SlSetupHostWeapon) ? 1 : -1];
+typedef char sl_weapon_host_num_matches[
+    __builtin_offsetof(WeaponObjRecord, weaponnum) ==
+    __builtin_offsetof(SlSetupHostWeapon, weaponnum) ? 1 : -1];
+typedef char sl_weapon_host_timer_matches[
+    __builtin_offsetof(WeaponObjRecord, timer) ==
+    __builtin_offsetof(SlSetupHostWeapon, timer) ? 1 : -1];
+typedef char sl_weapon_host_link_matches[
+    __builtin_offsetof(WeaponObjRecord, dualweapon) ==
+    __builtin_offsetof(SlSetupHostWeapon, dualweapon) ? 1 : -1];
+typedef char sl_door_host_size_matches[
+    sizeof(DoorRecord) == sizeof(SlSetupHostDoor) ? 1 : -1];
+typedef char sl_door_host_offset_matches[
+    __builtin_offsetof(DoorRecord, linkedDoorOffset) ==
+    __builtin_offsetof(SlSetupHostDoor, linked_door_offset) ? 1 : -1];
+typedef char sl_door_host_flags_matches[
+    __builtin_offsetof(DoorRecord, doorFlags) ==
+    __builtin_offsetof(SlSetupHostDoor, door_flags) ? 1 : -1];
+typedef char sl_door_host_link_matches[
+    __builtin_offsetof(DoorRecord, linkedDoor) ==
+    __builtin_offsetof(SlSetupHostDoor, linked_door) ? 1 : -1];
+typedef char sl_door_host_bbox_matches[
+    __builtin_offsetof(DoorRecord, bbox) ==
+    __builtin_offsetof(SlSetupHostDoor, bbox_model_number) ? 1 : -1];
+typedef char sl_door_host_open_sound_matches[
+    __builtin_offsetof(DoorRecord, openSoundState) ==
+    __builtin_offsetof(SlSetupHostDoor, open_sound_state) ? 1 : -1];
+typedef char sl_door_host_lastcalc_matches[
+    __builtin_offsetof(DoorRecord, lastcalc60i) ==
+    __builtin_offsetof(SlSetupHostDoor, lastcalc60i) ? 1 : -1];
+typedef char sl_tag_host_size_matches[
+    sizeof(TagObjectRecord) == sizeof(SlSetupHostTag) ? 1 : -1];
+typedef char sl_tag_host_next_matches[
+    __builtin_offsetof(TagObjectRecord, NextTag) ==
+    __builtin_offsetof(SlSetupHostTag, next_tag) ? 1 : -1];
+typedef char sl_tag_host_object_matches[
+    __builtin_offsetof(TagObjectRecord, TaggedObject) ==
+    __builtin_offsetof(SlSetupHostTag, tagged_object) ? 1 : -1];
+typedef char sl_key_host_size_matches[
+    sizeof(KeyRecord) == sizeof(SlSetupHostKey) ? 1 : -1];
+typedef char sl_key_host_flags_matches[
+    __builtin_offsetof(KeyRecord, keyflags) ==
+    __builtin_offsetof(SlSetupHostKey, keyflags) ? 1 : -1];
+typedef char sl_ammo_crate_host_size_matches[
+    sizeof(AmmoCrateRecord) == sizeof(SlSetupHostAmmoCrate) ? 1 : -1];
+typedef char sl_ammo_crate_host_type_matches[
+    __builtin_offsetof(AmmoCrateRecord, ammoType) ==
+    __builtin_offsetof(SlSetupHostAmmoCrate, ammo_type) ? 1 : -1];
+typedef char sl_armour_host_size_matches[
+    sizeof(BodyArmourRecord) == sizeof(SlSetupHostArmour) ? 1 : -1];
+typedef char sl_armour_host_initial_matches[
+    __builtin_offsetof(BodyArmourRecord, initialamount) ==
+    __builtin_offsetof(SlSetupHostArmour, initial_amount) ? 1 : -1];
+typedef char sl_tinted_host_size_matches[
+    sizeof(TintedGlassRecord) == sizeof(SlSetupHostTintedGlass) ? 1 : -1];
+typedef char sl_tinted_host_dist_matches[
+    __builtin_offsetof(TintedGlassRecord, TintDist) ==
+    __builtin_offsetof(SlSetupHostTintedGlass, tint_dist) ? 1 : -1];
+typedef char sl_tinted_host_portal_matches[
+    __builtin_offsetof(TintedGlassRecord, portalnum) ==
+    __builtin_offsetof(SlSetupHostTintedGlass, portal_number) ? 1 : -1];
+typedef char sl_multi_ammo_host_size_matches[
+    sizeof(MultiAmmoCrateRecord) == sizeof(SlSetupHostMultiAmmo) ? 1 : -1];
+typedef char sl_multi_ammo_slot_count_matches[
+    AMMOTYPE_GLOBAL_MAX == 13 ? 1 : -1];
+typedef char sl_multi_ammo_slots_match[
+    __builtin_offsetof(MultiAmmoCrateRecord, slots) ==
+    __builtin_offsetof(SlSetupHostMultiAmmo, slots) ? 1 : -1];
+typedef char sl_monitor_fields_host_size_matches[
+    sizeof(MonitorRecord) == sizeof(SlSetupHostMonitor) ? 1 : -1];
+typedef char sl_monitor_fields_params_match[
+    __builtin_offsetof(MonitorRecord, rot) ==
+    __builtin_offsetof(SlSetupHostMonitor, params) ? 1 : -1];
+typedef char sl_monitor_fields_colors_match[
+    __builtin_offsetof(MonitorRecord, red) ==
+    __builtin_offsetof(SlSetupHostMonitor, colors) ? 1 : -1];
+typedef char sl_monitor_fields_colfrac_match[
+    __builtin_offsetof(MonitorRecord, colfrac) ==
+    __builtin_offsetof(SlSetupHostMonitor, colfrac) ? 1 : -1];
+/* bondtypes.h declares struct object_animation_controller as a second
+ * MonitorRecord under other field names.  The three controllers it declares
+ * are initialised through that layout and read through MonitorRecord *, so a
+ * difference in size or in any field from the 0x88 image tag on is a silent
+ * mis-initialisation plus an out-of-bounds write, not a compile error. */
+typedef char sl_anim_controller_size_matches[
+    sizeof(struct object_animation_controller) == sizeof(MonitorRecord) ? 1 : -1];
+typedef char sl_anim_controller_tag_matches[
+    __builtin_offsetof(struct object_animation_controller, imagenum) ==
+    __builtin_offsetof(MonitorRecord, tconfig) ? 1 : -1];
+typedef char sl_anim_controller_rot_matches[
+    __builtin_offsetof(struct object_animation_controller, rotation) ==
+    __builtin_offsetof(MonitorRecord, rot) ? 1 : -1];
+typedef char sl_anim_controller_colour_matches[
+    __builtin_offsetof(struct object_animation_controller, curredcomponant) ==
+    __builtin_offsetof(MonitorRecord, red) ? 1 : -1];
+typedef char sl_anim_controller_colfrac_matches[
+    __builtin_offsetof(struct object_animation_controller, startcolorshift) ==
+    __builtin_offsetof(MonitorRecord, colfrac) ? 1 : -1];
+typedef char sl_monitor_host_size_matches[
+    sizeof(MonitorObjRecord) == sizeof(SlSetupHostMonitorObj) ? 1 : -1];
+typedef char sl_monitor_host_image_matches[
+    __builtin_offsetof(MonitorObjRecord, ImageNum) ==
+    __builtin_offsetof(SlSetupHostMonitorObj, image_num) ? 1 : -1];
+typedef char sl_multi_monitor_host_size_matches[
+    sizeof(MultiMonitorObjRecord) == sizeof(SlSetupHostMultiMonitor) ? 1 : -1];
+typedef char sl_multi_monitor_images_match[
+    __builtin_offsetof(MultiMonitorObjRecord, ImageNums) ==
+    __builtin_offsetof(SlSetupHostMultiMonitor, image_nums) ? 1 : -1];
+typedef char sl_watch_text_host_size_matches[
+    sizeof(struct watchMenuObjectiveText) == sizeof(SlSetupHostWatchText) ? 1 : -1];
+typedef char sl_watch_text_host_menu_matches[
+    __builtin_offsetof(struct watchMenuObjectiveText, menu) ==
+    __builtin_offsetof(SlSetupHostWatchText, menu) ? 1 : -1];
+typedef char sl_watch_text_host_text_matches[
+    __builtin_offsetof(struct watchMenuObjectiveText, text) ==
+    __builtin_offsetof(SlSetupHostWatchText, text) ? 1 : -1];
+typedef char sl_watch_text_host_next_matches[
+    __builtin_offsetof(struct watchMenuObjectiveText, nextentry) ==
+    __builtin_offsetof(SlSetupHostWatchText, next_entry) ? 1 : -1];
+typedef char sl_door_scale_host_size_matches[
+    sizeof(GlobalDoorScaleRecord) == sizeof(SlSetupHostDoorScale) ? 1 : -1];
+typedef char sl_door_scale_host_scale_matches[
+    __builtin_offsetof(GlobalDoorScaleRecord, Scale) ==
+    __builtin_offsetof(SlSetupHostDoorScale, scale) ? 1 : -1];
+typedef char sl_guard_attribute_host_size_matches[
+    sizeof(GuardAttributeRecord) == sizeof(SlSetupHostGuardAttribute) ? 1 : -1];
+typedef char sl_guard_attribute_host_prob_matches[
+    __builtin_offsetof(GuardAttributeRecord, GrenadeProb) ==
+    __builtin_offsetof(SlSetupHostGuardAttribute, grenade_prob) ? 1 : -1];
+typedef char sl_cutscene_host_size_matches[
+    sizeof(CutsceneRecord) == sizeof(SlSetupHostCutscene) ? 1 : -1];
+typedef char sl_cutscene_host_pos_matches[
+    __builtin_offsetof(CutsceneRecord, pos) ==
+    __builtin_offsetof(SlSetupHostCutscene, pos) ? 1 : -1];
+typedef char sl_cutscene_host_pad_matches[
+    __builtin_offsetof(CutsceneRecord, pad) ==
+    __builtin_offsetof(SlSetupHostCutscene, pad) ? 1 : -1];
+typedef char sl_objective_start_host_size_matches[
+    sizeof(struct objective_entry) == sizeof(SlSetupHostObjectiveStart) ? 1 : -1];
+typedef char sl_objective_start_text_matches[
+    __builtin_offsetof(struct objective_entry, text) ==
+    __builtin_offsetof(SlSetupHostObjectiveStart, text) ? 1 : -1];
+typedef char sl_objective_start_difficulty_matches[
+    __builtin_offsetof(struct objective_entry, difficulty) ==
+    __builtin_offsetof(SlSetupHostObjectiveStart, difficulty) ? 1 : -1];
+typedef char sl_objective_value_matches[
+    __builtin_offsetof(MissionObjectiveRecord, ObjRefID) ==
+    __builtin_offsetof(SlSetupHostObjectiveValue, value) ? 1 : -1];
+typedef char sl_objective_picture_host_size_matches[
+    sizeof(struct criteria_picture) == sizeof(SlSetupHostObjectiveCriteria) ? 1 : -1];
+typedef char sl_objective_picture_host_next_matches[
+    __builtin_offsetof(struct criteria_picture, next) ==
+    __builtin_offsetof(SlSetupHostObjectiveCriteria, next) ? 1 : -1];
+typedef char sl_objective_room_host_size_matches[
+    sizeof(struct criteria_roomentered) == sizeof(SlSetupHostObjectiveCriteria) ? 1 : -1];
+typedef char sl_objective_room_host_next_matches[
+    __builtin_offsetof(struct criteria_roomentered, next) ==
+    __builtin_offsetof(SlSetupHostObjectiveCriteria, next) ? 1 : -1];
+typedef char sl_objective_deposit_host_size_matches[
+    sizeof(struct criteria_deposit) == sizeof(SlSetupHostObjectiveDeposit) ? 1 : -1];
+typedef char sl_objective_deposit_host_next_matches[
+    __builtin_offsetof(struct criteria_deposit, next) ==
+    __builtin_offsetof(SlSetupHostObjectiveDeposit, next) ? 1 : -1];
+typedef char sl_link_host_size_matches[
+    sizeof(LinkRecord) == sizeof(SlSetupHostLink) ? 1 : -1];
+typedef char sl_link_host_indices_match[
+    __builtin_offsetof(LinkRecord, Index1) ==
+    __builtin_offsetof(SlSetupHostLink, index1) &&
+    __builtin_offsetof(LinkRecord, Index2) ==
+    __builtin_offsetof(SlSetupHostLink, index2) ? 1 : -1];
+typedef char sl_lock_host_size_matches[
+    sizeof(LockDoorRecord) == sizeof(SlSetupHostLink) ? 1 : -1];
+typedef char sl_lock_host_indices_match[
+    __builtin_offsetof(LockDoorRecord, Index1) ==
+    __builtin_offsetof(SlSetupHostLink, index1) &&
+    __builtin_offsetof(LockDoorRecord, Index2) ==
+    __builtin_offsetof(SlSetupHostLink, index2) ? 1 : -1];
+typedef char sl_safe_link_host_size_matches[
+    sizeof(SafeObjectRecord) == sizeof(SlSetupHostSafeLink) ? 1 : -1];
+typedef char sl_safe_link_host_indices_match[
+    __builtin_offsetof(SafeObjectRecord, Index1) ==
+    __builtin_offsetof(SlSetupHostSafeLink, index1) &&
+    __builtin_offsetof(SafeObjectRecord, Index3) ==
+    __builtin_offsetof(SlSetupHostSafeLink, index3) ? 1 : -1];
+typedef char sl_rename_host_size_matches[
+    sizeof(RenameObjectRecord) == sizeof(SlSetupHostRename) ? 1 : -1];
+typedef char sl_rename_host_texts_match[
+    __builtin_offsetof(RenameObjectRecord, unk08) ==
+    __builtin_offsetof(SlSetupHostRename, texts) ? 1 : -1];
+typedef char sl_rename_host_pointer_matches[
+    __builtin_offsetof(RenameObjectRecord, renobj) ==
+    __builtin_offsetof(SlSetupHostRename, renamed_object) ? 1 : -1];
+typedef char sl_cctv_host_size_matches[
+    sizeof(CCTVRecord) == sizeof(SlSetupHostCCTV) ? 1 : -1];
+typedef char sl_cctv_host_matrix_matches[
+    __builtin_offsetof(CCTVRecord, unk84) ==
+    __builtin_offsetof(SlSetupHostCCTV, matrix) ? 1 : -1];
+typedef char sl_cctv_host_last_wire_matches[
+    __builtin_offsetof(CCTVRecord, unkE8) ==
+    __builtin_offsetof(SlSetupHostCCTV, e8) ? 1 : -1];
+typedef char sl_autogun_host_size_matches[
+    sizeof(AutogunRecord) == sizeof(SlSetupHostAutogun) ? 1 : -1];
+typedef char sl_autogun_host_angles_match[
+    __builtin_offsetof(AutogunRecord, rot_related) ==
+    __builtin_offsetof(SlSetupHostAutogun, angles) ? 1 : -1];
+typedef char sl_autogun_host_beam_matches[
+    __builtin_offsetof(AutogunRecord, beam) ==
+    __builtin_offsetof(SlSetupHostAutogun, beam) ? 1 : -1];
+typedef char sl_autogun_host_active_matches[
+    __builtin_offsetof(AutogunRecord, is_active) ==
+    __builtin_offsetof(SlSetupHostAutogun, is_active) ? 1 : -1];
+typedef char sl_vehicle_host_size_matches[
+    sizeof(VehichleRecord) == sizeof(SlSetupHostVehicle) ? 1 : -1];
+typedef char sl_vehicle_host_motion_matches[
+    __builtin_offsetof(VehichleRecord, speed) ==
+    __builtin_offsetof(SlSetupHostVehicle, motion) ? 1 : -1];
+typedef char sl_vehicle_host_path_matches[
+    __builtin_offsetof(VehichleRecord, path) ==
+    __builtin_offsetof(SlSetupHostVehicle, path) ? 1 : -1];
+typedef char sl_aircraft_host_size_matches[
+    sizeof(AircraftRecord) == sizeof(SlSetupHostAircraft) ? 1 : -1];
+typedef char sl_aircraft_host_motion_matches[
+    __builtin_offsetof(AircraftRecord, rotoryrot) ==
+    __builtin_offsetof(SlSetupHostAircraft, motion) ? 1 : -1];
+typedef char sl_aircraft_host_path_matches[
+    __builtin_offsetof(AircraftRecord, path) ==
+    __builtin_offsetof(SlSetupHostAircraft, path) ? 1 : -1];
+typedef char sl_tank_host_size_matches[
+    sizeof(TankRecord) == sizeof(SlSetupHostTank) ? 1 : -1];
+typedef char sl_tank_host_rect_matches[
+    __builtin_offsetof(TankRecord, rect) ==
+    __builtin_offsetof(SlSetupHostTank, rect) ? 1 : -1];
+typedef char sl_tank_host_ammo_matches[
+    __builtin_offsetof(TankRecord, unkD8) ==
+    __builtin_offsetof(SlSetupHostTank, ammo) ? 1 : -1];
+/* The tank render writes a collision_data over TankRecord.collision: edges
+ * into the field, the hull into rect. That needs a 4-byte field directly
+ * followed by rect, as in the file. */
+typedef char sl_tank_collision_is_edges[
+    sizeof(((TankRecord *) 0)->collision) == sizeof(((collision_data *) 0)->edges) &&
+    __builtin_offsetof(TankRecord, rect) - __builtin_offsetof(TankRecord, collision) ==
+    __builtin_offsetof(collision_data, polygon) ? 1 : -1];
+#endif
+
 /**
  * EU .bss 0x80068480
 */
@@ -65,7 +451,7 @@ s32 load_proptype(PROPDEF_TYPE type)
             {
                 count ++;
             }
-            propdef = &propdef[sizepropdef((PropDefHeaderRecord* ) propdef)];
+            propdef = setupPropNext(propdef);
         }
     }
     return count;
@@ -1214,7 +1600,7 @@ void setupDoor(s32 arg0, struct DoorRecord *door, s32 arg2)
 
 
 // Perfect Dark void setupLoadFiles(s32 stagenum)
-#ifndef __sgi
+#if !defined(__sgi) && (!defined(__SIZEOF_POINTER__) || __SIZEOF_POINTER__ != 8)
 /* T4: stage setup files are big-endian.  Swapped once at load, per section:
  * the 10 header offsets, waypoint/waygroup/patrol records and their -1
  * terminated ID arrays, the ailist directory, and the all-word pad and
@@ -1467,12 +1853,83 @@ void proplvreset2(enum LEVELID stageId)
         strcat(strResource, setup_text_pointers[stageId] + 1); // Add remaining text back U[mp_] + setupxxxZ
 
         g_ptrStageSetupFile = _fileNameLoadToBank(strResource, FILELOADMETHOD_DEFAULT, 256, MEMPOOL_STAGE);
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+        {
+            SlSetupNativeStagePlan plan;
+            s32 file_bytes = get_pc_buffer_remaining_value((u8 *) strResource);
+            void *arena;
+            if (file_bytes <= 0 ||
+                sl_setup_native_stage_plan((u8 *) g_ptrStageSetupFile,
+                    (size_t) file_bytes, &plan) < 0 ||
+                plan.arena_bytes > 0xffffffffu) {
+                sl_fatalf("sightline: invalid native stage setup (%u)\n", 1u);
+            }
+            arena = mempAllocBytesInBank((u32) plan.arena_bytes, MEMPOOL_STAGE);
+            if (!arena || sl_setup_native_stage_decode((u8 *) g_ptrStageSetupFile,
+                    (size_t) file_bytes, arena, plan.arena_bytes,
+                    &sl_current_native_stage) < 0) {
+                sl_fatalf("sightline: native stage decode failed (%u)\n", 2u);
+            }
+            g_CurrentSetup.pathwaypoints = (void *) sl_current_native_stage.waypoints;
+            g_CurrentSetup.waypointgroups = (void *) sl_current_native_stage.waygroups;
+            g_CurrentSetup.intro = (void *) sl_current_native_stage.intro.records;
+            g_CurrentSetup.propDefs = (void *) sl_current_native_stage.props.records;
+            g_CurrentSetup.patrolpaths = (void *) sl_current_native_stage.paths;
+            g_CurrentSetup.ailists = (void *) sl_current_native_stage.ailists;
+            g_CurrentSetup.pads = (void *) sl_current_native_stage.pads;
+            g_CurrentSetup.boundpads = (void *) sl_current_native_stage.boundpads;
+            g_CurrentSetup.padnames = (void *) sl_current_native_stage.padnames;
+            g_CurrentSetup.boundpadnames = (void *) sl_current_native_stage.boundpadnames;
+            setupPropBindSequence(&sl_current_native_stage.props);
+            setupIntroBindSequence(&sl_current_native_stage.intro,
+                                   sl_current_native_stage.credits);
+        }
+#else
 #ifndef __sgi
         sl_setup_file_swap(g_ptrStageSetupFile);
 #endif
 
         local_stage = g_ptrStageSetupFile;
+#endif
         langLoadToAddr(langGetLangBankIndexFromStagenum(stageId));
+
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+        if (g_CurrentSetup.patrolpaths) {
+            for (i3 = 0; g_CurrentSetup.patrolpaths[i3].waypoints; i3++) {
+                for (i5 = 0; g_CurrentSetup.patrolpaths[i3].waypoints[i5] >= 0; i5++) {
+                    /* Runtime length is the decoded ID-list length, not the file field. */
+                }
+                g_CurrentSetup.patrolpaths[i3].len = i5;
+            }
+        }
+        if (g_CurrentSetup.pads) {
+            struct PadRecord *pad = g_CurrentSetup.pads;
+            roompos_1 = get_room_data_float2();
+            for (; pad->plink != NULL; pad++) {
+                pad->pos.f[0] *= roompos_1;
+                pad->pos.f[1] *= roompos_1;
+                pad->pos.f[2] *= roompos_1;
+                init_pathtable_something(pad, pad->plink, &pad->stan);
+            }
+        }
+        if (g_CurrentSetup.boundpads) {
+            struct BoundPadRecord *vol = g_CurrentSetup.boundpads;
+            roompos_2 = get_room_data_float2();
+            for (; vol->plink != NULL; vol++) {
+                vol->pos.f[0] *= roompos_2;
+                vol->pos.f[1] *= roompos_2;
+                vol->pos.f[2] *= roompos_2;
+                vol->bbox.xmin *= roompos_2;
+                vol->bbox.xmax *= roompos_2;
+                vol->bbox.ymin *= roompos_2;
+                vol->bbox.ymax *= roompos_2;
+                vol->bbox.zmin *= roompos_2;
+                vol->bbox.zmax *= roompos_2;
+                init_pathtable_something((struct PadRecord *) vol,
+                    vol->plink, &vol->stan);
+            }
+        }
+#else
 
         /**
          * The setup file stores every internal reference as a byte offset from the start of the file,
@@ -1647,6 +2104,7 @@ void proplvreset2(enum LEVELID stageId)
                 g_CurrentSetup.boundpadnames[i1].p = (void *) (((u32) g_CurrentSetup.boundpadnames[i1].p) + ((u32) local_stage));
             }
         }
+#endif
 
         // PD rejoins here
 
@@ -2037,7 +2495,7 @@ void proplvreset2(enum LEVELID stageId)
                         break;
                 }
 
-                phead = (PropDefHeaderRecord *) (((u32 *) phead) + sizepropdef(phead));
+                phead = setupPropNext(phead);
                 pdefIndex++;
             }
 
@@ -2212,13 +2670,17 @@ void proplvreset2(enum LEVELID stageId)
                     }
                 }
 
-                phead = (PropDefHeaderRecord *) (((u32 *) phead) + sizepropdef(phead));
+                phead = setupPropNext(phead);
                 pdefIndex += 1;
             }
         }
     }
     else
     {
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+        setupPropBindSequence(NULL);
+        setupIntroBindSequence(NULL, NULL);
+#endif
         g_CurrentSetup.pathwaypoints = NULL;
         g_CurrentSetup.waypointgroups = NULL;
         g_CurrentSetup.intro = 0;

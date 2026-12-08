@@ -45,6 +45,15 @@
  * scenarios, which is what makes the per-process properties drivable. */
 #include "../../src/platform/sl_early_fault.c"
 
+/* What an address of value 0x<8 nibbles> prints as: the module prints the
+ * pointer's own width (efd_app_addr), so a Win64 build carries eight more
+ * leading nibbles. Every address the suite expects is written AX "<low 8>". */
+#if defined(_WIN64)
+#define AX "0x00000000"
+#else
+#define AX "0x"
+#endif
+
 static int g_pass, g_fail;
 
 #define CHECK(cond, ...) do {                                                 \
@@ -105,7 +114,9 @@ static struct {
     int  add_fails;               /* AddVectoredExceptionHandler -> NULL      */
     int  remove_fails;            /* RemoveVectoredExceptionHandler -> 0      */
     int  region_fails;            /* VirtualQuery gives no answer             */
-    unsigned long region_alloc, region_state;
+    sl_efd_addr region_alloc;     /* full width: a Win64 base is above 4 GB   */
+    unsigned long region_state;
+    sl_efd_addr region_asked;     /* the address the module asked about       */
     unsigned long tid;            /* what GetCurrentThreadId answers          */
 
     /* what happened */
@@ -166,11 +177,11 @@ static unsigned long fake_tid(void)
     return fk.tid;
 }
 
-static int fake_region(unsigned long addr, unsigned long *alloc,
+static int fake_region(sl_efd_addr addr, sl_efd_addr *alloc,
                        unsigned long *state)
 {
     fk.calls++; fk.regions++;
-    (void) addr;
+    fk.region_asked = addr;
     if (fk.region_fails) return -1;
     *alloc = fk.region_alloc;
     *state = fk.region_state;
@@ -252,8 +263,8 @@ static EXCEPTION_RECORD   g_rec;
 static CONTEXT            g_ctx;
 static EXCEPTION_POINTERS g_ep;
 
-static LONG fire(unsigned long code, unsigned long eip, unsigned long kind,
-                 unsigned long addr, int nparams)
+static LONG fire(unsigned long code, sl_efd_addr eip, unsigned long kind,
+                 sl_efd_addr addr, int nparams)
 {
     memset(&g_rec, 0, sizeof g_rec);
     memset(&g_ctx, 0, sizeof g_ctx);
@@ -261,13 +272,17 @@ static LONG fire(unsigned long code, unsigned long eip, unsigned long kind,
     g_rec.NumberParameters = (DWORD) nparams;
     g_rec.ExceptionInformation[0] = (ULONG_PTR) kind;
     g_rec.ExceptionInformation[1] = (ULONG_PTR) addr;
+#if defined(_WIN64)
+    g_ctx.Rip = (DWORD64) eip;
+#else
     g_ctx.Eip = (DWORD) eip;
+#endif
     g_ep.ExceptionRecord = &g_rec;
     g_ep.ContextRecord = &g_ctx;
     return efd_veh(&g_ep);
 }
 
-static LONG fire_av(unsigned long eip, unsigned long kind, unsigned long addr)
+static LONG fire_av(sl_efd_addr eip, unsigned long kind, sl_efd_addr addr)
 {
     return fire(0xC0000005ul, eip, kind, addr, 2);
 }
@@ -459,14 +474,14 @@ static int mode_observe(void)
     CHECK(fk.n_said == 1, "one event produced %d line(s)", fk.n_said);
     CHECK(said_has("FIRST-CHANCE") && said_has("not necessarily terminal"),
           "the event line is not labelled as first-chance and non-terminal");
-    CHECK(said_has("0xc0000005") && said_has("0x65139441")
-          && said_has("0x00002222") && said_has("0x00000004"),
+    CHECK(said_has("0xc0000005") && said_has("eip " AX "65139441")
+          && said_has("0x00002222") && said_has("addr " AX "00000004"),
           "the line is missing the code, eip, tid or fault address: \"%s\"",
           fk.n_said > 0 ? fk.said[0] : "");
     CHECK(said_has("access READ"), "the access kind is absent");
     CHECK(said_has("NOT on the main thread"),
           "the non-main thread was not reported as such");
-    CHECK(said_has("eip-alloc-base 0x64880000") && said_has("eip-offset 0x008b9441"),
+    CHECK(said_has("eip-alloc-base " AX "64880000") && said_has("eip-offset " AX "008b9441"),
           "the module base and offset are absent or wrong: \"%s\"",
           fk.n_said > 0 ? fk.said[0] : "");
     CHECK(said_has("no module name"),
@@ -519,8 +534,8 @@ static int mode_observe(void)
     CHECK(fire_av(0x65139441ul, 0, 4ul) == EXCEPTION_CONTINUE_SEARCH,
           "a region-query failure changed the disposition");
     CHECK(fk.n_said == 1, "it produced %d line(s)", fk.n_said);
-    CHECK(said_has("0xc0000005") && said_has("0x65139441")
-          && said_has("0x00000004"),
+    CHECK(said_has("0xc0000005") && said_has("eip " AX "65139441")
+          && said_has("addr " AX "00000004"),
           "a region failure lost the code, eip or address: \"%s\"",
           fk.n_said > 0 ? fk.said[0] : "");
     CHECK(said_has("unresolved"),
@@ -830,10 +845,10 @@ static int mode_forged(void)
     CHECK(r == EXCEPTION_CONTINUE_SEARCH,
           "a NULL context record returned %ld", (long) r);
     CHECK(fk.n_said == 1, "it produced %d line(s)", fk.n_said);
-    CHECK(said_has("0xc0000005") && said_has("0x00000004"),
+    CHECK(said_has("0xc0000005") && said_has("addr " AX "00000004"),
           "a NULL context lost the code or the address: \"%s\"",
           fk.n_said > 0 ? fk.said[0] : "");
-    CHECK(said_has("eip 0x00000000"),
+    CHECK(said_has("eip " AX "00000000"),
           "an unknown eip was not printed as zero: \"%s\"",
           fk.n_said > 0 ? fk.said[0] : "");
 
@@ -874,6 +889,59 @@ static int mode_forged(void)
     return g_fail == 0;
 }
 
+/* ======================== MODE: wide ==================================== */
+/* Addresses at their full width. On Win64 the image itself sits above 4 GB
+ * (fixed base 0x140000000), so an eip, a faulting address and an allocation
+ * base above 4 GB are the ORDINARY case there; carried through Windows'
+ * 32-bit `unsigned long` they read as 0x4xxxxxxx. On Win32 the same mode
+ * holds the eight-nibble format to exactly what it was. */
+static int mode_wide(void)
+{
+    fake_reset();
+    CHECK(arm_ok() == 1, "arming failed");
+    fk.n_said = 0;
+    fk.tid = 0x1111ul;
+#if defined(_WIN64)
+    fk.region_alloc = 0x0000000140000000ull;
+    CHECK(fire_av(0x0000000140123456ull, 1, 0x00007ff612345678ull) == EXCEPTION_CONTINUE_SEARCH,
+          "an access violation above 4 GB did not pass through");
+    CHECK(fk.n_said == 1, "one event produced %d line(s)", fk.n_said);
+    CHECK(said_has("eip 0x0000000140123456"),
+          "the eip above 4 GB lost its upper half: \"%s\"", fk.n_said > 0 ? fk.said[0] : "");
+    CHECK(said_has("access WRITE addr 0x00007ff612345678"),
+          "the faulting address above 4 GB lost its upper half: \"%s\"",
+          fk.n_said > 0 ? fk.said[0] : "");
+    CHECK(said_has("eip-alloc-base 0x0000000140000000")
+          && said_has("eip-offset 0x0000000000123456"),
+          "the allocation base or the offset lost its upper half: \"%s\"",
+          fk.n_said > 0 ? fk.said[0] : "");
+    CHECK(fk.region_asked == 0x0000000140123456ull,
+          "the region query was asked about 0x%016llx, not the full eip",
+          (unsigned long long) fk.region_asked);
+    /* the 32-bit readings the defect produced must not appear */
+    CHECK(!said_has("eip 0x40123456") && !said_has("eip 0x0000000040123456")
+          && !said_has("addr 0x0000000012345678"),
+          "a truncated address appeared in the line: \"%s\"", fk.n_said > 0 ? fk.said[0] : "");
+    CHECK(fk.n_said > 0 && strlen(fk.said[0]) < (size_t) SL_EFD_LINE_MAX - 1
+          && fk.said[0][strlen(fk.said[0]) - 1] == '\n',
+          "the sixteen-nibble line is truncated (%d of %d)",
+          fk.n_said > 0 ? (int) strlen(fk.said[0]) : 0, SL_EFD_LINE_MAX);
+    printf("  wide: an eip, faulting address and allocation base above 4 GB are"
+           " recorded and queried at full width (longest line %d of %d)\n",
+           fk.n_said > 0 ? (int) strlen(fk.said[0]) : 0, SL_EFD_LINE_MAX);
+#else
+    fk.region_alloc = 0x64880000ul;
+    CHECK(fire_av(0x65139441ul, 1, 0x7ff01234ul) == EXCEPTION_CONTINUE_SEARCH,
+          "an access violation did not pass through");
+    CHECK(said_has("eip 0x65139441 ") && said_has("access WRITE addr 0x7ff01234 ")
+          && said_has("eip-alloc-base 0x64880000 ") && said_has("eip-offset 0x008b9441 "),
+          "the Win32 eight-nibble format changed: \"%s\"", fk.n_said > 0 ? fk.said[0] : "");
+    CHECK(fk.region_asked == 0x65139441ull, "the region query was asked about the wrong address");
+    printf("  wide: Win32 addresses keep their eight-nibble format\n");
+#endif
+    return g_fail == 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = (argc > 1) ? argv[1] : "";
@@ -889,9 +957,10 @@ int main(int argc, char **argv)
     else if (strcmp(mode, "lifecycle") == 0) ok = mode_lifecycle();
     else if (strcmp(mode, "default")   == 0) ok = mode_default();
     else if (strcmp(mode, "forged")    == 0) ok = mode_forged();
+    else if (strcmp(mode, "wide")      == 0) ok = mode_wide();
     else {
         printf("usage: %s parse|filter|arm|observe|cap|label|lifecycle"
-               "|default|forged\n", argv[0]);
+               "|default|forged|wide\n", argv[0]);
         return 2;
     }
     printf("  %s: %d check(s) passed, %d failed\n", mode, g_pass, g_fail);

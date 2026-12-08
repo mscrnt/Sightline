@@ -75,7 +75,13 @@ extern const void *sl_wa_lookup(unsigned asset_class, const char *path);
 extern char       *get_ptr_item_text_call_line(ITEM_IDS item);
 
 #define SL_VM_RING      16
-#define SL_VM_MAPS      16
+/* The maps are the SESSION'S (src/native/sl_chr_asset.c, THE TABLES ARE THE
+ * SESSION'S): derived once per view-model item and never freed, so sized to
+ * every key the game can ask - one per weapon item (ITEM_IDS_MAX 89) and the
+ * watch hand - not to one stage's arsenal. The 16 this replaced filled once a
+ * session had held 16 different weapons; every weapon first held after that
+ * drew the game's own view model with nothing said. */
+#define SL_VM_MAPS      128
 #define SL_VM_KEY_MAX   32
 #define SL_VM_FLASH     1          /* Switches[1] is SW_FLASH on every gun */
 
@@ -268,7 +274,15 @@ static const struct sl_chr_map *map_for(const ModelFileHeader *hdr, const char *
     for (i = 0; i < g_nmaps; i++)
         if (g_maps[i].asset == asset && strcmp(g_maps[i].key, key) == 0)
             return g_maps[i].ok ? &g_maps[i].map : NULL;
-    if (g_nmaps >= SL_VM_MAPS) return NULL;
+    if (g_nmaps >= SL_VM_MAPS) {
+        static int said;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "sl_vmasset: the view-model map table is full (%d) - gun/%s and every "
+                            "later new weapon: the game's weapon draws\n", SL_VM_MAPS, key);
+        }
+        return NULL;
+    }
     i = g_nmaps++;
     strcpy(g_maps[i].key, key);
     g_maps[i].asset = asset;
@@ -399,8 +413,7 @@ static void emit(Model *model, const ModelFileHeader *hdr, ModelRenderData *mr,
             if (rw != NULL && !rw->Switch.visible)
                 r->switch_visible[k >> 5] &= ~(1u << (k & 31));
         }
-        gdl->words.w0 = (u32) SL_VM_DL_W0;
-        gdl->words.w1 = (u32) r;
+        sl_asset_bridge_emit(gdl, SL_VM_DL_W0, r);
         mr->gdl = gdl + 1;
         g_emitted++;
         g_ctx.record = r;

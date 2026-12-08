@@ -351,7 +351,14 @@ void sub_GAME_7F092E50(void)
                       SL_WRAP_PHASE(flt_CODE_bss_80079E80, 90),
                       SL_WRAP_PHASE(flt_CODE_bss_80079E84, 150));
 #endif
-    ((u32 *) MipMap2C_Something_Setup)[8] = (((u32 *) MipMap2C_Something_Setup)[8] & ~0xFF) | (u32) ((sinf(flt_CODE_bss_80079E88) * 127.0f) + 128.0f);
+    /* The old u32 index 8 named command 4 only while Gfx was eight bytes.
+     * Win64 Gfx is wider; address the prim-colour command directly so its
+     * LOD fraction cannot overwrite the preceding water tile-size command.
+     * gbi.h's gsDPSetPrimColor puts the LOD fraction in w0's low byte;
+     * ucode05.txt's F2 layout confirms the overwritten word is tile size. */
+    MipMap2C_Something_Setup[4].words.w0 =
+        (MipMap2C_Something_Setup[4].words.w0 & ~0xFFu)
+        | (u32) ((sinf(flt_CODE_bss_80079E88) * 127.0f) + 128.0f);
 
 #ifdef __sgi
     MipMap2C_Something2_Setup[2].loadtile.sl = flt_CODE_bss_80079E80;
@@ -366,7 +373,9 @@ void sub_GAME_7F092E50(void)
                       SL_WRAP_PHASE(flt_CODE_bss_80079E80, 90),
                       SL_WRAP_PHASE(flt_CODE_bss_80079E84, 150));
 #endif
-    ((u32 *) MipMap2C_Something2_Setup)[8] = (((u32 *) MipMap2C_Something_Setup)[8] & ~0xFF) | (u32) ((sinf(flt_CODE_bss_80079E88) * 127.0f) + 128.0f);
+    MipMap2C_Something2_Setup[4].words.w0 =
+        (MipMap2C_Something_Setup[4].words.w0 & ~0xFFu)
+        | (u32) ((sinf(flt_CODE_bss_80079E88) * 127.0f) + 128.0f);
 }
 
 

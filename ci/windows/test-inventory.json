@@ -1,0 +1,58 @@
+{
+  "headless": [
+    "test-anim-table.ps1",
+    "test-asset-bridge.ps1",
+    "test-bg-native.ps1",
+    "test-chraction-ptrs.ps1",
+    "test-gun-keyframe.ps1",
+    "test-heap-pointer-width.ps1",
+    "test-mema.ps1",
+    "test-menu-text.ps1",
+    "test-model-promotion.ps1",
+    "test-monitor-image.ps1",
+    "test-narrow-dest.ps1",
+    "test-patrol-path.ps1",
+    "test-portrait-vertex.ps1",
+    "test-propobj-ptrs.ps1",
+    "test-stan-native.ps1",
+    "test-tank-collision.ps1",
+    "test-tex-align.ps1",
+    "test-texture-scratch.ps1",
+    "test-texture-words.ps1",
+    "test-title-intro.ps1",
+    "test-win64-model-wire.ps1",
+    "test-win64-setup.ps1",
+    "test-zlib-pool-fit.ps1"
+  ],
+  "wrapper": [
+    "test-installer-playerdata.ps1",
+    "test-installer-test-identity.ps1",
+    "test-installer-upgradecleanup.ps1",
+    "test-release-architecture.ps1"
+  ],
+  "cases": [
+    "test-asset-override-isolation.ps1",
+    "test-chr-fade.ps1",
+    "test-installer-xbla-run.ps1",
+    "test-launcher-options.ps1",
+    "test-portable-process.ps1",
+    "test-release-checksums.ps1"
+  ],
+  "separate": {
+    "test-installer-romplace.ps1": "Needs a launcher verifier built for the target package; run in candidate packaging checks.",
+    "test-launcher-process.ps1": "Uses the shared preview identity; run in an isolated installed-preview check.",
+    "test-launcher.ps1": "Uses a built launcher and shared preview identity; run in an isolated installed-preview check.",
+    "test-save-startup.ps1": "Displays refusal dialogs; run in a disposable interactive Windows guest.",
+    "test-updater-v050.ps1": "Requires signed v0.5.0 launcher and signed candidate installer.",
+    "test-updater.ps1": "Requires signed candidate launcher and installer.",
+    "test-xbla-sevenzip.ps1": "Requires the exact packaged x64 7-Zip helper; run in package validation.",
+    "test-bg-wire-rom.py": "Standalone ctypes oracle needs a separately built wire DLL; covered by the compiled-object background test meanwhile.",
+    "test-stan-wire-rom.py": "Standalone ctypes oracle needs a separately built wire DLL; covered by the compiled-object clipping test meanwhile."
+  },
+  "python": {
+    "test-headless-env-isolation.py": "verify-win64-headless.ps1",
+    "test-model-wire-rom.py": "test-win64-model-wire.ps1",
+    "test-setup-wire-rom.py": "test-win64-setup.ps1",
+    "test-wheel-release-pacing.py": "verify-native-regression.ps1"
+  }
+}

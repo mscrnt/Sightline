@@ -1943,105 +1943,123 @@ def run_pixel_program(code, inputs, texel, const):
                 regs[dst] = tuple(old)
                 written.add(dst)
                 continue
-            w0, w1, w2 = d
-            if (w1 >> 28) & 1 or (w1 >> 29) & 7 or (w0 >> 6) & 1:
-                return None                    # predicated / relative
-            vdst, sdst, export = w0 & 63, (w0 >> 8) & 63, (w0 >> 15) & 1
-            vm, sm = (w0 >> 16) & 15, (w0 >> 20) & 15
-            vclamp, sclamp, sop = (w0 >> 24) & 1, (w0 >> 25) & 1, (w0 >> 26) & 63
-            vop = (w2 >> 24) & 31
-            absc = bool((w0 >> 7) & 1)
-            ops = []
-            for (r, t, sw, ng) in (((w2 >> 16) & 0xff, (w2 >> 31) & 1, (w1 >> 16) & 0xff, (w1 >> 26) & 1),
-                                   ((w2 >> 8) & 0xff, (w2 >> 30) & 1, (w1 >> 8) & 0xff, (w1 >> 25) & 1),
-                                   (w2 & 0xff, (w2 >> 29) & 1, w1 & 0xff, (w1 >> 24) & 1)):
-                ops.append(_alu_operand(regs, const, r, t, sw, ng, absc))
-            vres = sres = None
-            if vm:
-                name = _VOPS.get(vop)
-                a, b, c = ops
-                if name is None or a is None or b is None:
-                    return None
-                if name == 'add':
-                    vres = [a[i] + b[i] for i in range(4)]
-                elif name == 'mul':
-                    vres = [a[i] * b[i] for i in range(4)]
-                elif name == 'max':
-                    vres = [a[i] if a[i] >= b[i] else b[i] for i in range(4)]
-                elif name == 'min':
-                    vres = [a[i] if a[i] < b[i] else b[i] for i in range(4)]
-                elif name == 'mad':
-                    if c is None:
-                        return None
-                    vres = [a[i] * b[i] + c[i] for i in range(4)]
-                else:
-                    n = 4 if name == 'dp4' else 3
-                    vres = [sum(a[i] * b[i] for i in range(n))] * 4
-                if vclamp:
-                    vres = [min(1.0, max(0.0, x)) for x in vres]
-            if sm:
-                name = _SOPS.get(sop)
-                # the scalar operands are the third source's components `a`
-                # (selected by its swizzle's W lane) and `b` (by its X lane)
-                raw = _alu_operand(regs, const, w2 & 0xff, (w2 >> 29) & 1, 0,
-                                   (w1 >> 24) & 1, absc)
-                if name is None or raw is None:
-                    return None
-                sw = w1 & 0xff
-                a = raw[(3 + ((sw >> 6) & 3)) & 3]
-                b = raw[(0 + (sw & 3)) & 3]
-                if name == 'adds':
-                    x = a + b
-                elif name == 'muls':
-                    x = a * b
-                elif name == 'maxs':
-                    x = a if a >= b else b
-                elif name == 'mins':
-                    x = a if a < b else b
-                elif name == 'exp':
-                    x = 2.0 ** a
-                elif name == 'log':
-                    x = math.log(a, 2) if a > 0 else float('-inf')
-                elif name == 'rcp':
-                    x = 1.0 / a
-                elif name == 'rsq':
-                    x = 1.0 / math.sqrt(a)
-                else:
-                    x = math.sqrt(a)
-                if sclamp:
-                    x = min(1.0, max(0.0, x))
-                sres = [x] * 4
-            if export:
-                cur = list(out.get(vdst, (0.0, 0.0, 0.0, 0.0)))
-                for lane in range(4):
-                    v_on, s_on = vm >> lane & 1, sm >> lane & 1
-                    if v_on and s_on:
-                        cur[lane] = 1.0
-                    elif v_on:
-                        cur[lane] = vres[lane]
-                    elif s_on:
-                        cur[lane] = sres[lane]
-                out[vdst] = tuple(cur)
-                continue
-            if vm:
-                cur = list(regs.get(vdst, (0.0, 0.0, 0.0, 0.0)))
-                for lane in range(4):
-                    if vm >> lane & 1:
-                        cur[lane] = vres[lane]
-                regs[vdst] = tuple(cur)
-                written.add(vdst)
-            if sm:
-                cur = list(regs.get(sdst, (0.0, 0.0, 0.0, 0.0)))
-                for lane in range(4):
-                    if sm >> lane & 1:
-                        cur[lane] = sres[lane]
-                regs[sdst] = tuple(cur)
-                written.add(sdst)
+            if not _alu_step(regs, const, d, out, written):
+                return None
     except (ValueError, ZeroDivisionError, OverflowError):
         return None
     if 0 not in out:
         return None
     return out[0], src
+
+
+def _alu_step(regs, const, d, out, written, lenient=False):
+    """Execute one ALU instruction `d` (three dwords) on numbers: its vector
+    and scalar results go to `regs` (and their destinations into `written`),
+    or to the export `out` when it exports. False when it is predicated or
+    relatively addressed, or uses an operation outside _VOPS / _SOPS - with
+    `lenient`, such an operation's lanes take NaN instead (run_vertex_program:
+    a lane that depends on it is then visibly unknown)."""
+    nan4 = [float('nan')] * 4
+    w0, w1, w2 = d
+    if (w1 >> 28) & 1 or (w1 >> 29) & 7 or (w0 >> 6) & 1:
+        return False                       # predicated / relative
+    vdst, sdst, export = w0 & 63, (w0 >> 8) & 63, (w0 >> 15) & 1
+    vm, sm = (w0 >> 16) & 15, (w0 >> 20) & 15
+    vclamp, sclamp, sop = (w0 >> 24) & 1, (w0 >> 25) & 1, (w0 >> 26) & 63
+    vop = (w2 >> 24) & 31
+    absc = bool((w0 >> 7) & 1)
+    ops = []
+    for (r, t, sw, ng) in (((w2 >> 16) & 0xff, (w2 >> 31) & 1, (w1 >> 16) & 0xff, (w1 >> 26) & 1),
+                           ((w2 >> 8) & 0xff, (w2 >> 30) & 1, (w1 >> 8) & 0xff, (w1 >> 25) & 1),
+                           (w2 & 0xff, (w2 >> 29) & 1, w1 & 0xff, (w1 >> 24) & 1)):
+        ops.append(_alu_operand(regs, const, r, t, sw, ng, absc))
+    vres = sres = None
+    if vm:
+        name = _VOPS.get(vop)
+        a, b, c = ops
+        if name is None or a is None or b is None or (name == 'mad' and c is None):
+            if not lenient:
+                return False
+            vres = nan4
+        elif name == 'add':
+            vres = [a[i] + b[i] for i in range(4)]
+        elif name == 'mul':
+            vres = [a[i] * b[i] for i in range(4)]
+        elif name == 'max':
+            vres = [a[i] if a[i] >= b[i] else b[i] for i in range(4)]
+        elif name == 'min':
+            vres = [a[i] if a[i] < b[i] else b[i] for i in range(4)]
+        elif name == 'mad':
+            vres = [a[i] * b[i] + c[i] for i in range(4)]
+        else:
+            n = 4 if name == 'dp4' else 3
+            vres = [sum(a[i] * b[i] for i in range(n))] * 4
+        if vclamp:
+            vres = [min(1.0, max(0.0, x)) for x in vres]
+    if sm:
+        name = _SOPS.get(sop)
+        # the scalar operands are the third source's components `a`
+        # (selected by its swizzle's W lane) and `b` (by its X lane)
+        raw = _alu_operand(regs, const, w2 & 0xff, (w2 >> 29) & 1, 0,
+                           (w1 >> 24) & 1, absc)
+        if name is None or raw is None:
+            if not lenient:
+                return False
+            sres = nan4
+        else:
+            sw = w1 & 0xff
+            a = raw[(3 + ((sw >> 6) & 3)) & 3]
+            b = raw[(0 + (sw & 3)) & 3]
+            if lenient and (a != a or b != b):
+                x = float('nan')
+            elif name == 'adds':
+                x = a + b
+            elif name == 'muls':
+                x = a * b
+            elif name == 'maxs':
+                x = a if a >= b else b
+            elif name == 'mins':
+                x = a if a < b else b
+            elif name == 'exp':
+                x = 2.0 ** a
+            elif name == 'log':
+                x = math.log(a, 2) if a > 0 else float('-inf')
+            elif name == 'rcp':
+                x = 1.0 / a
+            elif name == 'rsq':
+                x = 1.0 / math.sqrt(a)
+            else:
+                x = math.sqrt(a)
+            if sclamp:
+                x = min(1.0, max(0.0, x))
+            sres = [x] * 4
+    if export:
+        cur = list(out.get(vdst, (0.0, 0.0, 0.0, 0.0)))
+        for lane in range(4):
+            v_on, s_on = vm >> lane & 1, sm >> lane & 1
+            if v_on and s_on:
+                cur[lane] = 1.0
+            elif v_on:
+                cur[lane] = vres[lane]
+            elif s_on:
+                cur[lane] = sres[lane]
+        out[vdst] = tuple(cur)
+        return True
+    if vm:
+        cur = list(regs.get(vdst, (0.0, 0.0, 0.0, 0.0)))
+        for lane in range(4):
+            if vm >> lane & 1:
+                cur[lane] = vres[lane]
+        regs[vdst] = tuple(cur)
+        written.add(vdst)
+    if sm:
+        cur = list(regs.get(sdst, (0.0, 0.0, 0.0, 0.0)))
+        for lane in range(4):
+            if sm >> lane & 1:
+                cur[lane] = sres[lane]
+        regs[sdst] = tuple(cur)
+        written.add(sdst)
+    return True
 
 
 def layer_blend(code, trials=3, channels=None):
@@ -3115,6 +3133,152 @@ def layout_scale(pools, stride):
     return got.pop() if len(got) == 1 else None
 
 
+# ---- the layout's scale as its own vertex programs apply it ---------------
+#
+# A vertex program carries its literal bank in front of its microcode
+# (wave_program_literal) and reads it as c255. EVALUATED on the stage items'
+# 32-byte programs (run_vertex_program, tagged inputs): each exports the
+# layer coordinate (+16) to interpolator 1 and the base coordinate (+20) to
+# interpolator 2 as the fetched 16-bit pair times one lane of c255 - the lane
+# holding the item's coordinate scale (Bunker 1: 1/256 in (1/256, 0, 0, 0)
+# and in (1, 1/256, 0, 0)); no other term reaches either interpolator.
+#: The constant register a vertex program's literal bank is read as.
+LAYOUT_LITERAL_REG = 255
+#: Two tagged coordinate pairs per field (distinct primes, so a swapped or
+#: mixed pair cannot pass as a scaled one): (layer, base) per trial.
+LAYOUT_TRIALS = (((3, 5), (7, 11)), ((13, 17), (19, 23)))
+
+
+def fetch_programs(blob, stride_words):
+    """[(start, literal bank)] of every vertex program whose fetch clause
+    holds a FULL vertex fetch of a `stride_words` record. Found as
+    wave_program_literal finds its programs: the fetch at byte A belongs to
+    the program starting at S = A - 12k whose first control-flow word is an
+    exec addressing slot k (checked); the bank is the sixteen bytes before
+    S. Any format and offset."""
+    W = _words(blob)
+    found = []
+    for i in range(len(W) - 2):
+        w0, w1, w2 = W[i], W[i + 1], W[i + 2]
+        if (w0 & 31) != 0 or ((w0 >> 19) & 1) != 1 or (w1 >> 30) & 1:
+            continue                       # not a full vertex fetch
+        if (w2 & 255) != stride_words:
+            continue
+        a = i * 4
+        for k in range(1, 24):
+            s = a - 12 * k
+            if s < 16:
+                break
+            c0, c1 = W[s // 4], W[s // 4 + 1]
+            if ((c1 >> 12) & 15) == 1 and (c0 & 0xfff) == k:
+                found.append((s, struct.unpack('>ffff', blob[s - 16:s])))
+                break
+    return found
+
+
+def run_vertex_program(code, fetch, const):
+    """Evaluate a vertex program on numbers. `fetch(word offset)` gives the
+    4 floats a vertex fetch of that record word returns, before the fetch's
+    own destination swizzle; `const(register)` a constant. Returns {export:
+    4 floats}, or None when its control flow is anything but plain execs, it
+    carries a texture fetch or a relatively addressed one, or an ALU
+    instruction is predicated or relative. An operation _alu_step does not
+    evaluate yields NaN lanes, so a lane that depends on it reads unknown."""
+    ins = _exec_instructions(code)
+    if ins is None:
+        return None
+    regs, out, written = {}, {}, set()
+    try:
+        for (k, d) in ins:
+            if k == 'F':
+                if (d[0] & 31) != 0 or (d[0] >> 18) & 1:
+                    return None
+                dst = (d[0] >> 12) & 63
+                t = fetch((d[2] >> 8) & 0x7fffff)
+                old = list(regs.get(dst, (0.0, 0.0, 0.0, 0.0)))
+                for lane in range(4):
+                    sel = (d[1] >> (3 * lane)) & 7
+                    if sel < 4:
+                        old[lane] = t[sel]
+                    elif sel == 4:
+                        old[lane] = 0.0
+                    elif sel == 5:
+                        old[lane] = 1.0
+                    elif sel != 7:
+                        old[lane] = float('nan')
+                regs[dst] = tuple(old)
+                continue
+            if not _alu_step(regs, const, d, out, written, lenient=True):
+                return None
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+    return out
+
+
+def _pair_scale(e, uv):
+    """The one factor s with e.xy == (u, v) x s or (v, u) x s, else None."""
+    u, v = uv
+    if e is None or not all(math.isfinite(x) for x in e[:2]):
+        return None
+    for (a, b) in ((u, v), (v, u)):
+        s = e[0] / a
+        if s > 0.0 and abs(e[1] - b * s) <= 1e-6 * abs(b * s):
+            return s
+    return None
+
+
+def layout_program_scale(blob, stride):
+    """The coordinate divisor the item's own vertex programs for the
+    two-layer `stride` apply, or None (read_level, THE LAYOUT'S SCALE AS
+    ITS PROGRAMS APPLY IT).
+
+    Every program fetching a `stride` record (fetch_programs) is evaluated
+    (run_vertex_program) with its literal bank as c255, every other
+    constant and record word unknown (NaN), and the two coordinate words
+    LAYER_INPUTS names tagged (LAYOUT_TRIALS). Each program must export
+    both interpolators as its tagged pair times ONE factor, the same on both
+    trials; the programs must all agree; and 1 / factor must be a
+    UV_DIVISORS entry (within 1e-3 of it: Aztec's bank holds 1/1024 as
+    0.00097656). None when the item has no such program, or any of them
+    fails a condition."""
+    fields = LAYER_INPUTS.get(stride)
+    if fields is None or stride % 4:
+        return None
+    coords = (LAYER_CONTRACT['layer_coord'], LAYER_CONTRACT['base_coord'])
+    if any(c not in fields for c in coords):
+        return None
+    nan4 = (float('nan'),) * 4
+    got = set()
+    progs = fetch_programs(blob, stride // 4)
+    if not progs:
+        return None
+    for (s, lit) in progs:
+        def const(r, lit=lit):
+            return lit if r == LAYOUT_LITERAL_REG else nan4
+        mine = set()
+        for trial in LAYOUT_TRIALS:
+            vals = {fields[c] // 4: (float(uv[0]), float(uv[1]), 0.0, 1.0)
+                    for c, uv in zip(coords, trial)}
+            out = run_vertex_program(blob[s:s + 4096], lambda w, vals=vals: vals.get(w, nan4), const)
+            if out is None:
+                return None
+            for c, uv in zip(coords, trial):
+                f = _pair_scale(out.get(c), uv)
+                if f is None:
+                    return None
+                mine.add(f)
+        if max(mine) - min(mine) > 1e-9 * max(mine):
+            return None
+        got.add(min(mine))
+    if max(got) - min(got) > 1e-6 * max(got):
+        return None
+    d = 1.0 / min(got)
+    for cand in UV_DIVISORS:
+        if abs(d - cand) <= 1e-3 * cand:
+            return float(cand)
+    return None
+
+
 def pool_layout_stride(p):
     """The stride POOL_LAYOUTS is asked about for a pool: its own, or none
     for a pool with a trailing stream - a measured layout names one buffer's
@@ -3322,6 +3486,21 @@ def read_level(path, short=False):
     #    was missing and the clear colour showed (playtest run
     #    20261007-085655, marks 1 and 4). Still through the edge test and the
     #    validation; an item with no such measured pool is unchanged.
+    #
+    #    THE LAYOUT'S SCALE AS ITS PROGRAMS APPLY IT (r227). A two-layer pool
+    #    that neither rule above reads - its item has no other measured pool
+    #    of its layout - takes the divisor the item's own vertex programs for
+    #    that layout apply to both coordinates (layout_program_scale: each
+    #    program evaluated, its literal bank as c255; every program must
+    #    agree). MEASURED on Bunker 1's item: its helipad rim (pool 13, 56
+    #    vertices, the same records as Bunker 2's pool 9 but for float
+    #    rounding of some positions) was refused, its one draw dropped, and
+    #    the clear colour showed round the pad (playtest run
+    #    20261205-180939-lvlboot, mark 1: every clear-colour pixel of the
+    #    frame lies over the rim's triangles). Its three 32-byte programs
+    #    export both coordinates times 1/256, the scale Bunker 2's read rim
+    #    is drawn at. Still through the edge test and the validation; asked
+    #    only of a pool every rule above refused.
     retry = []
     for pi, p in enumerate(pools):
         tris = []
@@ -3346,11 +3525,16 @@ def read_level(path, short=False):
             continue
         _pool_read(p, blob, lo, hi, got, rep)
     scale = item_scale(pools)
+    program_scale = {}
     for pi, tris in retry:
         p = pools[pi]
         use, key = scale, 'item_scale_pools'
         if use is None and p.get('stream') is None and p['stride'] in LAYER_INPUTS:
             use, key = layout_scale(pools, p['stride']), 'layout_scale_pools'
+            if use is None:
+                if p['stride'] not in program_scale:
+                    program_scale[p['stride']] = layout_program_scale(blob, p['stride'])
+                use, key = program_scale[p['stride']], 'program_scale_pools'
         pos, tco, _tsc = pool_layout(pool_layout_stride(p))
         src, soff, sstride = pool_source(p, blob)
         if use is None:

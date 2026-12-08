@@ -35,7 +35,7 @@
     the game's own, the importer recognises it by content and stores a
     REFERENCE to it instead of the pixels; the game resolves it from your own
     ROM at load. -GameTextures lists the ones it knows. This is why a
-    committed model contains no ROM-derived bytes (project rule 2).
+    committed model contains no ROM-derived bytes, which may never be shipped.
 
 .PARAMETER Asset
     Which logical asset to replace:
@@ -87,8 +87,8 @@
     texture, UNLESS the glTF itself declares those pixels as the author's own
     with extras.sl_authored plus a non-empty extras.sl_authored_provenance.
     Game-texture detection runs first and turns anything it recognises into a
-    reference, so the declaration cannot carry ROM pixels into the tree. See
-    docs/project-rules.md, rule 2.
+    reference, so the declaration cannot carry ROM pixels into the tree: no
+    ROM-derived asset may live in the repository, ever.
 
     Models that ship with the repository are normally built from a SOURCE
     package under data/asset-overrides/source/ by build.ps1, not imported by

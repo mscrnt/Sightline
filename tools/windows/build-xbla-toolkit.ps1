@@ -18,6 +18,11 @@ foreach ($item in @('python\python.exe', '7z.exe', 'licenses\7zip\License.txt'))
         throw "XBLA runtime is incomplete: $item"
     }
 }
+# The runtime (embedded amd64 Python, its wheels and the 7-Zip helper) is
+# x64 for every installer; a runtime with any other image width, such as an
+# older stage with the x86 7zr helper, is refused.
+& (Join-Path $PSScriptRoot 'validate-package.ps1') -Path $runtime -Architecture x64 -ImageOnly
+if ($LASTEXITCODE -ne 0) { throw 'XBLA runtime holds an image that is not x64; rebuild it with build-xbla-runtime.ps1.' }
 $outRoot = Join-Path $repo 'build\xbla-toolkit'
 New-Item -ItemType Directory -Force -Path $outRoot | Out-Null
 $stage = Join-Path $outRoot ('stage-' + [guid]::NewGuid().ToString('N'))

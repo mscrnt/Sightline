@@ -842,7 +842,11 @@ extern void		osSetTLBASID(s32);
 
 /* Address translation routines and macros */
 
+#ifdef _WIN64
+extern uintptr_t	 osVirtualToPhysical(void *);
+#else
 extern u32		 osVirtualToPhysical(void *);
+#endif
 extern void *		 osPhysicalToVirtual(u32);
 
 #ifdef __sgi
@@ -865,11 +869,17 @@ extern void *		 osPhysicalToVirtual(u32);
  * rendered natively; what looked like level geometry was props and characters.
  * OS_PHYSICAL_TO_K0 is the mirror of the same mistake (options.c hands it
  * pointers that are already host pointers).  B-019. */
+#ifdef _WIN64
+#define	OS_K0_TO_PHYSICAL(x)	((uintptr_t)(x))
+#define	OS_K1_TO_PHYSICAL(x)	((uintptr_t)(x))
+#define	OS_PHYSICAL_TO_K0(x)	((void *)(uintptr_t)(x))
+#define	OS_PHYSICAL_TO_K1(x)	((void *)(uintptr_t)(x))
+#else
 #define	OS_K0_TO_PHYSICAL(x)	((u32)(unsigned long)(char *)(x))
 #define	OS_K1_TO_PHYSICAL(x)	((u32)(unsigned long)(char *)(x))
-
 #define	OS_PHYSICAL_TO_K0(x)	((void *)(unsigned long)(u32)(x))
 #define	OS_PHYSICAL_TO_K1(x)	((void *)(unsigned long)(u32)(x))
+#endif
 #endif
 
 /* I/O operations */

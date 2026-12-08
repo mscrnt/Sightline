@@ -9,6 +9,9 @@
 #include "player.h"
 #include "bondhead.h"
 #include "model.h"
+#ifdef _WIN64
+#include "memp.h"
+#endif
 
 
 //data
@@ -55,6 +58,11 @@ void sub_GAME_7F0062C0(void *anim, s32 arg1, s32 arg2, s32 *arg3)
 {
     // todo: is this a struct? see: sub_GAME_7F06D2E4
     s16 sp40[6];
+#ifdef _WIN64
+    /* The table stores 20-byte cartridge headers. The motion reader needs
+     * the native ModelAnimation decoded from that header. */
+    anim = sl_anim_resolve(anim);
+#endif
 
     arg3[0] = 0;
     arg3[1] = 0;
@@ -96,11 +104,18 @@ void sets_a_bunch_of_BONDdata_values_to_default(void)
     }
 #endif
 
-    animInit(&g_CurrentPlayer->model, &player_gait_object_header, &g_CurrentPlayer->field_654);
-    modelSetScale(&g_CurrentPlayer->model, IDO_POINT_ONE);
+#ifdef _WIN64
+    /* numRecords is indexed as native pointers by modelGetNodeRwData. */
+    u32 *head_rwdata = mempAllocBytesInBank(
+        (size_t)player_gait_object_header.numRecords * sizeof(void *), MEMPOOL_STAGE);
+    animInit(PLAYER_HEAD_MODEL(g_CurrentPlayer), &player_gait_object_header, head_rwdata);
+#else
+    animInit(PLAYER_HEAD_MODEL(g_CurrentPlayer), &player_gait_object_header, &g_CurrentPlayer->field_654);
+#endif
+    modelSetScale(PLAYER_HEAD_MODEL(g_CurrentPlayer), IDO_POINT_ONE);
 
 #if defined (BUGFIX_R1)
-    modelSetAnimPlaySpeed(&g_CurrentPlayer->model, ANIMRATE, 0.0f);
+    modelSetAnimPlaySpeed(PLAYER_HEAD_MODEL(g_CurrentPlayer), ANIMRATE, 0.0f);
 #endif
 
     g_CurrentPlayer->headanim = 0;
@@ -159,7 +174,7 @@ void sets_a_bunch_of_BONDdata_values_to_default(void)
     {
         sub_GAME_7F0062C0(
             // match hack: addu address calculated backwards
-            (void*)((s32)g_BondMoveAnimationSetup[i].anim_id + (s32)&ptr_animation_table->data),
+            (void*)((s32)g_BondMoveAnimationSetup[i].anim_id + (SL_HOST_ADDR)&ptr_animation_table->data),
             (s32)g_BondMoveAnimationSetup[i].loopframe,
             (s32)g_BondMoveAnimationSetup[i].endframe,
             &spD0);
@@ -169,15 +184,14 @@ void sets_a_bunch_of_BONDdata_values_to_default(void)
 
     renderData = D_8002A790;
 
-    modelSetAnimation(&g_CurrentPlayer->model, (struct ModelAnimation *)&ptr_animation_table->data[(s32)&ANIM_DATA_idle], 0, 0.0f, 0.5f, 0.0f);
-
-    subcalcpos(&g_CurrentPlayer->model);
+    modelSetAnimation(PLAYER_HEAD_MODEL(g_CurrentPlayer), (struct ModelAnimation *)&ptr_animation_table->data[(s32)&ANIM_DATA_idle], 0, 0.0f, 0.5f, 0.0f);
+    subcalcpos(PLAYER_HEAD_MODEL(g_CurrentPlayer));
     matrix_4x4_set_identity(&identityMatrix);
 
     renderData.basemtx = &identityMatrix;
     renderData.mtxlist = &g_CurrentPlayer->bondheadmatrices[0];
 
-    subcalcmatrices(&renderData, &g_CurrentPlayer->model);
+    subcalcmatrices(&renderData, PLAYER_HEAD_MODEL(g_CurrentPlayer));
 
     g_CurrentPlayer->standheight = g_CurrentPlayer->bondheadmatrices[0].m[3][1];
     g_CurrentPlayer->standbodyoffset.x = 0.0f;
@@ -185,17 +199,17 @@ void sets_a_bunch_of_BONDdata_values_to_default(void)
     g_CurrentPlayer->standbodyoffset.z = g_CurrentPlayer->bondheadmatrices[1].m[3][2] - g_CurrentPlayer->bondheadmatrices[0].m[3][2];
 
     modelSetAnimation(
-        &g_CurrentPlayer->model,
+        PLAYER_HEAD_MODEL(g_CurrentPlayer),
         // match hack: addu address calculated backwards
-        (struct ModelAnimation *) ((s32)g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].anim_id + (s32)&ptr_animation_table->data),
+        (struct ModelAnimation *) ((s32)g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].anim_id + (SL_HOST_ADDR)&ptr_animation_table->data),
         0,
         g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].loopframe,
         0.5f,
         0.0f);
 
-    modelSetAnimLooping(&g_CurrentPlayer->model, g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].loopframe, 0.0f);
-    modelSetAnimEndFrame(&g_CurrentPlayer->model, g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].endframe);
-    modelSetAnimFlipFunction(&g_CurrentPlayer->model, bheadFlipAnimation);
+    modelSetAnimLooping(PLAYER_HEAD_MODEL(g_CurrentPlayer), g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].loopframe, 0.0f);
+    modelSetAnimEndFrame(PLAYER_HEAD_MODEL(g_CurrentPlayer), g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].endframe);
+    modelSetAnimFlipFunction(PLAYER_HEAD_MODEL(g_CurrentPlayer), bheadFlipAnimation);
 
     bheadUpdateIdleRoll();
 }

@@ -1,4 +1,4 @@
-Sightline {{VERSION}} - Windows (32-bit, OpenGL)
+Sightline {{VERSION}} - Windows ({{BUILD_BITS}}, OpenGL)
 ==================================================
 
 Sightline is a natively compiled engine fork of the GoldenEye 007 N64
@@ -9,7 +9,7 @@ draws, plays and loads is read at run time from YOUR OWN ROM dump.
 
 What you need
 -------------
-  * Windows 10 or 11 (x64; this is a 32-bit build) with OpenGL drivers.
+  * Windows 10 or 11 (x64; this is a {{BUILD_BITS}} build) with OpenGL drivers.
   * Your own GoldenEye 007 (USA) ROM dump as a plain, uncompressed,
     big-endian .z64 file:
         size   12582912 bytes
@@ -76,10 +76,10 @@ Nothing inside the extracted folder is written to.
 
 Verifying the download
 ----------------------
-Beside the ZIP on the release page is Sightline-v{{VERSION}}-win32.zip.sha256,
+Beside the ZIP on the release page is Sightline-v{{VERSION}}-{{PACKAGE_ARCH}}.zip.sha256,
 one line: "<sha256>  <file name>". Compare it with the file's hash:
-    PowerShell:  (Get-FileHash .\Sightline-v{{VERSION}}-win32.zip -Algorithm SHA256).Hash
-    elsewhere:   sha256sum -c Sightline-v{{VERSION}}-win32.zip.sha256
+    PowerShell:  (Get-FileHash .\Sightline-v{{VERSION}}-{{PACKAGE_ARCH}}.zip -Algorithm SHA256).Hash
+    elsewhere:   sha256sum -c Sightline-v{{VERSION}}-{{PACKAGE_ARCH}}.zip.sha256
 
 Provenance
 ----------

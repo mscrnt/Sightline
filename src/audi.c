@@ -5,6 +5,7 @@
 #include "thread_config.h"
 #include "bondgame.h"
 #include "speed_graph.h"
+#include "native/sl_audio_addr.h"
 #ifdef SIGHTLINE_AUDIO_EVENTS
 #include "sl_audioev.h"
 #endif
@@ -145,7 +146,11 @@ typedef struct DMABuffer_s {
     /**
      * 0x8.
      */
+#ifdef _WIN64
+    intptr_t startAddr;
+#else
     int startAddr;
+#endif
 
     /**
      * 0xc.
@@ -400,7 +405,11 @@ OSMesg g_DmaMessageBuffer[AUDIO_DMA_QUEUE_SIZE];
  * (the SDK include tree shadows the compiler headers) */
 extern void sl_fatalf(const char *fmt, unsigned v);
 #endif
+#ifdef _WIN64
+s32 amDmaCallback(intptr_t addr, s32 len, void* state);
+#else
 s32 amDmaCallback(s32 addr, s32 len, void* state);
+#endif
 void amClearDmaBuffers(void);
 void amHandleFrameMessage(AudioInfo *info, AudioInfo *lastInfo);
 void amHandleDoneMessage(AudioInfo *info);
@@ -605,7 +614,7 @@ void sl_audio_registration_probe(void)
         if (c == &g_AudioClient[0]) sl_am_reg_hits++;
         if (sl_am_reg_clients > 64) break;  /* a cycle must not hang the probe */
     }
-    sl_am_reg_nextword = (unsigned long) *((s32 *) &g_AudioClient[0] + 2);
+    sl_am_reg_nextword = (unsigned long) (uintptr_t) g_AudioClient[1].next;
 }
 #endif /* SL_ALHEAP_TRACE */
 
@@ -662,6 +671,58 @@ void sl_audio_cooperative_start(void)
     osScAddClient(&os_scheduler, &g_AudioClient[0],
                   &g_AudioManager.frameMessageQueue, (OSScClient *) 1);
     sl_am_started = 1;
+}
+
+/* ONE AUDIO NOTIFICATION THAT IS NOT A RETRACE.
+ *
+ * WHAT THIS IS FOR. The audio manager is notified only from
+ * __scHandleRetrace's client loop (sched.c:337-342), on every second retrace,
+ * so anything that needs an audio frame outside that loop has to post the same
+ * message the loop posts. Two callers need exactly that, both in
+ * sl_ultra_shim.c:
+ *
+ *   sl_replay_audio_services  a recorded VI stream makes the pump skip
+ *                             sl_vi_retrace_once entirely, so the loop never
+ *                             runs and a replay produced no audio at all -
+ *                             measured 1815 buffers live against 0 on replay,
+ *                             with the sndGetPlayingState readback inflating
+ *                             from 795 answers to 5144 because a sound that
+ *                             finishes live never finished there. That cadence
+ *                             comes from the .vis delta, i.e. from the record.
+ *   sl_wf_live_fill           the weapon wheel's hold stretches the VI period,
+ *                             which would stretch production while the DAC
+ *                             goes on consuming at its own rate. That cadence
+ *                             comes from the wall clock, and every service it
+ *                             issues is written to a sidecar so a replay
+ *                             reissues the same ones with the same outcomes.
+ *
+ * WHAT IT DELIBERATELY IS NOT. It is not __scHandleRetrace and must not grow
+ * into it: no joyPoll - a replay already polls once per recorded VI from
+ * sl_ticks_next, and a live retrace polls from the handler, so a poll here
+ * would double the input stream's advance - no sc->frameCount, no musicFadeTick,
+ * no task scheduling. Only the audio library's own state moves, which is what
+ * producing a frame of PCM is.
+ *
+ * Returns 1 when a notification was queued, so the caller pairs exactly one
+ * sl_audio_step with it. 0 before amStartAudioThread, after the manager has
+ * closed, and on a full queue - which is not forced past, because an
+ * unconsumed message is production already owed. The RETURN IS RECORDED by the
+ * fill's sidecar and re-checked on replay, so a refusal is reproduced as a
+ * refusal rather than silently becoming an extra frame. */
+int sl_audio_service_notify(void)
+{
+    if (!sl_am_started || sl_am_stopped)
+        return 0;
+    /* osCreateScheduler is the only writer of retraceMsg.type (sched.c:172).
+     * Untyped means the scheduler is not up, and the message would be the one
+     * sl_audio_step below fails loudly on. */
+    if (os_scheduler.retraceMsg.type != OS_SC_RETRACE_MSG)
+        return 0;
+    /* NOBLOCK returns -1 on a full queue; it is the only failure this has. */
+    if (osSendMesg(&g_AudioManager.frameMessageQueue,
+                   (OSMesg) &os_scheduler.retraceMsg, OS_MESG_NOBLOCK) == -1)
+        return 0;
+    return 1;
 }
 
 /* ONE ITERATION of amMain's loop body. */
@@ -889,7 +950,11 @@ void amHandleFrameMessage(AudioInfo *info, AudioInfo *lastInfo)
     /* call once a frame, before doing alAudioFrame */
     amClearDmaBuffers();
 
+#ifdef _WIN64
+    outBuffer = info->data;
+#else
     outBuffer = (s16*)osVirtualToPhysical(info->data);
+#endif
 
     if (lastInfo)
     {
@@ -1033,13 +1098,22 @@ void amHandleDoneMessage(AudioInfo *info)
  * @param state unused.
  * @return result from call to osVirtualToPhysical
  */
+#ifdef _WIN64
+s32 amDmaCallback(intptr_t addr, s32 len, void* state)
+#else
 s32 amDmaCallback(s32 addr, s32 len, void* state)
+#endif
 {
     void *freeBuffer;
     s32 delta;
     DMABuffer *dmaPtr;
+#ifdef _WIN64
+    intptr_t addrEnd;
+    intptr_t buffEnd;
+#else
     s32 addrEnd;
     s32 buffEnd;
+#endif
     DMABuffer *lastDmaPtr;
 
     lastDmaPtr = NULL;
@@ -1055,7 +1129,7 @@ s32 amDmaCallback(s32 addr, s32 len, void* state)
 
         /* since buffers are ordered */
         /* abort if past possible */
-        if ((u32)dmaPtr->startAddr > (u32)addr)
+        if ((uintptr_t)dmaPtr->startAddr > (uintptr_t)addr)
         {
             break;
         }
@@ -1064,8 +1138,8 @@ s32 amDmaCallback(s32 addr, s32 len, void* state)
         {
             /* mark it used */
             dmaPtr->lastFrame = (s32) g_AudioFrameCount;
-            freeBuffer = (dmaPtr->ptr + addr) - dmaPtr->startAddr;
-            return osVirtualToPhysical(freeBuffer);
+            freeBuffer = dmaPtr->ptr + (addr - dmaPtr->startAddr);
+            return SL_AUDIO_ADDR(freeBuffer);
         }
 
         lastDmaPtr = dmaPtr;
@@ -1087,7 +1161,7 @@ s32 amDmaCallback(s32 addr, s32 len, void* state)
             lastDmaPtr = g_DmaState.firstUsed;
         }
 
-        return osVirtualToPhysical(lastDmaPtr->ptr) + delta;
+        return SL_AUDIO_ADDR(lastDmaPtr->ptr) + delta;
     }
 
     g_DmaState.firstFree = (DMABuffer*)dmaPtr->node.next;
@@ -1124,7 +1198,7 @@ s32 amDmaCallback(s32 addr, s32 len, void* state)
     dmaPtr->lastFrame = g_AudioFrameCount;
 
     osPiStartDma(&g_DmaIOMessageBuffer[g_NextDMa++], OS_MESG_PRI_HIGH, OS_READ, (u32)addr, freeBuffer, AUDIO_DMA_MAX_BUFFER_LENGTH, &g_DmaMessageQueue);
-    return (s32)osVirtualToPhysical(freeBuffer) + delta;
+    return (s32)SL_AUDIO_ADDR(freeBuffer) + delta;
 }
 
 /**

@@ -1,6 +1,9 @@
 #include <ultra64.h>
 #include "ramrom.h"
 #include <macro.h>
+#ifdef _WIN64
+#include <stdint.h>
+#endif
 
 /**
  * @file ramrom.c
@@ -62,6 +65,18 @@ void romCopy(void *target, void *source, u32 size)
  * romCopyAligned
  * aligns data, does a romCopy(), then returns aligned pointer to target
  */
+#ifdef _WIN64
+void *romCopyAligned(void *target, void *source, s32 length)
+{
+    uintptr_t source_aligned = align_addr_even((uintptr_t)source);
+    uintptr_t source_offset = (uintptr_t)source - source_aligned;
+    uintptr_t target_aligned = ALIGN16_a((uintptr_t)target);
+
+    romCopy((void *)target_aligned, (void *)source_aligned,
+            ALIGN16_a((u32)source_offset + (u32)length));
+    return (void *)(target_aligned + source_offset);
+}
+#else
 s32 romCopyAligned(void *target, void *source, s32 length)
 {
     s32 target_offset;
@@ -76,6 +91,7 @@ s32 romCopyAligned(void *target, void *source, s32 length)
     romCopy(target_aligned, source_aligned, ALIGN16_a((s32)source_offset + length));
     return ((s32)target_aligned + target_offset);
 }
+#endif
 
 /**
  * 68A8	70005CA8

@@ -1,5 +1,6 @@
 #include <ultra64.h>
 #include "debugmenu_handler.h"
+#include "bondview.h"
 #include "initgamedata.h"
 #include <boss.h>
 #include <fr.h>

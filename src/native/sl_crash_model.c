@@ -55,7 +55,11 @@ extern int sl_presentation(void);
 extern const char *sl_presentation_name(int presentation);
 extern unsigned sl_chr_asset_rides(const void *key);
 
-#define SL_CM_ANIM_STRIDE 0xbc          /* g_AnimModelSlots[i]: sizeof(struct AnimModelSlot) */
+#ifdef _WIN64
+#define SL_CM_ANIM_STRIDE sizeof(struct AnimModelSlot)
+#else
+#define SL_CM_ANIM_STRIDE 0xbc          /* original cartridge slot stride */
+#endif
 #define SL_CM_MAX_BAD     6
 #define SL_CM_MAX_FILES   64
 #define SL_CM_MAX_NODES   4096
@@ -63,6 +67,7 @@ extern unsigned sl_chr_asset_rides(const void *key);
 static int (*g_rd)(const void *, unsigned long);
 static char *g_out;
 static s32 g_n, g_at;
+static uintptr_t g_image_lo, g_image_hi;
 
 #define MCAT(...)  do {                                                       \
         int k_;                                                               \
@@ -77,19 +82,22 @@ static int rd(const void *p, unsigned long n)
     return p != NULL && (g_rd == NULL || g_rd(p, n));
 }
 
-/* Where game data can live: the game heap's 16 MB, the image and what lies
- * below 0x10000000 (the compiled-in files), or the cartridge pager's window,
- * whose pages are readable once touched (the pager commits them on the fault). */
+/* Where game data can live: the game heap's 16 MB, the mapped executable
+ * image, the low compiled-in files, or the cartridge pager's window. On
+ * Windows x64, unsigned long is only 32 bits; truncating an image pointer
+ * here made sound models appear corrupt in the crash report. */
 extern void *sl_native_heap(u32 *size);
 #define SL_CM_PAGER_LO 0xC0000000ul
 #define SL_CM_PAGER_HI 0xC1000000ul
 
 static int plausible(const void *p)
 {
-    unsigned long a = (unsigned long) p;
+    uintptr_t a = (uintptr_t) p;
     u32 sz = 0;
-    unsigned long h = (unsigned long) sl_native_heap(&sz);
-    return (a >= h && a < h + sz) || a < 0x10000000ul
+    uintptr_t h = (uintptr_t) sl_native_heap(&sz);
+    return (a >= h && a - h < sz)
+        || (g_image_lo < g_image_hi && a >= g_image_lo && a < g_image_hi)
+        || a < 0x10000000ul
         || (a >= SL_CM_PAGER_LO && a < SL_CM_PAGER_HI);
 }
 
@@ -97,7 +105,7 @@ static int plausible(const void *p)
  * its record (a pager page counts as readable). */
 static int ptr_ok(const void *p, unsigned long n)
 {
-    unsigned long a = (unsigned long) p;
+    uintptr_t a = (uintptr_t) p;
     if (p == NULL) return 1;
     if (!plausible(p)) return 0;
     return (a >= SL_CM_PAGER_LO && a < SL_CM_PAGER_HI) || rd(p, n);
@@ -108,17 +116,17 @@ static int ptr_ok(const void *p, unsigned long n)
 /* "slot N" in the 32-byte pool, "anim N" in the animated pool, else "-". */
 static void slot_of(const Model *m, char *b, int n)
 {
-    unsigned long a = (unsigned long) m;
-    unsigned long ms = (unsigned long) g_ModelSlots, as = (unsigned long) g_AnimModelSlots;
+    uintptr_t a = (uintptr_t) m;
+    uintptr_t ms = (uintptr_t) g_ModelSlots, as = (uintptr_t) g_AnimModelSlots;
     if (g_ModelSlots != NULL && g_MaxModelSlots > 0 && a >= ms
-        && a < ms + (unsigned long) g_MaxModelSlots * sizeof(struct ModelSlot)) {
-        snprintf(b, (unsigned int) n, "slot %lu%s", (a - ms) / sizeof(struct ModelSlot),
+        && a - ms < (uintptr_t) g_MaxModelSlots * sizeof(struct ModelSlot)) {
+        snprintf(b, (unsigned int) n, "slot %lu%s", (unsigned long) ((a - ms) / sizeof(struct ModelSlot)),
                  ((a - ms) % sizeof(struct ModelSlot)) ? " (unaligned)" : "");
         return;
     }
     if (g_AnimModelSlots != NULL && g_MaxAnimModelSlots > 0 && a >= as
-        && a < as + (unsigned long) g_MaxAnimModelSlots * SL_CM_ANIM_STRIDE) {
-        snprintf(b, (unsigned int) n, "anim %lu%s", (a - as) / SL_CM_ANIM_STRIDE,
+        && a - as < (uintptr_t) g_MaxAnimModelSlots * SL_CM_ANIM_STRIDE) {
+        snprintf(b, (unsigned int) n, "anim %lu%s", (unsigned long) ((a - as) / SL_CM_ANIM_STRIDE),
                  ((a - as) % SL_CM_ANIM_STRIDE) ? " (unaligned)" : "");
         return;
     }
@@ -274,12 +282,13 @@ static int live_model(const void *p)
 }
 
 s32 sl_crash_model_scan(char *out, s32 n, int (*readable)(const void *, unsigned long),
-                        unsigned long bp)
+                        uintptr_t bp, uintptr_t image_lo, uintptr_t image_hi)
 {
     int i, k;
     if (out == NULL || n < 64) return 0;
     out[0] = '\0';
     g_out = out; g_n = n; g_at = 0; g_rd = readable;
+    g_image_lo = image_lo; g_image_hi = image_hi;
     g_nbad = 0; g_nreported = 0; g_nfiles_ok = 0;
 
     MCAT("\n[models]\nmodel-presentation  %s\n", sl_presentation_name(sl_presentation()));

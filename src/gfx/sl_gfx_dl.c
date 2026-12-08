@@ -32,7 +32,7 @@
  * the walk never overran the `end` bound (`end-stops=0`).
  *
  * The fix is therefore not in seg_resolve: each list is sniffed for its own
- * word order on entry (list_swapped) and read through that lens. Data the
+ * word order on entry (list_format) and read through that lens. Data the
  * list points at - vertices - carries the same order as the list that names
  * it, which is what vtx_load does.
  *
@@ -482,8 +482,20 @@ static int fogarray_ok(void)
 #include "sl_bgsnap_write.h"          /* and its off-by-default writer */
 #include "sl_gfx_skybatch.h"          /* v0.4: the skydome pass's indexed GPU submission */
 #include "sl_gfx_charskin.h"          /* #70: the character-asset bridge */
+#include "sl_markpt.h"                /* the F8 mark's point-inspection sidecar */
 #include "../sl_asset_override.h"
+#include "../native/sl_texword.h"       /* texture words: handle -> host address */
 #include "../platform/sl_display.h"     /* #45: the aspect selection and the one viewport fit */
+#include <stdint.h>                    /* uintptr_t and UINT32_MAX for native operands */
+#ifdef _WIN64
+extern int sl_model_runtime_gdl_contains(uintptr_t address, size_t bytes);
+extern int sl_model_runtime_pack_render_vertices(uintptr_t source, size_t count,
+                                                 void *destination, size_t bytes,
+                                                 size_t *source_stride);
+extern int sl_model_pack_host_render_vertices(uintptr_t source, size_t count,
+                                             void *destination, size_t bytes);
+extern size_t sl_model_host_render_vertex_stride(void);
+#endif
 
 /* B-110. THE PREPROCESSOR IS POSITIONAL, AND THIS DEFINITION USED TO SIT
  * NEXT TO texenv_set - five thousand lines below its first user. Every
@@ -525,9 +537,10 @@ static int fogarray_ok(void)
 
 struct vtx { short x, y, z; unsigned short flag; short s, t; unsigned char r,g,b,a; };
 
-static unsigned int  g_seg[16];
+static uintptr_t     g_seg[16];
 int sl_dl_branch_dbg;          /* SL_DL_BRANCH_DBG=1, B-066 diagnosis */
 static struct vtx    g_vbuf[32];
+extern unsigned sl_record_index(void);
 
 /* THE SCREEN'S PLACE (src/sl_chr_asset.h): the screen buffers the seam
  * registered while the game built the frame's lists, and the place each is
@@ -984,9 +997,13 @@ static unsigned int sl_bswap32(unsigned int v)
  * RDRAM or the kseg2 TLB window; anything else is a decode error and must NOT
  * be dereferenced. Treating a low segment-0 address as a direct pointer
  * segfaulted at 0x12760c. */
-static int ptr_ok(unsigned long p)
+static int ptr_ok(uintptr_t p)
 {
+#ifdef _WIN64
+    return p >= 0x00010000u;
+#else
     return p >= 0x00010000ul && p < 0xfffff000ul;
+#endif
 }
 
 /* Is [p, p+len) actually mapped? ptr_ok() only rejects obvious nonsense; a
@@ -1032,24 +1049,23 @@ static int ptr_ok(unsigned long p)
  * paths stay A/B-able against each other.
  */
 #define VQ_CACHE_N 16
-static struct { unsigned long base, end, alloc; int ok; } g_vq[VQ_CACHE_N];
+static struct { uintptr_t base, end, alloc; int ok; } g_vq[VQ_CACHE_N];
 static unsigned g_vq_n, g_vq_next;
 
 /* src/platform/sl_ultra_shim.c - the kseg2 window the pager fills on touch. */
-extern int sl_pager_covers(unsigned long addr);
+extern int sl_pager_covers(uintptr_t addr);
 
 /* B-139 witness: describe the region Windows reports at `a`, uncached, for
  * the unresolved-operand report. Debug path only; never on the hot path. */
-static void vq_describe(unsigned long a, char *buf, unsigned n)
+static void vq_describe(uintptr_t a, char *buf, unsigned n)
 {
     MEMORY_BASIC_INFORMATION mbi;
     if (VirtualQuery((void *) a, &mbi, sizeof mbi) != sizeof mbi) {
         snprintf(buf, n, "VirtualQuery failed");
         return;
     }
-    snprintf(buf, n, "region base=%08lx alloc=%08lx size=%08lx state=%s protect=%#lx",
-             (unsigned long) mbi.BaseAddress, (unsigned long) mbi.AllocationBase,
-             (unsigned long) mbi.RegionSize,
+    snprintf(buf, n, "region base=%p alloc=%p size=%zu state=%s protect=%#lx",
+             mbi.BaseAddress, mbi.AllocationBase, (size_t)mbi.RegionSize,
              mbi.State == MEM_FREE ? "FREE" : mbi.State == MEM_RESERVE ? "RESERVE"
                                             : mbi.State == MEM_COMMIT ? "COMMIT" : "?",
              (unsigned long) mbi.Protect);
@@ -1072,8 +1088,9 @@ static void vq_cache_reset(void) { g_vq_n = 0; g_vq_next = 0; }
  * every two seconds.  Total run: 30.0 s wall for what should be 23 s of
  * frames, and every dt spike above 45 ms in the log sat on a census frame.
  *
- * This is native-only instrumentation, not Rare's pacing, so rule 5 does not
- * protect it.  It stays reachable from the same binary with SL_DL_CENSUS=1,
+ * This is native-only instrumentation, not Rare's pacing, so the duty to
+ * preserve the cartridge's behaviour does not protect it.  It stays reachable
+ * from the same binary with SL_DL_CENSUS=1,
  * and the suppressed path still prints ONE line on the same cadence carrying
  * the headline counters - because a silent instrument and an instrument that
  * measured nothing are the two things this file refuses to let a reader
@@ -1103,7 +1120,7 @@ static int vq_cache_on(void)
  * of it in one step - the same contract VirtualQuery itself offers - and
  * *alloc to the base of the ALLOCATION that region belongs to (0 when the
  * address is free or cannot be queried), which seg_reading_wins compares. */
-static int vq_query(unsigned long a, unsigned long *rend, unsigned long *alloc)
+static int vq_query(uintptr_t a, uintptr_t *rend, uintptr_t *alloc)
 {
     MEMORY_BASIC_INFORMATION mbi;
     unsigned i;
@@ -1124,10 +1141,10 @@ static int vq_query(unsigned long a, unsigned long *rend, unsigned long *alloc)
         return 0;
     }
     {
-        unsigned long base = (unsigned long) mbi.BaseAddress;
-        unsigned long end  = base + (unsigned long) mbi.RegionSize;
-        unsigned long ab   = (mbi.State == MEM_FREE) ? 0ul
-                                                     : (unsigned long) mbi.AllocationBase;
+        uintptr_t base = (uintptr_t)mbi.BaseAddress;
+        uintptr_t end  = base + (uintptr_t)mbi.RegionSize;
+        uintptr_t ab   = (mbi.State == MEM_FREE) ? 0u
+                                                   : (uintptr_t)mbi.AllocationBase;
         /* B-139. "Not MEM_FREE" was the rule here, and it is wrong by
          * exactly one case: a region that is RESERVED but not committed is
          * not free, and reading it is an access violation the VEH does not
@@ -1169,28 +1186,29 @@ static int vq_query(unsigned long a, unsigned long *rend, unsigned long *alloc)
     }
 }
 
-static int vq_region(unsigned long a, unsigned long *rend)
+static int vq_region(uintptr_t a, uintptr_t *rend)
 {
-    unsigned long alloc;
+    uintptr_t alloc;
     return vq_query(a, rend, &alloc);
 }
 #else
-static void vq_describe(unsigned long a, char *buf, unsigned n)
+static void vq_describe(uintptr_t a, char *buf, unsigned n)
 {
     (void) a;
     snprintf(buf, n, "(no region query on this platform)");
 }
 #endif
 
-static int mem_readable(unsigned long p, unsigned len)
+static int mem_readable(uintptr_t p, unsigned len)
 {
     static long pagesz;
 #ifndef _WIN32
     unsigned char vec[8];
 #endif
-    unsigned long first, last, span;
+    uintptr_t first, last, span;
 
-    if (!ptr_ok(p) || !ptr_ok(p + len - 1)) return 0;
+    if (!len || p > UINTPTR_MAX - (len - 1u) ||
+        !ptr_ok(p) || !ptr_ok(p + len - 1u)) return 0;
 #ifdef _WIN32
     if (pagesz <= 0) {
         SYSTEM_INFO si;
@@ -1202,9 +1220,10 @@ static int mem_readable(unsigned long p, unsigned len)
 #endif
     if (pagesz <= 0) pagesz = 4096;
 
-    first = p & ~(unsigned long)(pagesz - 1);
-    last  = (p + len - 1) & ~(unsigned long)(pagesz - 1);
-    span  = last - first + (unsigned long) pagesz;
+    first = p & ~(uintptr_t)(pagesz - 1);
+    last  = (p + len - 1) & ~(uintptr_t)(pagesz - 1);
+    span  = last - first + (uintptr_t)pagesz;
+    if (span > UINTPTR_MAX - first) return 0;
 #ifdef _WIN32
     /* VirtualQuery is the mincore() analogue: it answers from the kernel's
      * region tree without touching the memory. MEM_RESERVE counts as mapped
@@ -1217,9 +1236,9 @@ static int mem_readable(unsigned long p, unsigned len)
      * Answered from vq_region rather than called directly. See B-072 above it:
      * the two are not interchangeable in cost, and this is the hot path. */
     {
-        unsigned long a = first, end = first + span;
+        uintptr_t a = first, end = first + span;
         while (a < end) {
-            unsigned long rend;
+            uintptr_t rend;
             if (!vq_region(a, &rend))
                 return 0;
             a = rend;
@@ -1227,55 +1246,99 @@ static int mem_readable(unsigned long p, unsigned len)
     }
     return 1;
 #else
-    if (span / (unsigned long) pagesz > sizeof vec) return 0;
+    if (span / (uintptr_t) pagesz > sizeof vec) return 0;
     return mincore((void *) first, (size_t) span, vec) == 0;
 #endif
 }
 
 /* Length of the leading run of strong opcodes under one word-order
- * hypothesis, plus a decisive bonus if that run reaches the list's own enddl.
- * Symmetric in the two hypotheses, so the comparison is a measurement rather
- * than a preference. Never reads a page mincore() has not confirmed. */
-static int order_score(const unsigned int *dl, int swapped)
+ * hypothesis, plus a decisive bonus if a run of at least three commands
+ * reaches its own enddl. On Win64, the low bytes of a native Gfx pointer can
+ * look like a swapped B8: Frigate's first room list scored 16 native commands
+ * against a false two-command swapped G_DL/ENDDL. An immediate enddl is too
+ * little evidence to override a longer native run. Never reads a page
+ * mincore() has not confirmed. */
+enum { DL_NATIVE = 0, DL_WIRE = 1, DL_NATIVE8 = 2 };
+
+static int order_score(const unsigned int *dl, int format)
 {
     int score = 0, i;
 
     for (i = 0; i < SNIFF_PAIRS; i++) {
         unsigned int w0;
         unsigned op;
-        if (!mem_readable((unsigned long) (dl + 2 * i), 8)) break;
-        w0 = RDW(dl[2 * i], swapped);
+#ifdef _WIN64
+        /* Win64 has three layouts: host Gfx (16 bytes), byte-swapped ROM
+         * packets (8), and already-decoded 8-byte bank packets. The latter
+         * include Caverns' segment-2 water setup; reading every second packet
+         * as a 16-byte Gfx drops its seven texture commands. */
+        if (format == DL_WIRE) {
+            if (!mem_readable((uintptr_t)(dl + 2 * i), 8)) break;
+            w0 = RDW(dl[2 * i], 1);
+        } else if (format == DL_NATIVE8) {
+            if (!mem_readable((uintptr_t)(dl + 2 * i), 8)) break;
+            w0 = dl[2 * i];
+        } else {
+            if (!mem_readable((uintptr_t)(dl + 4 * i), 16)) break;
+            w0 = (unsigned int)((const uintptr_t *)(dl + 4 * i))[0];
+        }
+#else
+        if (!mem_readable((uintptr_t)(dl + 2 * i), 8)) break;
+        w0 = RDW(dl[2 * i], format == DL_WIRE);
+#endif
         op = (w0 >> 24) & 0xff;
         if (!op_strong(op)) break;
         score++;
-        if (op == OP_ENDDL) { score += SNIFF_PAIRS; break; }
+        if (op == OP_ENDDL) {
+            if (score >= 3) score += SNIFF_PAIRS;
+            break;
+        }
     }
     return score;
 }
 
-/* 1 when this list is stored in ROM/wire word order. Native wins ties: the
- * per-frame list the game builds with 32-bit stores is the common case, and
- * anything ambiguous is safer read the way it was written. */
-static unsigned g_list_native, g_list_swapped;
+/* Native host lists win ties. On Win64 a decoded bank list can retain its
+ * original eight-byte packet width while already being in host word order. */
+static unsigned g_list_native, g_list_swapped, g_list_native8;
 
-static int list_swapped(const unsigned int *dl)
+static int list_format(const unsigned int *dl)
 {
-    int nat = order_score(dl, 0);
-    int swp = order_score(dl, 1);
-    if (swp > nat) { g_list_swapped++; return 1; }
+    int nat = order_score(dl, DL_NATIVE);
+    int swp = order_score(dl, DL_WIRE);
+#ifdef _WIN64
+    int nat8 = order_score(dl, DL_NATIVE8);
+    if (nat8 > nat && nat8 >= swp) { g_list_native8++; return DL_NATIVE8; }
+#endif
+    if (swp > nat) { g_list_swapped++; return DL_WIRE; }
     g_list_native++;
-    return 0;
+    return DL_NATIVE;
 }
 
 static const void *seg_resolve(unsigned int a)
 {
     unsigned s = (a >> 24) & 0x0f;
-    unsigned long p;
+    uintptr_t p;
 
     if (a == 0) return NULL;
     if (g_seg[s] == 0) return NULL;          /* segment never set: unusable */
-    p = (unsigned long) g_seg[s] + (a & 0x00ffffff);
+    p = g_seg[s] + (a & 0x00ffffff);
     return ptr_ok(p) ? (const void *) p : NULL;
+}
+
+/* Segment 2 is the game's prebuilt image/effect display-list bank. Its
+ * commands are host-order 8-byte packets on Win64, unlike dynamic Gfx (16
+ * bytes). The opcode sniff can tie on this bank because every second packet
+ * also looks valid; that consumed the next command as the combine word and
+ * broke explosion textures. The segmented address is the format authority. */
+static int list_format_target(unsigned int address, const void *target)
+{
+#ifdef _WIN64
+    if ((address >> 24) == 2u && target == seg_resolve(address)) {
+        g_list_native8++;
+        return DL_NATIVE8;
+    }
+#endif
+    return list_format((const unsigned int *)target);
 }
 
 /* WHEN AN OPERAND READS BOTH WAYS, the segmented reading must stay inside the
@@ -1315,15 +1378,17 @@ static unsigned g_seg_rival_raw;        /* ambiguous operands the raw reading wo
 static int seg_reading_wins(unsigned int a, const void *p, unsigned len)
 {
 #ifdef _WIN32
-    unsigned long rend, base_alloc, p_alloc;
-    if (!mem_readable((unsigned long) a, len)) return 1;     /* no rival reading */
-    (void) vq_query((unsigned long) g_seg[(a >> 24) & 0x0f], &rend, &base_alloc);
-    (void) vq_query((unsigned long) p, &rend, &p_alloc);
+    uintptr_t rend, base_alloc, p_alloc;
+    if (!mem_readable((uintptr_t)a, len)) return 1;     /* no rival reading */
+    (void) vq_query(g_seg[(a >> 24) & 0x0f], &rend, &base_alloc);
+    (void) vq_query((uintptr_t)p, &rend, &p_alloc);
     if (base_alloc != 0 && base_alloc == p_alloc) return 1;
     if (g_seg_rival_raw++ == 0)
-        fprintf(stderr, "sl_dl: operand %08x reads as segment %u (base %08x) into a different "
-                        "allocation (%08lx, the segment's is %08lx); the host pointer is used\n",
-                a, (a >> 24) & 0x0f, g_seg[(a >> 24) & 0x0f], p_alloc, base_alloc);
+        fprintf(stderr, "sl_dl: operand %08x reads as segment %u (base %p) into a different "
+                        "allocation (%p, the segment's is %p); the host pointer is used\n",
+                a, (a >> 24) & 0x0f,
+                (const void *)g_seg[(a >> 24) & 0x0f],
+                (const void *)p_alloc, (const void *)base_alloc);
     return 0;
 #else
     (void) a; (void) p; (void) len;
@@ -1344,15 +1409,26 @@ static int seg_reading_wins(unsigned int a, const void *p, unsigned len)
  * mempAlloc'd room list at 0xc8460810 and gSPSegment the room's vertices at
  * 0xc845f150; both dropped, so Facility's room geometry had NEVER rendered
  * natively and the only world pixels on screen came from props and
- * characters.  B-019. */
-static const void *dl_operand(unsigned int a, unsigned int len)
+ * characters.  B-019.
+ *
+ * On Win64, model display lists have an explicit owner and byte range. A
+ * native list can be allocated below 0x10000000, where its address is
+ * indistinguishable by bits alone from a segmented address. The owned range
+ * wins before the legacy segmented-address decoding. Full-width native
+ * operands likewise stay native. */
+static const void *dl_operand(uintptr_t a, unsigned int len)
 {
-    unsigned long cand;
+    uintptr_t cand;
 
     if (a == 0) return NULL;
+#ifdef _WIN64
+    if (sl_model_runtime_gdl_contains(a, len)) return (const void *)a;
+#endif
+    if (a > UINT32_MAX)
+        return ptr_ok(a) && mem_readable(a, len) ? (const void *)a : NULL;
     if ((a & 0xf0000000u) == 0 && g_seg[(a >> 24) & 0x0f] != 0) {
-        const void *p = seg_resolve(a);
-        if (p && mem_readable((unsigned long) p, len) && seg_reading_wins(a, p, len)) return p;
+        const void *p = seg_resolve((unsigned int)a);
+        if (p && mem_readable((uintptr_t)p, len) && seg_reading_wins(a, p, len)) return p;
     }
     cand = (unsigned long) a;
     if (ptr_ok(cand) && mem_readable(cand, len)) return (const void *) cand;
@@ -1368,15 +1444,17 @@ static const void *dl_operand(unsigned int a, unsigned int len)
  * first and only when the top nibble is clear and that segment has actually
  * been set this frame, which is what keeps a raw 0xc8xxxxxx pointer from being
  * mistaken for "segment 8". */
-static const unsigned int *mtx_resolve(unsigned int a)
+static const unsigned int *mtx_resolve(uintptr_t a)
 {
-    unsigned long cand;
+    uintptr_t cand;
 
     if (a == 0) return NULL;
+    if (a > UINT32_MAX)
+        return mem_readable(a, MTX_SIZE) ? (const unsigned int *)a : NULL;
 
     if ((a & 0xf0000000u) == 0 && g_seg[(a >> 24) & 0x0f] != 0) {
-        const void *p = seg_resolve(a);
-        if (p && mem_readable((unsigned long) p, MTX_SIZE) && seg_reading_wins(a, p, MTX_SIZE))
+        const void *p = seg_resolve((unsigned int)a);
+        if (p && mem_readable((uintptr_t)p, MTX_SIZE) && seg_reading_wins(a, p, MTX_SIZE))
             return (const unsigned int *) p;
     }
     cand = (unsigned long) a;                       /* osVirtualToPhysical */
@@ -1396,15 +1474,25 @@ static const unsigned int *mtx_resolve(unsigned int a)
  * gDPSetTextureImage a `tex->data` KSEG0 pointer, while texLoad patches DL
  * words with `osVirtualToPhysical(tex->data)` (src/game/image.c:2476). Only a
  * mincore()-mapped candidate is ever returned; the full decoded size is
- * re-checked at decode time. */
-static const unsigned char *tex_operand(unsigned int a)
+ * re-checked at decode time.
+ *
+ * Where a host address is wider than that 32-bit word, texLoad stores a
+ * texture handle instead (src/native/sl_texword.h): a value in address space
+ * reserved for handles, so it is never a real address, and it is resolved
+ * first. Where pointers fit the word, no handle exists and lookup reports
+ * none. */
+static const unsigned char *tex_operand(uintptr_t a)
 {
-    unsigned long cand;
+    uintptr_t cand;
 
     if (a == 0) return NULL;
+    if (a <= UINT32_MAX && sl_texword_lookup((unsigned int) a, &cand))
+        return mem_readable(cand, 8) ? (const unsigned char *) cand : NULL;
+    if (a > UINT32_MAX)
+        return mem_readable(a, 8) ? (const unsigned char *)a : NULL;
     if ((a & 0xf0000000u) == 0 && g_seg[(a >> 24) & 0x0f] != 0) {
-        const void *p = seg_resolve(a);
-        if (p && mem_readable((unsigned long) p, 8) && seg_reading_wins(a, p, 8))
+        const void *p = seg_resolve((unsigned int)a);
+        if (p && mem_readable((uintptr_t)p, 8) && seg_reading_wins(a, p, 8))
             return (const unsigned char *) p;
     }
     cand = (unsigned long) a;
@@ -1566,6 +1654,91 @@ static void mtx_mul(const float a[16], const float b[16], float out[16])
     memcpy(out, t, sizeof t);
 }
 
+/* THE STUCK ITEM'S LIFT (src/sl_chr_asset.h): an eye-space step applied to
+ * every vertex loaded between the seam's SL_LIFT_DL_W0 open and close -
+ * p R + T, R the turn (the identity when the open carried none) and T the
+ * vector. The pending words are NaN until they arrive, and all of them are
+ * spent at each open and at each close, so a lone or partial open, or a
+ * bracket cut short and closed, never draws with an earlier draw's words:
+ * three vector words open a lift; nine turn words before them make it a
+ * turned one, and some but not all nine refuse the open. */
+static int      g_lift_on, g_lift_rot_on;
+static float    g_lift[3], g_lift_pend[3], g_lift_rot[9], g_lift_rpend[9];
+static unsigned g_lift_opens, g_lift_refused, g_lift_verts, g_lift_turns;
+
+static void lift_reset(void)
+{
+    int i;
+    g_lift_on = 0;
+    g_lift_rot_on = 0;
+    g_lift_pend[0] = g_lift_pend[1] = g_lift_pend[2] = NAN;
+    for (i = 0; i < 9; i++) g_lift_rpend[i] = NAN;
+}
+
+/* 1 where r (row-major, nine finite numbers) is a rotation: r r^T = I to
+ * SL_LIFT_ORTHO_TOL and determinant +1 - so a turn can never scale, shear
+ * or mirror the child. */
+static int lift_is_rotation(const float *r)
+{
+    int i, j, k;
+    float det;
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++) {
+            float d = 0.0f;
+            for (k = 0; k < 3; k++) d += r[i * 3 + k] * r[j * 3 + k];
+            if (!(fabsf(d - (i == j ? 1.0f : 0.0f)) <= SL_LIFT_ORTHO_TOL)) return 0;
+        }
+    det = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6])
+        + r[2] * (r[3] * r[7] - r[4] * r[6]);
+    return det > 0.0f;
+}
+
+static void lift_word(unsigned k, unsigned bits)
+{
+    float f;
+    int i, nr = 0, ok;
+    if (k == 0u) { lift_reset(); return; }   /* the close spends every pending word too */
+    if (k > SL_LIFT_W_LAST) return;
+    memcpy(&f, &bits, sizeof f);
+    if (k >= 4u) { g_lift_rpend[k - 4u] = f; return; }
+    g_lift_pend[k - 1u] = f;
+    if (k != 3u) return;
+    ok = isfinite(g_lift_pend[0]) && isfinite(g_lift_pend[1]) && isfinite(g_lift_pend[2])
+         && fabsf(g_lift_pend[0]) <= SL_LIFT_MAX_EYE && fabsf(g_lift_pend[1]) <= SL_LIFT_MAX_EYE
+         && fabsf(g_lift_pend[2]) <= SL_LIFT_MAX_EYE;
+    for (i = 0; i < 9; i++)
+        if (!isnan(g_lift_rpend[i])) nr++;
+    if (nr != 0 && (nr != 9 || !lift_is_rotation(g_lift_rpend))) ok = 0;
+    if (ok) {
+        memcpy(g_lift, g_lift_pend, sizeof g_lift);
+        g_lift_on = 1;
+        g_lift_rot_on = (nr == 9);
+        if (g_lift_rot_on) { memcpy(g_lift_rot, g_lift_rpend, sizeof g_lift_rot); g_lift_turns++; }
+        g_lift_opens++;
+    } else {
+        g_lift_on = 0;
+        g_lift_rot_on = 0;
+        g_lift_refused++;
+    }
+    g_lift_pend[0] = g_lift_pend[1] = g_lift_pend[2] = NAN;
+    for (i = 0; i < 9; i++) g_lift_rpend[i] = NAN;
+}
+
+/* The matrix a just-loaded vertex's NORMAL is lit through: the modelview,
+ * then the lift's turn where one is open - the child's surfaces face where
+ * they are drawn. Only its 3x3 part is written or read (light_vertex). */
+static const float *lift_normal_mtx(const float *m, float out[16])
+{
+    int i, j;
+    if (!g_lift_on || !g_lift_rot_on) return m;
+    memcpy(out, m, 16 * sizeof(float));
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++)
+            out[i * 4 + j] = m[i * 4 + 0] * g_lift_rot[j] + m[i * 4 + 1] * g_lift_rot[3 + j]
+                           + m[i * 4 + 2] * g_lift_rot[6 + j];
+    return out;
+}
+
 /* Put one just-loaded vertex through the current modelview, row-vector order
  * (v' = v * M) - the same convention g_mv is stored in. */
 static void vtx_transform(unsigned slot)
@@ -1576,6 +1749,17 @@ static void vtx_transform(unsigned slot)
     int j;
     for (j = 0; j < 3; j++)
         g_veye[slot][j] = x * m[j] + y * m[4 + j] + z * m[8 + j] + m[12 + j];
+    if (g_lift_on) {                   /* THE STUCK ITEM'S LIFT, before depth */
+        if (g_lift_rot_on) {           /* p R + T (src/sl_chr_asset.h) */
+            float e0 = g_veye[slot][0], e1 = g_veye[slot][1], e2 = g_veye[slot][2];
+            for (j = 0; j < 3; j++)
+                g_veye[slot][j] = e0 * g_lift_rot[j] + e1 * g_lift_rot[3 + j]
+                                + e2 * g_lift_rot[6 + j] + g_lift[j];
+        } else {
+            for (j = 0; j < 3; j++) g_veye[slot][j] += g_lift[j];
+        }
+        g_lift_verts++;
+    }
 
     {   /* ... and its depth, under the projection standing right now. */
         const float *e = g_veye[slot];
@@ -1607,6 +1791,8 @@ static void vtx_transform(unsigned slot)
  * matrix command can land anywhere in the list, so the triangle batch is
  * opened lazily and closed before any GL state change. */
 static unsigned g_dl_frame;        /* file-scope frame counter, for probes */
+/* THE STUCK ITEM'S LIFT's frame identity (src/sl_chr_asset.h) */
+unsigned sl_gfx_dl_frame(void) { return g_dl_frame; }
 /* Frames in which the interpreter ACTUALLY EXECUTED - i.e. past the
  * sl_gfx_active() early return. g_dl_frame counts calls, including the ones
  * that immediately return doing nothing, so it cannot distinguish a headless
@@ -3530,8 +3716,8 @@ static int gbi_to_sl_fmt(unsigned fmt, unsigned siz, unsigned tlut)
          * 8008C720)` and //7F07744C `LBU S1,0007 (S7) ;S1=img.decl.+7:
          * format` - shows the cartridge passing the same NULL pool and taking
          * the same fallback. The pool choice sits in code with no __sgi
-         * variant, so the cartridge reaches the RDP with RGBA/8b too. Rule 5:
-         * reproduce it, do not correct it.
+         * variant, so the cartridge reaches the RDP with RGBA/8b too.
+         * Reproduce it, do not correct it.
          *
          * Returning -1 here did not reproduce it. It made tile_texture answer
          * TR_FMT, which leaves texturing DISABLED, and a disabled unit reads
@@ -3712,6 +3898,19 @@ static GLint tex_wrap(unsigned cm, unsigned mask, unsigned *hit)
 
 static const unsigned char *g_key_src;
 static unsigned g_key_need, g_key_val;
+
+/* A level reload rebuilds the image bank in the same stage arena. The bank's
+ * addresses can therefore name different images after the reload, while the
+ * decoded GL cache still holds the old pixels under those addresses. Retain
+ * the GL names for reuse, but force the next draw to decode and upload every
+ * image against the new bank. This is called at the observed timer rollback
+ * between levels, never during a display-list walk. */
+void sl_gfx_invalidate_texture_cache(void)
+{
+    g_texcache_n = 0;
+    g_key_src = NULL;
+    g_key_need = 0;
+}
 
 /* GL binding actually in force, so a redundant bind costs nothing. */
 static GLuint g_tex_gl_bound;
@@ -4003,7 +4202,7 @@ static void tex_dump(const unsigned char *rgba, unsigned w, unsigned h,
         for (n = 0; path[n] != '\0'; n++) ;
         if (n >= 3u) { path[n-3] = 'b'; path[n-2] = 'i'; path[n-1] = 'n'; }
         if (need != 0 && src_addr != NULL &&
-            mem_readable((unsigned long) src_addr, need)) {
+            mem_readable((uintptr_t)src_addr, need)) {
             FILE *f = fopen(path, "wb");
             if (f != NULL) { fwrite(src_addr, 1, need, f); fclose(f); }
         }
@@ -4014,7 +4213,7 @@ static void tex_dump(const unsigned char *rgba, unsigned w, unsigned h,
         dump_palette(path, pal, paln, g_tlut_mode == 3);
 
         dump_path(path, sizeof path, pre, id, "fdbase");
-        if (fdbase && mem_readable((unsigned long) fdbase, paln * 2u))
+        if (fdbase && mem_readable((uintptr_t)fdbase, paln * 2u))
             dump_palette(path, fdbase, paln, g_tlut_mode == 3);
     }
 
@@ -4249,7 +4448,7 @@ static void tex_fail_trace(const unsigned char *src, int slfmt, unsigned w,
                     " stride=%u flags=%08x rc=%d  bytes:",
             (unsigned long) (uintptr_t) src, slfmt, w, h, stridetex,
             texflags, rc);
-    for (i = 0; i < 8u && mem_readable((unsigned long) src + i, 1u); i++)
+    for (i = 0; i < 8u && mem_readable((uintptr_t)src + i, 1u); i++)
         fprintf(stderr, " %02x", src[i]);
     fprintf(stderr, "\n");
 }
@@ -4370,7 +4569,7 @@ static GLuint tex_acquire(const unsigned char *src, const unsigned char *pal,
         if (rowb != 0u && strb != 0u)
             span = (h - 1u) * strb + rowb;
     }
-    if (!mem_readable((unsigned long) src, span)) { g_tex_reject[2]++; return 0; }
+    if (!mem_readable((uintptr_t)src, span)) { g_tex_reject[2]++; return 0; }
 
     palneed = sl_tex_palette_entries(slfmt);
     if (palneed) {
@@ -4381,7 +4580,7 @@ static GLuint tex_acquire(const unsigned char *src, const unsigned char *pal,
         unsigned have = palents ? palents : palneed;
         if (have > palneed) have = palneed;
         palneed = have * 2u;
-        if (pal == NULL || !mem_readable((unsigned long) pal, palneed)) {
+        if (pal == NULL || !mem_readable((uintptr_t)pal, palneed)) {
             g_tex_reject[3]++; return 0;
         }
     }
@@ -5050,11 +5249,11 @@ static void texprobe_note(const struct sl_tile *t, unsigned tile,
                 if (rowb != 0u && strb != 0u)
                     span = (h - 1u) * strb + rowb;
             }
-            if (need != 0 && mem_readable((unsigned long) src, span) &&
+            if (need != 0 && mem_readable((uintptr_t)src, span) &&
                 (span == need ||
                  (rows = tex_src_rows(src, slfmt, w, h, stridetex)) != NULL) &&
                 (palneed == 0 ||
-                 (pal != NULL && mem_readable((unsigned long) pal, palneed))) &&
+                 (pal != NULL && mem_readable((uintptr_t)pal, palneed))) &&
                 sl_tex_decode(rows, need, slfmt, (int) w, (int) h, texflags,
                               pal, palneed, g_texbuf,
                               (unsigned) (w * h * 4)) == SL_TEX_OK) {
@@ -5079,7 +5278,7 @@ static void texprobe_note(const struct sl_tile *t, unsigned tile,
             } else {
                 fprintf(stderr, "  DUMP FAILED - re-decode refused"
                                 " (need=%u readable=%d)\n",
-                        need, mem_readable((unsigned long) src, need));
+                        need, mem_readable((uintptr_t)src, need));
             }
         }
     }
@@ -6167,7 +6366,7 @@ static unsigned g_cc_glass_tris;
 /* ---- B-051 THE FIX. The RDP's alpha equation, represented independently
  *      of its colour equation. DEFAULT ON; SL_ALPHA_EQ=0 opts out. ---------
  *
- * Rule 7, ucode05_old.txt "FC rdp_setcombine": each cycle computes
+ * Per goldeneye_docs ucode05_old.txt "FC rdp_setcombine": each cycle computes
  *
  *      alpha = (Aa - Ab) * Ac + Ad
  *
@@ -10061,8 +10260,8 @@ static int      g_window_vp[4];          /* the whole window, as GL was handed i
 static int      g_content_vp[4];         /* the selected aspect fitted in the window */
 static double   g_aspect_k = 1.0;        /* content width / safe width */
 static int      g_aspect_id;             /* the selection in force this frame */
-static unsigned g_world_proj_addr;        /* #45 FOV: the world projection's address fr.c named, 0 = none */
-static unsigned g_world_proj_addr2;       /* ... and the view-folded one bondview2.c named */
+static uintptr_t g_world_proj_addr;       /* #45 FOV: the world projection's host address */
+static uintptr_t g_world_proj_addr2;      /* ... and the view-folded one bondview2.c named */
 /* WHICH of the two the projection in force actually IS - 0 none, 1 fr.c's
  * plain perspective, 2 bondview2.c's view-folded one. Set from the ADDRESS the
  * game named, in the same statement as g_proj_is_world so the two cannot
@@ -10563,16 +10762,16 @@ static void depth_clamp_init(void)
  * authored projection, so their pointer mirrors and their 2D text stay put.
  * s is 1.0 at the default setting, in the front end and in split-screen
  * (sl_display_fov_scale), so the default is exactly the pre-#45 arithmetic. */
-void sl_gfx_note_world_projection(unsigned addr);
-void sl_gfx_note_world_projection(unsigned addr)
+void sl_gfx_note_world_projection(uintptr_t addr);
+void sl_gfx_note_world_projection(uintptr_t addr)
 {
     g_world_proj_addr = addr;
 }
 
 /* The second world projection: the view folded in (bondview2.c:8785, the
  * player's field_10E0), loaded by props, explosions and glass. */
-void sl_gfx_note_world_projection2(unsigned addr);
-void sl_gfx_note_world_projection2(unsigned addr)
+void sl_gfx_note_world_projection2(uintptr_t addr);
+void sl_gfx_note_world_projection2(uintptr_t addr)
 {
     g_world_proj_addr2 = addr;
 }
@@ -11268,7 +11467,8 @@ static void draw_texrect(void)
      * hardware it is invisible. Here it painted the clipped line repeated up
      * the screen: the watch equipment list showing a column of DETONATOR
      * while it scrolls. The defect is the renderer's tolerance, not the
-     * game's arithmetic, so the correction belongs here (project rule 5).
+     * game's arithmetic, so the correction belongs here and the cartridge's
+     * arithmetic is left exactly as it is.
      *
      * Which word holds which corner is decided per command from the X axis
      * rather than assumed. gbi.h:4602 (the plain-F3D branch this build
@@ -12086,7 +12286,7 @@ static void ndc_account(float x, float y, float z, float *out)
         g_off++;
 }
 
-static void do_matrix(unsigned p, unsigned len, unsigned int a)
+static void do_matrix(unsigned p, unsigned len, uintptr_t a)
 {
     const unsigned int *raw;
     float m[16];
@@ -12097,7 +12297,13 @@ static void do_matrix(unsigned p, unsigned len, unsigned int a)
     if (++g_mtx_cmds > MTX_CMD_MAX) return;
 
     raw = mtx_resolve(a);
-    if (raw == NULL) { g_mtx_bad++; return; }
+    if (raw == NULL) {
+        g_mtx_bad++;
+        if (getenv("SL_MTX_DBG") && g_mtx_bad <= 8)
+            fprintf(stderr, "sl_mtx: unresolved operand=%p flags=%02x len=%u\n",
+                    (const void *)a, p, len);
+        return;
+    }
     mtx_to_float(raw, m);
 
     if (p & MTX_PROJECTION) {
@@ -12480,7 +12686,7 @@ static void vtx_unresolved(unsigned w0, unsigned w1, int depth)
                     " base=%08x depth=%d dl1=%08x dlin=%08x off=%u\n"
                     "sl_vtx:   raw %08x: %s\n"
                     "sl_vtx:   k0  %08lx: %s\n",
-            g_dl_frame, w0, w1, s, g_seg[s], depth,
+            g_dl_frame, w0, w1, s, (unsigned)(uintptr_t)g_seg[s], depth,
             (g_dl_depth >= 1) ? g_dl_addr[1] : 0u,
             (depth >= 0 && depth < 12) ? g_dl_addr[depth] : 0u,
             dl_off_at(depth), w1, rb,
@@ -12626,6 +12832,72 @@ int sl_mark_depth_to_eye(double d, double *eye_out)
     return 1;
 }
 
+/* THE POINT-INSPECTION CATALOG's per-triangle record (src/gfx/sl_markpt.h).
+ *
+ * WHY IT IS SEPARATE FROM THE CENTRE RECORD BELOW. The centre record is 1 KB
+ * per triangle with full source provenance and is capped at 96 entries,
+ * because a human reads it; a catalog that has to answer for ANY pixel has to
+ * hold EVERY triangle, so it keeps only what a point test needs - three
+ * window positions, three window depths, the list identity and the depth and
+ * blend state - at 96 bytes each. The two are not alternatives: the centre
+ * record stays exactly as it was, and this is appended beside it.
+ *
+ * WINDOW SPACE, THROUGH THE VIEWPORT THE GAME INSTALLED, which is the space
+ * the depth read-back is in as well - so a catalog position and a depth sample
+ * index the same pixel with no conversion in the reader. Bottom-left origin,
+ * GL's convention and the .bmp's row order.
+ *
+ * A VERTEX BEHIND THE EYE HAS NO POSITION. ndc_account leaves row [3] at 0 for
+ * those (it returns before dividing), so writing its x/y would be writing the
+ * zeroes it initialised rather than a projection. Those rows go out as zero
+ * with the FRONT bit clear, and the reader refuses to test a triangle it
+ * cannot place. */
+/* The clip-emission flag is declared where the near-crossing path that owns it
+ * lives, which is below this point in the file. Restating the tentative
+ * definition here is what lets this record say whether the rasteriser took
+ * that path, without moving a line of the path itself. */
+static int g_clipemit;
+
+static void markpt_note(const float ndc[3][5], int front)
+{
+    struct sl_markpt_tri t;
+    int i, have_vp = (g_vp_rect[2] > 0 && g_vp_rect[3] > 0);
+
+    memset(&t, 0, sizeof t);
+    t.tri      = g_tri_id;
+    t.dl1      = (g_dl_depth >= 1) ? g_dl_addr[1] : 0u;
+    t.dlin     = (g_dl_depth >= 1 && g_dl_depth < 12) ? g_dl_addr[g_dl_depth] : 0u;
+    t.dl1_off  = dl_off_at(1);
+    t.dlin_off = dl_off_at(g_dl_depth);
+    t.depth    = g_dl_depth;
+    t.sub_ord  = (g_mark_sub_cur >= 0 && g_mark_sub_cur < g_mark_sub_n)
+               ? g_mark_sub[g_mark_sub_cur].ord : -1;
+    t.cc0      = g_cc_w0;
+    t.cc1      = g_cc_w1;
+    t.geom     = g_geom_mode;
+    t.texgl    = g_tex_gl_on ? (unsigned) g_tex_gl_bound : 0u;
+    if (g_rm_ztest)  t.flags |= SL_MARKPT_T_ZTEST;
+    if (g_rm_zwrite) t.flags |= SL_MARKPT_T_ZWRITE;
+    if (g_rm_zoff)   t.flags |= SL_MARKPT_T_ZOFF;
+    if (g_rm_blend)  t.flags |= SL_MARKPT_T_BLEND;
+    if (g_tex_gl_on) t.flags |= SL_MARKPT_T_TEXTURED;
+    if (g_cull_gl)   t.flags |= SL_MARKPT_T_CULL;
+    if (g_rd_cur && g_rm_ztest && g_rm_zoff == 0) t.flags |= SL_MARKPT_T_REDRAW;
+    if (g_clipemit)  t.flags |= SL_MARKPT_T_CLIPEMIT;
+
+    for (i = 0; i < 3; i++) {
+        if (ndc[i][3] == 0.0f || !have_vp) continue;
+        t.flags |= (unsigned) (SL_MARKPT_T_FRONT0 << i);
+        t.sx[i] = (float) g_vp_rect[0]
+                + (ndc[i][0] * 0.5f + 0.5f) * (float) g_vp_rect[2];
+        t.sy[i] = (float) g_vp_rect[1]
+                + (ndc[i][1] * 0.5f + 0.5f) * (float) g_vp_rect[3];
+        t.wz[i] = ndc[i][2] * 0.5f + 0.5f;
+        t.eye[i] = ndc[i][4];
+    }
+    sl_markpt_note_tri(&t, have_vp ? front : 0);
+}
+
 static void mark_note_tri(const float ndc[3][5], int fogm, const int idx[3])
 {
     struct sl_mark_tri *m;
@@ -12663,6 +12935,12 @@ static void mark_note_tri(const float ndc[3][5], int fogm, const int idx[3])
         if (ndc[i][4] < e0) e0 = ndc[i][4];
         if (ndc[i][4] > e1) e1 = ndc[i][4];
     }
+    /* THE CATALOG TAKES EVERY TRIANGLE, before the centre filter below. That
+     * ordering is the whole point: the centre box is what made an off-centre
+     * defect unanswerable, and a catalog built downstream of it would carry
+     * the same blindness one file further on. */
+    if (sl_markpt_armed()) markpt_note(ndc, front);
+
     if (front == 0) return;         /* wholly behind the eye: draws nothing */
 
     r = mark_box();
@@ -14354,8 +14632,9 @@ wr_done:
                     g_vbuf[idx[0]].b, g_vbuf[idx[0]].a);
             /* ...and the ALPHA half of the combiner word, spelled out.
              *
-             * Rule 7. ucode05.txt punts FC to a SETCOMBINE.HTM that is not in
-             * the corpus; ucode05_old.txt carries the table and is the
+             * The goldeneye_docs notes decide this: ucode05.txt punts FC to a
+             * SETCOMBINE.HTM that is not in the corpus; ucode05_old.txt
+             * carries the table and is the
              * authority here for the fourth time. Its FC entry gives the
              * alpha muxes as THREE bits each - Aa1 00E00000, Ac1 001C0000,
              * Ab1 00000038, Ad1 00000007 - over a separate "alpha combiner"
@@ -20213,6 +20492,11 @@ void sl_sky_report(FILE *f)
                    "processed, %u triangles drawn from them (SL_DYNDOOR=0: off)\n",
                 g_door_brackets, g_door_nk_tris, g_door_cut_draws, g_door_cut_verts,
                 g_door_cut_tris);
+    /* THE STUCK ITEM'S LIFT (src/sl_chr_asset.h) */
+    if (g_lift_opens || g_lift_refused)
+        fprintf(f, "stuck item lift: %u lifted draws (%u turned onto the face), %u vertices "
+                   "moved, %u opens refused (SL_PROP_LIFT=0: off)\n", g_lift_opens, g_lift_turns,
+                g_lift_verts, g_lift_refused);
     /* The background's half of this census must print whether or not a sky was
      * composed - the scene-assembly rule can now leave the sky out entirely,
      * and a silent background report would read as a background that did
@@ -23127,7 +23411,7 @@ static void chr_asset_draw(const struct sl_chr_draw *r)
     memset(pres, 0, sizeof pres);
     memset(pres_v, 0, sizeof pres_v);
     if (r->mtx == NULL || r->mtx_count <= 0 || r->mtx_count > CHR_MAX_MTX
-        || !mem_readable((unsigned long) r->mtx, (unsigned) r->mtx_count * 64u)) {
+        || !mem_readable((uintptr_t)r->mtx, (unsigned) r->mtx_count * 64u)) {
         g_chr_refused++;
         return;
     }
@@ -23274,8 +23558,8 @@ static void chr_asset_draw(const struct sl_chr_draw *r)
             g_chr_destroyed++;
         }
         if (stage) glFogCoordPointer(GL_FLOAT, 0, (const GLvoid *) g_chr_fog);
-        /* THE GAME'S FADE (a record whose fade is below 255 - the player's
-         * body, which the seam hands over while the game fades it): the
+        /* THE GAME'S FADE (a record whose fade is below 255 - a character,
+         * or an item it carries, that the game is fading: PropType 8): the
          * character is translucent by the fade, as the game's fading lists
          * are (ENVIRONMENT alpha, a translucent surface). A remastered body
          * is one solid, so its nearest surface is found first - a pass that
@@ -23471,7 +23755,7 @@ static void vm_asset_draw(const struct sl_vm_draw *r)
     if (a == NULL || r->map == NULL || !r->map->ok || a->skin == NULL
         || a->vertex_count > CHR_MAX_VERTS
         || r->mtx == NULL || r->mtx_count <= 0 || r->mtx_count > CHR_MAX_MTX
-        || !mem_readable((unsigned long) r->mtx, (unsigned) r->mtx_count * 64u)) {
+        || !mem_readable((uintptr_t)r->mtx, (unsigned) r->mtx_count * 64u)) {
         g_vm_refused++;
         return;
     }
@@ -23675,7 +23959,7 @@ static void vm_asset_draw(const struct sl_vm_draw *r)
 static unsigned sl_probe_call, sl_probe_branch, sl_probe_refused;
 static unsigned sl_probe_maxdepth;
 
-static void walk(const unsigned int *dl, int depth, int swapped)
+static void walk(const unsigned int *dl, int depth, int format)
 {
     unsigned guard = 0;
     /* Whether [first, end) still describes the list being read. It does until
@@ -23688,12 +23972,13 @@ static void walk(const unsigned int *dl, int depth, int swapped)
     if (depth > 8) sl_probe_refused++;
     if ((unsigned) depth > sl_probe_maxdepth) sl_probe_maxdepth = (unsigned) depth;
     if (dl == NULL || depth > 8) return;
-    if (!ptr_ok((unsigned long) dl)) return;
+    if (!ptr_ok((uintptr_t)dl)) return;
     /* LIVE BUG MARK: the base this depth's offsets are measured from.
      * One store per walk, no behaviour attached - see dl_off_at. */
     if (depth < 12) { g_dl_first[depth] = dl; g_dl_cur[depth] = dl; }
     for (;;) {
         unsigned int w0, w1, op;
+        uintptr_t operand;
         if (++guard > 100000) {
             g_guard_stops++;
             if (sl_dl_branch_dbg)
@@ -23705,13 +23990,34 @@ static void walk(const unsigned int *dl, int depth, int swapped)
          * it saw a B8, so one mis-parsed enddl let it read past the real list
          * into whatever followed. Only depth 0 is bounded - G_DL targets are
          * resolved through segments and legitimately live elsewhere. */
+#ifdef _WIN64
+        if (bounded && depth == 0 && g_dl_end != NULL &&
+            dl + (format == DL_NATIVE ? 4 : 2) > g_dl_end) {
+#else
         if (bounded && depth == 0 && g_dl_end != NULL && dl + 2 > g_dl_end) {
+#endif
             g_end_stops++;
             return;
         }
-        if (!mem_readable((unsigned long) dl, 8)) return;
+#ifdef _WIN64
+        if (!mem_readable((uintptr_t)dl, format == DL_NATIVE ? 16 : 8)) return;
+        if (depth < 12) g_dl_cur[depth] = dl;
+        if (format != DL_NATIVE) {
+            w0 = RDW(dl[0], format == DL_WIRE);
+            w1 = RDW(dl[1], format == DL_WIRE);
+            operand = w1;
+        } else {
+            w0 = (unsigned int)((const uintptr_t *)dl)[0];
+            operand = ((const uintptr_t *)dl)[1];
+            w1 = (unsigned int)operand;
+        }
+#else
+        if (!mem_readable((uintptr_t)dl, 8)) return;
         if (depth < 12) g_dl_cur[depth] = dl;   /* one store; see dl_off_at */
-        w0 = RDW(dl[0], swapped); w1 = RDW(dl[1], swapped);
+        w0 = RDW(dl[0], format == DL_WIRE);
+        w1 = RDW(dl[1], format == DL_WIRE);
+        operand = w1;
+#endif
         op = (w0 >> 24) & 0xff;
         g_cmds++;
         if (depth < 10) g_depth_cmds[depth]++;
@@ -23726,18 +24032,23 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             /* #70: the character-asset bridge (src/sl_chr_asset.h) - its
              * word is the record, validated by the seam that owns it. */
             if (w0 == SL_CHR_DL_W0) {
-                chr_asset_draw((const struct sl_chr_draw *) (unsigned long) w1);
+                chr_asset_draw((const struct sl_chr_draw *)operand);
                 break;
             }
             /* #70: the first-person view-model bridge, the same contract */
             if (w0 == SL_VM_DL_W0) {
-                vm_asset_draw((const struct sl_vm_draw *) (unsigned long) w1);
+                vm_asset_draw((const struct sl_vm_draw *)operand);
                 break;
             }
             /* #71: THE DYNAMIC DOOR's bracket (src/sl_chr_asset.h) */
             if (w0 == SL_DOOR_DL_W0) {
                 g_door_nearkeep = (w1 != 0u);
                 if (w1 != 0u) g_door_brackets++;
+                break;
+            }
+            /* THE STUCK ITEM'S LIFT (src/sl_chr_asset.h) */
+            if ((w0 & SL_LIFT_DL_W0_MASK) == SL_LIFT_DL_W0 && (w0 & 0xffu) <= SL_LIFT_W_LAST) {
+                lift_word(w0 & 0xffu, w1);
                 break;
             }
             if ((w0 & SL_AOV_DL_W0_MASK) == SL_AOV_DL_W0_BASE
@@ -23754,7 +24065,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             return;
         case OP_MOVEWORD:
             if ((w0 & 0xff) == MW_SEGMENT)
-                g_seg[((w0 >> 8) & 0xffff) / 4 & 0x0f] = w1;
+                g_seg[((w0 >> 8) & 0xffff) / 4 & 0x0f] = operand;
             else if ((w0 & 0xff) == MW_FOG) {
                 g_fogp_cmds++;
                 g_fogp_fm = (short) ((w1 >> 16) & 0xffff);
@@ -23803,15 +24114,16 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             }
             break;
         case OP_DL: {
-            const void *t = dl_operand(w1, 8);
+            const void *t = dl_operand(operand, 8);
             int is_branch = (((w0 >> 16) & 0xff) == 1);
             if (sl_dl_branch_dbg) {
                 unsigned sidx = (w1 >> 24) & 0x0f;
                 const unsigned int *tw = (const unsigned int *) t;
                 fprintf(stderr,
                     "sl_dlb: DL d=%d w1=%08x seg=%u g_seg[%u]=%08x -> %p%s",
-                    depth, w1, sidx, sidx, g_seg[sidx], t, t ? "" : " (NULL)");
-                if (t && mem_readable((unsigned long) t, 16))
+                    depth, w1, sidx, sidx,
+                    (unsigned)(uintptr_t)g_seg[sidx], t, t ? "" : " (NULL)");
+                if (t && mem_readable((uintptr_t)t, 16))
                     fprintf(stderr, "  first4=%08x %08x %08x %08x",
                             tw[0], tw[1], tw[2], tw[3]);
                 fprintf(stderr, "\n");
@@ -23896,7 +24208,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                 /* Nothing to replace the running list with: it still ends
                  * here, exactly as it did when the recursive form fell
                  * through to the `return` below. */
-                if (t == NULL || !ptr_ok((unsigned long) t)) return;
+                if (t == NULL || !ptr_ok((uintptr_t)t)) return;
                 if (depth < 12) g_dl_addr[depth] = w1;
                 g_dl_depth = depth;
                 if (g_mark_on)
@@ -23916,7 +24228,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                     if (rkind == 2) bg_xlu_flush(0);
                 }
                 dl      = (const unsigned int *) t;
-                swapped = list_swapped(t);
+                format = list_format_target(w1, t);
                 bounded = 0;
                 if (depth < 12) { g_dl_first[depth] = dl; g_dl_cur[depth] = dl; }
                 continue;                  /* replaces; does not resume */
@@ -23966,7 +24278,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                 if (g_mark_on)
                     g_mark_sub_cur = mark_sub_open(w1, t, 1, depth + 1,
                                                    dl_off_at(depth));
-                walk(t, depth + 1, list_swapped(t));
+                walk(t, depth + 1, list_format_target(w1, t));
                 /* Control resumes in THIS list after a call, so this list's
                  * node becomes current again. The branch form never reaches
                  * here - it replaces the list above and does not return. */
@@ -24028,6 +24340,9 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             unsigned v0    = (w0 >> 16) & 0x0fu;
             unsigned nbyte =  w0 & 0xffffu;
             const struct vtx *src;
+            size_t source_stride = sizeof(struct vtx);
+            int packed_model = 0;
+            int wire_model_color = 0;
             if (nbyte != n * sizeof(struct vtx)) { g_vtx_reject++; break; }
             if (v0) g_vtx_v0nz++;
             /* Rare's tri4 addresses nibbles 0-F, so a load can never
@@ -24035,16 +24350,65 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             if (v0 + n > sizeof g_vbuf / sizeof g_vbuf[0]) {
                 g_vtx_reject++; break;
             }
-            src = dl_operand(w1, n * sizeof(struct vtx));
-            if (src &&
-                mem_readable((unsigned long) src, n * sizeof(struct vtx))) {
-                memcpy(&g_vbuf[v0], src, n * sizeof(struct vtx));
+#ifdef _WIN64
+            /* Every segment-4 emitter in the game binds a Vertex array
+             * (model.c and propobj.c). Its command offset is measured in
+             * 16-byte cartridge Vtx records, while Win64 host Vertex records
+             * are 24 bytes because their union can contain a pointer. Resolve
+             * the segment first, then scale the record index at this boundary.
+             * A raw native pointer that merely resembles segment 4 is left
+             * alone when dl_operand selected the native reading. */
+            src = (const struct vtx *)dl_operand(operand,
+                                                n * sizeof(struct vtx));
+            if (src && operand <= UINT32_MAX &&
+                ((unsigned)operand >> 24) == 4u &&
+                src == (const struct vtx *)seg_resolve((unsigned)operand)) {
+                unsigned offset = (unsigned)operand & 0x00ffffffu;
+                uintptr_t host_source;
+                source_stride = sl_model_host_render_vertex_stride();
+                if (offset % sizeof(struct vtx) != 0 ||
+                    offset / sizeof(struct vtx) >
+                        (UINTPTR_MAX - g_seg[4]) / source_stride) {
+                    vtx_unresolved(w0, w1, depth); break;
+                }
+                host_source = g_seg[4] +
+                    (offset / sizeof(struct vtx)) * source_stride;
+                if (n > (UINTPTR_MAX - host_source) / source_stride ||
+                    !mem_readable(host_source, n * source_stride) ||
+                    sl_model_pack_host_render_vertices(host_source, n,
+                        &g_vbuf[v0], n * sizeof(struct vtx)) < 0) {
+                    vtx_unresolved(w0, w1, depth); break;
+                }
+                src = (const struct vtx *)host_source;
+                packed_model = 1;
+            } else if (src) {
+                packed_model = sl_model_runtime_pack_render_vertices(
+                    (uintptr_t)src, n, &g_vbuf[v0],
+                    n * sizeof(struct vtx), &source_stride);
+                if (packed_model < 0) { vtx_unresolved(w0, w1, depth); break; }
+            }
+            /* Segment 5 is the model file's original byte stream. Its
+             * vertices still carry big-endian position/texture shorts even
+             * when the containing display list was expanded to native Gfx.
+             * Win32 swaps the model file in place before rendering; Win64
+             * preserves it and swaps only the loaded vertex copy. */
+            wire_model_color = !packed_model && src &&
+                operand <= UINT32_MAX && ((unsigned)operand >> 24) == 5u &&
+                src == (const struct vtx *)seg_resolve((unsigned)operand);
+#else
+            src = (const struct vtx *)dl_operand(operand,
+                                                n * sizeof(struct vtx));
+#endif
+            if (src && (packed_model ||
+                mem_readable((uintptr_t)src, n * sizeof(struct vtx)))) {
+                if (!packed_model)
+                    memcpy(&g_vbuf[v0], src, n * sizeof(struct vtx));
                 /* Point data lives in the same file as the list that names it,
                  * so it carries the same word order. sl_model_dls_swap swaps
                  * the six leading u16s of a native model's vertices at load
                  * (src/native/sl_swap_model.c); a ROM-order list's have not
                  * been touched, and the colour bytes never need it. */
-                if (swapped) {
+                if ((format == DL_WIRE || wire_model_color) && !packed_model) {
                     unsigned k;
                     for (k = v0; k < v0 + n; k++) {
                         struct vtx *v = &g_vbuf[k];
@@ -24084,7 +24448,8 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                     for (k = v0; k < v0 + n; k++) {
                         g_vsrc_seg[k] = w1;
                         g_vsrc_i[k]   = (unsigned char) (k - v0);
-                        g_vsrc_p[k]   = (const void *) (src + (k - v0));
+                        g_vsrc_p[k]   = (const unsigned char *)src +
+                                        (k - v0) * source_stride;
                         g_vsrc_dl[k]  = d1;
                         g_vsrc_off[k] = off;
                     }
@@ -24127,7 +24492,8 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                          * rather than that a toggle was passed. */
                         g_vlrgb_ok[k] = 0;
                         if (lit) {
-                            light_vertex(g_vnrm[k], g_mv[g_mv_sp],
+                            float lnm[16];     /* THE STUCK ITEM'S LIFT's turn */
+                            light_vertex(g_vnrm[k], lift_normal_mtx(g_mv[g_mv_sp], lnm),
                                          g_vlrgb[k]);
                             g_vlrgb_ok[k] = 1;
                             light_vtx_note(k, g_vnrm[k], g_vlrgb[k], v->a);
@@ -24240,7 +24606,9 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                      * on a slot number that a later load reassigns. */
                     unsigned k;
                     for (k = v0; k < v0 + n; k++) {
-                        g_vsrc[k] = (unsigned long) (src + (k - v0));
+                        g_vsrc[k] = (unsigned long)(uintptr_t)
+                                    ((const unsigned char *)src +
+                                     (k - v0) * source_stride);
                         /* B-051 SURVEY KEY. g_vsrc is the address of the
                          * INDIVIDUAL vertex, which is the wrong granularity
                          * for "which model is this": consecutive triangles of
@@ -24266,7 +24634,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             break;
         }
         case OP_MTX:
-            do_matrix((w0 >> 16) & 0xff, w0 & 0xffff, w1);
+            do_matrix((w0 >> 16) & 0xff, w0 & 0xffff, operand);
             break;
         case OP_POPMTX:
             do_popmatrix(w0);
@@ -24322,11 +24690,11 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             /* ucode05.txt "FD rdp_settextureimage" */
             TEXTRACE("FD settimg fmt=%u siz=%u w=%u addr=%p",
                      (w0 >> 21) & 0x07, (w0 >> 19) & 0x03, (w0 & 0x0fff) + 1,
-                     (const void *) tex_operand(w1));
+                     (const void *) tex_operand(operand));
             g_ti_fmt  = (w0 >> 21) & 0x07;
             g_ti_siz  = (w0 >> 19) & 0x03;
             g_ti_w    = (w0 & 0x0fff) + 1;
-            g_ti_addr = tex_operand(w1);
+            g_ti_addr = tex_operand(operand);
             break;
         case OP_SETTILE: {
             /* ucode05_old.txt "F5 rdp_settile" */
@@ -24459,7 +24827,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             if (g_tlut_n > 256u) g_tlut_n = 256u;
             g_tlut_addr = NULL;
             if (g_ti_addr != NULL && g_tlut_n != 0u &&
-                mem_readable((unsigned long) g_ti_addr + off, g_tlut_n * 2u))
+                mem_readable((uintptr_t)g_ti_addr + off, g_tlut_n * 2u))
                 g_tlut_addr = g_ti_addr + off;
             else
                 g_tlut_bad++;
@@ -24904,7 +25272,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
              * dot with Right and T the dot with Up. */
             if ((((w0 >> 16) & 0xff) == 0x84) ||
                 (((w0 >> 16) & 0xff) == 0x82)) {
-                const signed char *L = (const signed char *) dl_operand(w1, 16);
+                const signed char *L = (const signed char *) dl_operand(operand, 16);
                 if (L != NULL) {
                     int which = (((w0 >> 16) & 0xff) == 0x84) ? 0 : 1;
                     g_lookat[which][0] = L[8];
@@ -24928,7 +25296,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                 if (t >= 0x86u && t <= 0x94u && (t & 1u) == 0u) {
                     unsigned slot = (t - 0x86u) >> 1;
                     const unsigned char *L =
-                        (const unsigned char *) dl_operand(w1, 16);
+                        (const unsigned char *) dl_operand(operand, 16);
                     if (L != NULL && slot < SL_MAX_LIGHTS) {
                         int j;
                         for (j = 0; j < 3; j++) {
@@ -24943,7 +25311,7 @@ static void walk(const unsigned int *dl, int depth, int swapped)
                 }
             }
             if ((((w0 >> 16) & 0xff) == 0x80)) {
-                const short *vp = (const short *) dl_operand(w1, 16);
+                const short *vp = (const short *) dl_operand(operand, 16);
                 if (vp != NULL) {
                     g_vp_seen = 1;
                     g_vp_sx = vp[0]; g_vp_sy = vp[1];
@@ -25055,7 +25423,11 @@ static void walk(const unsigned int *dl, int depth, int swapped)
             g_op_hist[op]++;
             break;
         }
+#ifdef _WIN64
+        dl += format == DL_NATIVE ? 4 : 2;
+#else
         dl += 2;
+#endif
     }
 }
 
@@ -25266,6 +25638,7 @@ void sl_gfx_frame_dl(const void *first, const void *end)
      * returns when no set is selected. */
     sky_frame_begin();
     g_door_nearkeep = 0;                 /* THE DYNAMIC DOOR: a bracket never spans walks */
+    lift_reset();                        /* THE STUCK ITEM'S LIFT: nor does a lift */
     if (wr_census_on() && !g_pres_pass) g_wr_frames++;   /* #68: the census's own divisor */
 
     /* B-101. The two things this function deliberately does NOT reset per
@@ -25296,7 +25669,7 @@ void sl_gfx_frame_dl(const void *first, const void *end)
     g_end_stops = g_guard_stops = g_zero_runs = 0;
     { static int once; if (!once) { once = 1;
         sl_dl_branch_dbg = getenv("SL_DL_BRANCH_DBG") != NULL; } }
-    g_list_native = g_list_swapped = 0;
+    g_list_native = g_list_swapped = g_list_native8 = 0;
     g_dl_end = (const unsigned int *) end;
     g_tris = g_verts = g_cmds = g_unknown = 0;
     g_vtx_reject = 0;
@@ -25647,13 +26020,22 @@ void sl_gfx_frame_dl(const void *first, const void *end)
         g_mark_sub[0].kind   = 0;
         g_mark_sub_n = 1;
         g_mark_sub_cur = 0;
+        /* THE POINT-INSPECTION CATALOG arms with the mark and on the same list,
+         * so its triangles and the depth plane the backend reads back a few
+         * lines later in sl_gfx_end_frame are the same frame as the .bmp. Its
+         * allocation is the only one this feature makes and it happens here,
+         * on the marked frame; a failure is recorded in the sidecar's flags
+         * rather than leaving the catalog quietly short. */
+        if (!sl_markpt_arm())
+            fprintf(stderr, "sl_markpt: the triangle catalog could not be"
+                            " allocated; the sidecar will say so\n");
     }
     if (sl_phase_dl_on()) {
         double w0 = sl_phase_dl_now();
-        walk(first, 0, list_swapped((const unsigned int *) first));
+        walk(first, 0, list_format((const unsigned int *) first));
         g_phase_walk_s += sl_phase_dl_now() - w0;
     } else {
-        walk(first, 0, list_swapped((const unsigned int *) first));
+        walk(first, 0, list_format((const unsigned int *) first));
     }
     bg_xlu_flush(4);                     /* #90 the last chance: never left undrawn */
     if (g_mark_on) { g_mark_on = 0; g_mark_sub_cur = -1; g_mark_have = 1; }
@@ -25938,9 +26320,9 @@ void sl_gfx_frame_dl(const void *first, const void *end)
         {
             unsigned d;
             fprintf(stderr, "sl_walk: zero-words=%u end-stops=%u guard-stops=%u"
-                            " lists=%u/%u(native/swapped)  per-depth:",
+                            " lists=%u/%u/%u(native/wire/native8)  per-depth:",
                     g_zero_runs, g_end_stops, g_guard_stops,
-                    g_list_native, g_list_swapped);
+                    g_list_native, g_list_swapped, g_list_native8);
             for (d = 0; d < 10; d++)
                 if (g_depth_cmds[d]) fprintf(stderr, " d%u=%u", d, g_depth_cmds[d]);
             fprintf(stderr, "\n");
@@ -26838,6 +27220,52 @@ int sl_mark_subs_render(char *out, int n, int (*resolve)(unsigned addr, int *kin
         "  summary  %u submission(s) emitted at least one triangle,"
         " %u emitted none.\n", drew, empty);
     return at;
+}
+
+/* ---- THE POINT-INSPECTION SIDECAR's non-triangle half --------------------
+ *
+ * The catalog is filled during the walk, one record per emitted triangle. The
+ * frame's identity, the interpreter's totals and the submission table are
+ * filled HERE instead, once, after the walk has ended: copying the submission
+ * table during the walk would duplicate a table that is already complete by
+ * the time anybody reads it, and the totals are not final until the last
+ * triangle has been emitted.
+ *
+ * NO ROOM RESOLUTION HAPPENS HERE and none is wanted. The renderer does not
+ * know what a room is (the resolver is a callback the platform layer owns),
+ * and the room table is already written into the mark's own text by
+ * src/native/sl_game_query.c. The reader joins the two the same way the live
+ * classifier does - by looking a depth-1 operand up in that table - so the
+ * sidecar carries operands and the text carries the lookup, and neither
+ * guesses. */
+void sl_mark_point_fill(unsigned mark_number, unsigned pumped, unsigned vi);
+void sl_mark_point_fill(unsigned mark_number, unsigned pumped, unsigned vi)
+{
+    int i;
+
+    if (!sl_markpt_armed()) return;
+
+    /* g_scr_w/g_scr_h are the DECLARED framebuffer - the cartridge's 320x240 -
+     * and are passed as exactly that. The window the catalog's positions and
+     * the depth plane are in is established by whoever read the framebuffer
+     * back, because it has to be the number the .bmp was written with. */
+    sl_markpt_set_frame(mark_number, g_mark_frame, pumped, vi,
+                        (int) g_scr_w, (int) g_scr_h,
+                        g_vp_rect, g_vp_have, g_proj);
+    sl_markpt_set_counts(g_mark_tris, g_mark_tris_lost, g_mark_sub_lost);
+
+    for (i = 0; i < g_mark_sub_n; i++) {
+        struct sl_markpt_sub s;
+        s.ord    = g_mark_sub[i].ord;
+        s.kind   = (int) g_mark_sub[i].kind;
+        s.addr   = g_mark_sub[i].addr;
+        s.off    = g_mark_sub[i].off;
+        s.tris   = g_mark_sub[i].tris;
+        s.centre = g_mark_sub[i].centre;
+        s.parent = g_mark_sub[i].parent;
+        s.wdepth = (int) g_mark_sub[i].wdepth;
+        sl_markpt_note_sub(&s);
+    }
 }
 
 int sl_mark_render(char *out, int n, int (*resolve)(unsigned addr, int *kind));

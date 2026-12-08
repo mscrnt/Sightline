@@ -19,6 +19,7 @@
 #include "chraction.h"
 #include "chrai.h"
 #include "debugmenu_handler.h"
+#include "dyn.h"
 #include "explosion.h"
 #include "file.h"
 #include "frametiming.h"
@@ -40,6 +41,7 @@
 #include "player.h"
 #include "propobj.h"
 #include "quaternion.h"
+#include "radar.h"
 #include "random.h"
 #include "stan.h"
 #include "stanintersection.h"
@@ -157,6 +159,19 @@
 #define FLOAT_TEN_B 10.00f
 
 #include "bondview_internal.h"
+
+#ifdef __sgi
+#define bondviewIntroSwirlAt(index) (&g_IntroSwirl[index])
+#else
+static struct SetupIntroSwirl *bondviewIntroSwirlAt(s32 index)
+{
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8
+    return setupIntroRelative(g_IntroSwirl, index);
+#else
+    return g_IntroSwirl + index;
+#endif
+}
+#endif
 
 #define a8s "%8s"
 #define aX4_0f "x %4.0f"
@@ -332,6 +347,7 @@ void solo_char_load(void)
     s32                         size0;
     s32                         size1;
     s32                         helddst;
+    WeaponObjRecord            *heldobj;
     WeaponObjRecord             weapon;
     struct player             **pp;
     s32                         prop;
@@ -502,7 +518,11 @@ void solo_char_load(void)
                 load_object_fill_header(headheader, (u8 *)c_item_entries[head].filename, weaponbuf0 + cursor, size0 - cursor, &pool);
                 cursor = ALIGN64_V3(get_pc_buffer_remaining_value((u8 *)c_item_entries[head].filename) + cursor + 0x3f);
                 model  = (Model *)(weaponbuf0 + cursor);
+#ifndef __sgi
+                cursor = ALIGN64_V3(cursor + sizeof(Model) + 0x3f);
+#else
                 cursor = ALIGN64_V3(cursor + 0xfb);
+#endif
                 modelCalculateRwDataLen(bodyheader);
                 modelCalculateRwDataLen(headheader);
 
@@ -511,7 +531,11 @@ void solo_char_load(void)
                     s32  nrec;
                     animdata = (u32 *)(weaponbuf0 + cursor);
                     nrec     = (bodyheader->numRecords + headheader->numRecords) + 0xa;
+#ifndef __sgi
+                    cursor   = ALIGN64_V3(cursor + nrec * sizeof(void *) + 0x3f);
+#else
                     cursor   = ALIGN64_V3(cursor + (nrec << 2) + 0x3f);
+#endif
                     animInit(model, bodyheader, animdata);
                     model->rwdatalen = nrec;
                 }
@@ -573,8 +597,7 @@ void solo_char_load(void)
         {
             if (getPlayerCount() == 1)
             {
-                helddst      = cursor;
-                helddst      = ((s32)weaponbuf0) + helddst;
+                heldobj      = (WeaponObjRecord *)(weaponbuf0 + cursor);
                 cursor       = ALIGN64_V3(cursor + 0xc7);
                 pitemheader  = get_ptr_itemheader_in_hand(GUNLEFT);
                 *pitemheader = *PitemZ_entries[prop].header;
@@ -584,11 +607,11 @@ void solo_char_load(void)
             }
             else
             {
-                helddst     = 0;
+                heldobj     = NULL;
                 pitemheader = NULL;
             }
 
-            something_with_generating_object(self, prop, item, 0, (WeaponObjRecord *)helddst, (ItemModelFileRecord *)pitemheader);
+            something_with_generating_object(self, prop, item, 0, heldobj, (ItemModelFileRecord *)pitemheader);
         }
 
         chrlvMergeKneelToStand(self, 0.0f);
@@ -828,8 +851,12 @@ void bondviewSetCameraMode(s32 arg0)
             currentPlayerStartChrFade(0.0f, 1.0f);
             solo_char_load();
 
+#if defined(_WIN64)
+            sp38 = sl_anim_from_offset((uintptr_t)stage_intro_anim_table[g_IntroAnimationIndex].anonymous_0);
+#else
             // HACK: ptr_animation_table->data regalloc is backwards
             sp38 = (struct ModelAnimation *)((s32)stage_intro_anim_table[g_IntroAnimationIndex].anonymous_0 + (s32)&ptr_animation_table->data);
+#endif
             sp78 = stage_intro_anim_table[g_IntroAnimationIndex].anonymous_2;
             ftemp_1 = stage_intro_anim_table[g_IntroAnimationIndex].anonymous_1;
             ftemp_3 = stage_intro_anim_table[g_IntroAnimationIndex].anonymous_3;
@@ -925,8 +952,8 @@ void bondviewSetCameraMode(s32 arg0)
 
             modelSetAnimation(
                 g_CurrentPlayer->bodyModel,
-                objecthandlerGetModelAnim((Model *) &g_CurrentPlayer->model),
-                objecthandlerGetModelGunhand(&g_CurrentPlayer->model),
+                objecthandlerGetModelAnim((Model *) PLAYER_HEAD_MODEL(g_CurrentPlayer)),
+                objecthandlerGetModelGunhand(PLAYER_HEAD_MODEL(g_CurrentPlayer)),
                 0.0f,
                 0.5f,
                 0.0f);
@@ -1073,7 +1100,9 @@ void bondviewAdvanceCameraMode(void)
 void bondviewCalcIntroSwirlCamera(s32 index, f32 time, coord3d *pos, coord3d *lookat)
 {
     struct SetupIntroSwirl *base;
+#ifdef __sgi
     struct SetupIntroSwirl *loopbase;
+#endif
     #ifdef __sgi
     f32 pointbuf[10];
 #else
@@ -1086,8 +1115,12 @@ void bondviewCalcIntroSwirlCamera(s32 index, f32 time, coord3d *pos, coord3d *lo
     f32 *dst;
 
     base = g_IntroSwirl;
+#ifdef __sgi
     swirl = base;
     swirl += index;
+#else
+    swirl = bondviewIntroSwirlAt(index);
+#endif
     frac = 0.0f;
 
     if (swirl->duration.fval > 0.0f)
@@ -1102,7 +1135,7 @@ void bondviewCalcIntroSwirlCamera(s32 index, f32 time, coord3d *pos, coord3d *lo
             struct player *player;
         } target;
         s32 i;
-
+#ifdef __sgi
         loopbase = base + (u32) index;
 
         for (i = -1; i < 3; i++)
@@ -1135,6 +1168,31 @@ void bondviewCalcIntroSwirlCamera(s32 index, f32 time, coord3d *pos, coord3d *lo
                     entry++;
                 }
             }
+#else
+        s32 entry_index;
+
+        for (i = -1; i < 3; i++)
+        {
+            entry_index = index;
+            dst = &pointbuf[i * 3];
+
+            if (i < 0)
+            {
+                entry_index = index + i < 0 ? 0 : index + i;
+            }
+            else
+            {
+                while (entry_index < index + i)
+                {
+                    if (bondviewIntroSwirlAt(entry_index + 1)->bitflags & 1)
+                    {
+                        break;
+                    }
+                    entry_index++;
+                }
+            }
+            entry = bondviewIntroSwirlAt(entry_index);
+#endif
 
             if (entry->bitflags & 2)
             {
@@ -1159,7 +1217,9 @@ void bondviewCalcIntroSwirlCamera(s32 index, f32 time, coord3d *pos, coord3d *lo
 
         base = swirl;
         scale = base->scale.fval;
+#ifdef __sgi
         base = (void *)(index << 5);
+#endif
 
         coord3dCubicSplineInterp((coord3d *) &pointbuf[0], (coord3d *) &pointbuf[3], (coord3d *) &pointbuf[6], (coord3d *) &pointbuf[9], frac, scale, pos);
 
@@ -1171,11 +1231,21 @@ void bondviewCalcIntroSwirlCamera(s32 index, f32 time, coord3d *pos, coord3d *lo
         lookat->y = g_CurrentPlayer->field_3C8;
         lookat->z = g_CurrentPlayer->field_3CC;
 
+#ifdef __sgi
         swirl = (void *)(((u32) g_IntroSwirl) + (u32) base);
+#else
+        swirl = bondviewIntroSwirlAt(index);
+#endif
 
         if (!(swirl->bitflags & 4))
         {
-            if (!(swirl[1].bitflags & 4))
+            if (!(
+#ifdef __sgi
+                swirl[1].bitflags
+#else
+                bondviewIntroSwirlAt(index + 1)->bitflags
+#endif
+                & 4))
             {
                 scale = 1.0f;
             }
@@ -1184,7 +1254,13 @@ void bondviewCalcIntroSwirlCamera(s32 index, f32 time, coord3d *pos, coord3d *lo
                 scale = 1.0f - frac;
             }
         }
-        else if (swirl[1].bitflags & 4)
+        else if (
+#ifdef __sgi
+            swirl[1].bitflags
+#else
+            bondviewIntroSwirlAt(index + 1)->bitflags
+#endif
+            & 4)
         {
             scale = 0.0f;
         }
@@ -1365,26 +1441,26 @@ void bondviewFrozenCameraTick(u16 buttons, u16 oldbuttons, struct coord3d *pos, 
     {
         camera_transition_timer += g_GlobalTimerDelta;
 
-        while (g_IntroSwirl[intro_camera_index].unk18.fval <= camera_transition_timer)
+        while (bondviewIntroSwirlAt(intro_camera_index)->unk18.fval <= camera_transition_timer)
         {
-            if (!(g_IntroSwirl[intro_camera_index + 3].unk04 & 1))
+            if (!(bondviewIntroSwirlAt(intro_camera_index + 3)->unk04 & 1))
             {
-                camera_transition_timer -= g_IntroSwirl[intro_camera_index].unk18.fval;
+                camera_transition_timer -= bondviewIntroSwirlAt(intro_camera_index)->unk18.fval;
                 intro_camera_index++;
             }
             else
             {
-                camera_transition_timer = g_IntroSwirl[intro_camera_index].unk18.fval;
+                camera_transition_timer = bondviewIntroSwirlAt(intro_camera_index)->unk18.fval;
                 g_CameraAfterCinema = CAMERAMODE_INTRO;
                 break;
             }
         }
 
-        sp30 += (g_IntroSwirl[intro_camera_index].unk18.fval - camera_transition_timer);
+        sp30 += (bondviewIntroSwirlAt(intro_camera_index)->unk18.fval - camera_transition_timer);
 
-        for (i = intro_camera_index + 1; !(g_IntroSwirl[i+2].unk04 & 1); i++)
+        for (i = intro_camera_index + 1; !(bondviewIntroSwirlAt(i+2)->unk04 & 1); i++)
         {
-            sp30 += g_IntroSwirl[i].unk18.fval;
+            sp30 += bondviewIntroSwirlAt(i)->unk18.fval;
         }
 
         // Fade player body from opaque to transparent just before the player takes control.
@@ -1422,9 +1498,9 @@ void bondviewFrozenCameraTick(u16 buttons, u16 oldbuttons, struct coord3d *pos, 
 
         bondviewCalcIntroSwirlCamera(intro_camera_index, camera_transition_timer, pos, pos2);
 
-        if (g_IntroSwirl[intro_camera_index].unk1C >= 0)
+        if (bondviewIntroSwirlAt(intro_camera_index)->unk1C >= 0)
         {
-            p = &g_CurrentSetup.pads[g_IntroSwirl[intro_camera_index].unk1C];
+            p = &g_CurrentSetup.pads[bondviewIntroSwirlAt(intro_camera_index)->unk1C];
             setupPad = p;
             *stan = setupPad->stan;
 
@@ -2107,6 +2183,8 @@ s32 bondviewTryMoveToStan(struct coord3d *arg0, StandTile **stan)
 #ifdef __sgi
     s32 stack_padding[11];
     struct StandTileLocusCallbackRecord sp3C;
+#elif defined(_WIN64)
+    struct StanSpecialTileFlags sp3C;
 #else
     /* stanTileDistanceRelated zeroes 16 words through the record pointer;
      * the N64 stack layout provided that room via the padding above, which
@@ -2546,7 +2624,6 @@ void bondviewCalcUpdatePlayerCollision(struct coord3d *offset, s32 allow_scoot)
     s32 temp_a3; // no stack
     s32 phi_a0_3; // sp3c
     s32 temp_v0_7; // no stack
-
 
     g_CurrentPlayer->bondprevpos.f[0] = g_CurrentPlayer->field_488.collision_position.f[0];
     g_CurrentPlayer->bondprevpos.f[1] = g_CurrentPlayer->field_488.collision_position.f[1];
@@ -3139,10 +3216,10 @@ void sub_GAME_7F07E7CC(void) {
         return_null();
     }
 #endif
-    animInit((Model *)((u8 *)g_CurrentPlayer + 0x230), itemheader, (u32 *)((u8 *)g_CurrentPlayer + 0x2ec));
-    modelSetScale((Model *)((u8 *)g_CurrentPlayer + 0x230), c_item_entries[41].scale * 0.10000001f);
-    modelSetAnimation((Model *)((u8 *)g_CurrentPlayer + 0x230), (ModelAnimation *)&ptr_animation_table->data[(s32)&ANIM_DATA_bond_watch], 0, 0.0f, 0.5f * watch_transition_time, 0.0f);
-    *(s32 *)((u8 *)g_CurrentPlayer + 0x220) = 0;
+    animInit(PLAYER_WATCH_MODEL(g_CurrentPlayer), itemheader, PLAYER_WATCH_DATA(g_CurrentPlayer));
+    modelSetScale(PLAYER_WATCH_MODEL(g_CurrentPlayer), c_item_entries[41].scale * 0.10000001f);
+    modelSetAnimation(PLAYER_WATCH_MODEL(g_CurrentPlayer), (ModelAnimation *)&ptr_animation_table->data[(s32)&ANIM_DATA_bond_watch], 0, 0.0f, 0.5f * watch_transition_time, 0.0f);
+    g_CurrentPlayer->step_in_view_watch_animation = 0;
 }
 
 
@@ -3160,7 +3237,7 @@ void bondviewSetPauseWatchRelated(f32 arg0)
     }
     else
     {
-        g_CurrentPlayer->pause_watch_related_scaled = (20.0f - g_CurrentPlayer->pause_watch_related_adjust) / arg0;
+        g_CurrentPlayer->pause_watch_related_scaled = (20.0f - PLAYER_WATCH_ANIM_FRAME(g_CurrentPlayer)) / arg0;
     }
 
     g_CurrentPlayer->step_in_view_watch_animation = 1;
@@ -3181,7 +3258,7 @@ void bondviewSetPauseWatchRelatedAlt(f32 arg0)
     }
     else
     {
-        g_CurrentPlayer->pause_watch_related_scaled = g_CurrentPlayer->pause_watch_related_adjust / arg0;
+        g_CurrentPlayer->pause_watch_related_scaled = PLAYER_WATCH_ANIM_FRAME(g_CurrentPlayer) / arg0;
     }
 
     g_CurrentPlayer->step_in_view_watch_animation = 2;
@@ -3220,7 +3297,7 @@ void bondviewStepWatchAnimation(void)
             }
         }
 
-        modelSetAnimFrame2((void*)&g_CurrentPlayer->something_with_watch_object_instance, g_CurrentPlayer->pause_animation_counter, 0.0f);
+        modelSetAnimFrame2(PLAYER_WATCH_MODEL(g_CurrentPlayer), g_CurrentPlayer->pause_animation_counter, 0.0f);
     }
 }
 
@@ -3439,7 +3516,7 @@ void bondviewWatchAnimationTick(void)
 
                 if ((g_CurrentPlayer->step_in_view_watch_animation != 0) && (g_CurrentPlayer->step_in_view_watch_animation != 3))
                 {
-                    sp30 = ((20.0f - g_CurrentPlayer->pause_watch_related_adjust) * 40.0f) / 20.0f;
+                    sp30 = ((20.0f - PLAYER_WATCH_ANIM_FRAME(g_CurrentPlayer)) * 40.0f) / 20.0f;
                 }
 
                 if ((g_CurrentPlayer->pause_state == 0) || (g_CurrentPlayer->pause_state == 2) || (g_CurrentPlayer->pause_state == 3))
@@ -3563,7 +3640,7 @@ void bondviewWatchAnimationTick(void)
 
                 if ((g_CurrentPlayer->step_in_view_watch_animation != 0) && (g_CurrentPlayer->step_in_view_watch_animation != 3))
                 {
-                    sp28 = (g_CurrentPlayer->pause_watch_related_adjust * 40.0f) / 20.0f;
+                    sp28 = (PLAYER_WATCH_ANIM_FRAME(g_CurrentPlayer) * 40.0f) / 20.0f;
                 }
 
                 sp20 = sp28 + 20.0f;
@@ -4317,10 +4394,14 @@ void bondviewMoveAnimationTick(f32 speed, f32 speedforwards, f32 speedsideways)
     {
         if (g_CurrentPlayer->startnewbonddie)
         {
+#if defined(_WIN64)
+            bheadStartDeathAnimation(sl_anim_from_offset((uintptr_t)g_bondviewBondDeathAnimations[((u32) randomGetNext() % (u32) g_bondviewBondDeathAnimationsCount)]), randomGetNext() & 1, 0.0f, 1.0f);
+#else
             // HACK: ptr_animation_table dereference addition is backwards.
             // this should be:
             // ptr_animation_table->data[g_bondviewBondDeathAnimations[((u32) randomGetNext() % (u32) g_bondviewBondDeathAnimationsCount)]]
             bheadStartDeathAnimation((struct ModelAnimation *) ((s32)g_bondviewBondDeathAnimations[((u32) randomGetNext() % (u32) g_bondviewBondDeathAnimationsCount)] + (s32)&ptr_animation_table->data[0]), randomGetNext() & 1, 0.0f, 1.0f);
+#endif
             g_CurrentPlayer->startnewbonddie = FALSE;
         }
 
@@ -7711,6 +7792,8 @@ void MoveBond(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
         f32 sp240;
 #ifdef __sgi
         struct move_bond_temp_struct curLocus;
+#elif defined(_WIN64)
+        struct StanSpecialTileFlags curLocus;
 #else
         /* stanTileDistanceRelated zeroes SIXTEEN words through this pointer
          * (stan.c:2421, the `for(i=0;;)` HACK loop), and
@@ -8792,7 +8875,7 @@ void bondviewUpdateCameraMatrices(coord3d* cam_pos, coord3d* cam_look_dir, coord
 	}
 
     guMtxF2L((f32 (*)[4]) &sp60, temp_s0);
-    set_BONDdata_field_10E0((s32) temp_s0);
+    set_BONDdata_field_10E0(temp_s0);
 #ifndef __sgi
     /* #45 FIELD OF VIEW: this is the world projection with the view folded
      * in - the matrix props, explosions and glass load as their projection
@@ -8800,8 +8883,8 @@ void bondviewUpdateCameraMatrices(coord3d* cam_pos, coord3d* cam_look_dir, coord
      * named to the native renderer beside fr.c's, and the same FOV scale
      * reaches it. A note, not a change. */
     {
-        extern void sl_gfx_note_world_projection2(unsigned int addr);
-        sl_gfx_note_world_projection2((unsigned int) osVirtualToPhysical((void *) temp_s0));
+        extern void sl_gfx_note_world_projection2(uintptr_t addr);
+        sl_gfx_note_world_projection2(osVirtualToPhysical((void *) temp_s0));
     }
     /* High-refresh presentation (src/gfx/sl_gfx_present.c): the camera this
      * frame's world matrices were built from - eye, look, up, the render
@@ -8829,7 +8912,7 @@ void bondviewUpdateCameraMatrices(coord3d* cam_pos, coord3d* cam_look_dir, coord
     currentPlayerSetMatrix10CC((Mtxf* ) g_CurrentPlayer->field_64);
     currentPlayerSetViewToWorldMtxf((Mtxf* ) g_CurrentPlayer->field_68);
 
-    sub_GAME_7F078464((s32) lookat);
+    sub_GAME_7F078464(lookat);
     bondviewUpdateFrustumPlanes();
     store_BONDdata_curpos_to_previous();
 }
@@ -8957,11 +9040,11 @@ void bondviewSelectCuff(Model *model, ModelFileHeader *header, s32 switchindex)
 
     local = fileGetBondForCurrentFolder();
     switches = header->Switches;
-    offset = switchindex << 2;
+    offset = switchindex * sizeof(*switches);
 
     if (1);
 
-    // byte-indexed on purpose: offset = switchindex * 4. &switches[i] won't match.
+    // The switch table contains host pointers, which are eight bytes on Win64.
     base = (ModelNode **) (((u8 *) switches) + offset);
 
     if (base[0] != NULL)
@@ -9081,7 +9164,7 @@ Gfx *bondviewRenderWatch(Gfx *gdl)
     watchpos = ZeroCoordWatchPos;
     objheader = get_ptr_itemheader_in_hand(GUNLEFT);
     nodepos = (f32 *) objheader->Switches[3];
-    rwdata = modelGetNodeRwData((Model *) (&g_CurrentPlayer->something_with_watch_object_instance), (ModelNode *) nodepos);
+    rwdata = modelGetNodeRwData(PLAYER_WATCH_MODEL(g_CurrentPlayer), (ModelNode *) nodepos);
     perspmtx = dynAllocateMatrix();
 #if defined(VERSION_EU)
     guPerspective(perspmtx, &perspNorm, g_CurrentPlayer->zoominfovy, 1.4005603f, 10.0f, 300.0f, 1.0f);
@@ -9089,7 +9172,11 @@ Gfx *bondviewRenderWatch(Gfx *gdl)
     guPerspective(perspmtx, &perspNorm, g_CurrentPlayer->zoominfovy, 1.4545455f, 10.0f, 300.0f, 1.0f);
 #endif
  
+#if defined(_WIN64)
+    gSPMatrix(gdl++, OS_PHYSICAL_TO_K0(perspmtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
+#else
     gSPMatrix(gdl++, OS_PHYSICAL_TO_K0((u32) perspmtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
+#endif
     gSPPerspNormalize(gdl++, perspNorm);
 
     // Keep this nested block for matching.
@@ -9123,22 +9210,24 @@ Gfx *bondviewRenderWatch(Gfx *gdl)
         matrix_4x4_set_position_and_rotation_around_y(watchpos.f, (360.0f - g_CurrentPlayer->vv_theta) * 0.017453292f, &watchmtx);
         matrix_4x4_multiply_homogeneous_in_place(camGetWorldToScreenMtxf(), &watchmtx);
         matrices = dynAllocate(objheader->numMatrices << 6);
-        bondviewSelectCuff((Model *) (&g_CurrentPlayer->something_with_watch_object_instance), objheader, 4);
+        bondviewSelectCuff(PLAYER_WATCH_MODEL(g_CurrentPlayer), objheader, 4);
         renderdata.basemtx = &watchmtx;
         renderdata.mtxlist = matrices;
-        subcalcmatrices(&renderdata, (Model *) (&g_CurrentPlayer->something_with_watch_object_instance));
+        subcalcmatrices(&renderdata, PLAYER_WATCH_MODEL(g_CurrentPlayer));
         nodepos = (f32 *) objheader->Switches[0]->Data;
         time = watch_time_0;
-        t = g_CurrentPlayer->pause_watch_related_adjust / 20.0f;
+        t = PLAYER_WATCH_ANIM_FRAME(g_CurrentPlayer) / 20.0f;
     
         if (t > 1.0f)
         {
             t = 1.0f;
         }
     
-        targetpos.x = matrices->m[3][0] + (((g_CurrentPlayer->field_1D4 - (nodepos[0] * g_CurrentPlayer->watch_scale_destination)) - matrices->m[3][0]) * t);
-        targetpos.y = matrices->m[3][1] + (((g_CurrentPlayer->field_1D8 + (nodepos[2] * g_CurrentPlayer->watch_scale_destination)) - matrices->m[3][1]) * t);
-        targetpos.z = matrices->m[3][2] + (((g_CurrentPlayer->pause_watch_position - (nodepos[1] * g_CurrentPlayer->watch_scale_destination)) - matrices->m[3][2]) * t);
+        /* The old player field at 0x244 aliases Model.scale only in the
+         * 32-bit layout. Win64 keeps the watch model in native storage. */
+        targetpos.x = matrices->m[3][0] + (((g_CurrentPlayer->field_1D4 - (nodepos[0] * PLAYER_WATCH_MODEL(g_CurrentPlayer)->scale)) - matrices->m[3][0]) * t);
+        targetpos.y = matrices->m[3][1] + (((g_CurrentPlayer->field_1D8 + (nodepos[2] * PLAYER_WATCH_MODEL(g_CurrentPlayer)->scale)) - matrices->m[3][1]) * t);
+        targetpos.z = matrices->m[3][2] + (((g_CurrentPlayer->pause_watch_position - (nodepos[1] * PLAYER_WATCH_MODEL(g_CurrentPlayer)->scale)) - matrices->m[3][2]) * t);
     
         matrix_4x4_set_basis_and_position_target(&targetmtx, 0.0f, 0.0f, 0.0f, g_CurrentPlayer->field_1E0, g_CurrentPlayer->field_1E4, g_CurrentPlayer->field_1E8, g_CurrentPlayer->field_1EC, g_CurrentPlayer->field_1F0, g_CurrentPlayer->field_1F4);
         matrix_4x4_get_rotation_around_xyz(matrices, &currot);
@@ -9149,7 +9238,7 @@ Gfx *bondviewRenderWatch(Gfx *gdl)
         quaternion_slerp(quat1, quat2, t, quat3);
         quaternion_to_matrix(quat3, matrices->m);
         matrix_4x4_set_position(&targetpos, matrices);
-        matrix_scalar_multiply(g_CurrentPlayer->watch_scale_destination, (f32 *) matrices);
+        matrix_scalar_multiply(PLAYER_WATCH_MODEL(g_CurrentPlayer)->scale, (f32 *) matrices);
         total_seconds = time / 60;
         seconds = total_seconds % 60;
         total_minutes = total_seconds / 60;
@@ -9202,10 +9291,10 @@ Gfx *bondviewRenderWatch(Gfx *gdl)
          * is unchanged. */
         {
             extern void sl_vm_watch_begin(void *model, ModelRenderData *mr);
-            sl_vm_watch_begin(&g_CurrentPlayer->something_with_watch_object_instance, &renderdata);
+            sl_vm_watch_begin(PLAYER_WATCH_MODEL(g_CurrentPlayer), &renderdata);
         }
 #endif
-        subdraw(&renderdata, (Model *) (&g_CurrentPlayer->something_with_watch_object_instance));
+        subdraw(&renderdata, PLAYER_WATCH_MODEL(g_CurrentPlayer));
 #ifndef __sgi
         {
             extern void sl_vm_asset_end(void);
@@ -9222,7 +9311,7 @@ Gfx *bondviewRenderWatch(Gfx *gdl)
         matrix_4x4_7F058C88();
         gdl = draw_watch_current_page(gdl, finalmtx, (g_CurrentPlayer->watch_animation_state == 5) || (g_CurrentPlayer->watch_animation_state == 12));
         matrix_4x4_7F058C64();
-        bondviewTransformManyPosToViewMatrix(g_CurrentPlayer->field_23C, objheader->numMatrices);
+        bondviewTransformManyPosToViewMatrix(PLAYER_WATCH_MODEL(g_CurrentPlayer)->render_pos, objheader->numMatrices);
         matrix_4x4_7F058C88();
     }
  
@@ -9291,7 +9380,7 @@ void mp_respawn_handler(void)
 {
     coord3d start_pos = ZeroCoordSpawnPos;
     f32 start_look_angle;
-    s32 start_stan;
+    StandTile *start_stan;
     s32 pad;
     f32 stan_height;
     s32 var_v0;
@@ -9383,7 +9472,7 @@ void mp_respawn_handler(void)
             switch (intro_record->type) 
             {
                 case 0: // INTROTYPE_SPAWN
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroSpawn));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroSpawn);
                     break;
                 case 1: // INTROTYPE_ITEM
                     if (check_ramrom_flags() == ((struct SetupIntroAmmo*)intro_record)->is_demo_playback) {
@@ -9393,28 +9482,28 @@ void mp_respawn_handler(void)
                             bondinvAddInvItem(((struct SetupIntroItem*)intro_record)->item_right);
                         }
                     }
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroItem));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroItem);
                     break;
                 case 2: // INTROTYPE_AMMO
                     if (check_ramrom_flags() == ((struct SetupIntroAmmo*)intro_record)->is_demo_playback) {
                         give_cur_player_ammo(((struct SetupIntroAmmo*)intro_record)->ammo_type, ((struct SetupIntroAmmo*)intro_record)->ammo_amount);
                     }
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroAmmo));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroAmmo);
                     break;
                 case 3: // INTROTYPE_SWIRL
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroSwirl));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroSwirl);
                     break;
                 case 4: // INTROTYPE_ANIM
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroAnim));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroAnim);
                     break;
                 case 5: // INTROTYPE_CUFF
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroCuff));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroCuff);
                     break;
                 case 6: // INTROTYPE_CAMERA
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroCamera));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroCamera);
                     break;
                 default: // INTROTYPE_WATCH, INTROTYPE_CREDITS
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroEmpty));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroEmpty);
                     break;
             }
     #ifdef DEBUG
@@ -9731,8 +9820,8 @@ Gfx *maybe_mp_interface(Gfx *gdl)
                 }
             }
         }
-        if (modelGetAnimFrame(&g_CurrentPlayer->model) >=
-            modelGetAnimEndFrame(&g_CurrentPlayer->model))
+        if (modelGetAnimFrame(PLAYER_HEAD_MODEL(g_CurrentPlayer)) >=
+            modelGetAnimEndFrame(PLAYER_HEAD_MODEL(g_CurrentPlayer)))
         {
             if (g_CurrentPlayer->redbloodfinished)
             {
@@ -10412,10 +10501,10 @@ void hudmsgsSetOff(s32 flags)
 
 
 #ifdef VERSION_US
-void setFontTables(s32 arg0, s32 arg1)
+void setFontTables(struct fontchar *chars, struct font *font)
 {
-    copy_2ndfonttable = arg0;
-    copy_1stfonttable = arg1;
+    copy_2ndfonttable = chars;
+    copy_1stfonttable = font;
 }
 #endif
 
@@ -10616,7 +10705,7 @@ Gfx* hudmsgBottomRender(Gfx* arg0)
             }
 
             view_vert = view_top - view_top_offset;
-            arg0 = draw_blackbox_to_screen(arg0, (s32) &view_left, (s32) &view_vert, (s32) &view_horiz, (s32) &view_top);
+            arg0 = draw_blackbox_to_screen(arg0, &view_left, &view_vert, &view_horiz, &view_top);
             arg0 = combiner_bayer_lod_perspective(textRenderOutlined(arg0, &view_left, &view_vert, stringbuffer_lowerleft[status_bar_text_buffer_index], BONDVIEW_2ND_FONTTABLE(status_bar_text_buffer_index), BONDVIEW_1ST_FONTTABLE(status_bar_text_buffer_index), -1, 0x646464FFU, (s16) (s32) viGetX(), (s16) viGetY(), 0, 0));
         }
     }
@@ -10856,7 +10945,7 @@ s32 playerTick(PropRecord *prop)
     f32 mtx[16];
 #endif
     s32 tailret;
-    s32 anim;
+    SL_HOST_ADDR anim;
     f32 angle;
     f32 frame;
     f32 local90;
@@ -10868,7 +10957,7 @@ s32 playerTick(PropRecord *prop)
     coord3d off;
     s32 i;
     s32 found;
-    s32 cur;
+    SL_HOST_ADDR cur;
     PropRecord *rightprop;
     struct WeaponObjRecord *leftobj;
     struct WeaponObjRecord *rightobj;
@@ -10980,7 +11069,7 @@ s32 playerTick(PropRecord *prop)
             {
                 cur = ppointers[index]->players_cur_animation;
  
-                if (cur == (g_bondviewBondDeathAnimations[i] + ((s32) ptr_animation_table)))
+                if (cur == (g_bondviewBondDeathAnimations[i] + ((SL_HOST_ADDR) ptr_animation_table)))
                 {
                     found = 1;
                 }
@@ -10993,7 +11082,7 @@ s32 playerTick(PropRecord *prop)
             }
             else
             {
-                anim = g_bondviewBondDeathAnimations[randomGetNext() % g_bondviewBondDeathAnimationsCount] + ((s32) ptr_animation_table);
+                anim = g_bondviewBondDeathAnimations[randomGetNext() % g_bondviewBondDeathAnimationsCount] + ((SL_HOST_ADDR) ptr_animation_table);
                 angle = 0.5f;
             }
  
@@ -11175,7 +11264,7 @@ lean_return_to_centre:
  
             if (fa->anim != 0)
             {
-                anim = fa->anim + (s32) ptr_animation_table;
+                anim = fa->anim + (SL_HOST_ADDR) ptr_animation_table;
             }
  
             angle *= fa->x;
@@ -11188,7 +11277,14 @@ lean_return_to_centre:
 join_768:
         if ((firingtable != NULL) && (anim == 0))
         {
+#ifdef __sgi
             anim = *((s32 *) firingtable);
+#else
+            /* the table's first member is the anim union that
+             * initResolveAnimGroupTable filled with the resolved
+             * ModelAnimation; read it as that pointer, at its own width */
+            anim = (SL_HOST_ADDR) firingtable->anim.anim;
+#endif
         }
  
         if (anim != cur)
@@ -11449,7 +11545,7 @@ void sub_GAME_7F08BEEC(Mtxf *matrices, s32 count)
 
     for (i = 0, j = 0; i < count; i++, j += sizeof(Mtxf))
     {
-        matrix_4x4_multiply_homogeneous(currentPlayerGetViewToWorldMtxf(), (Mtxf *)((u32)matrices + j), &sp40);
+        matrix_4x4_multiply_homogeneous(currentPlayerGetViewToWorldMtxf(), (Mtxf *)((uintptr_t)matrices + j), &sp40);
 
         sp40.m[3][0] -= g_CurrentPlayer->current_model_pos.f[0];
         sp40.m[3][1] -= g_CurrentPlayer->current_model_pos.f[1];

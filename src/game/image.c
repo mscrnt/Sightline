@@ -1,6 +1,8 @@
 #include <ultra64.h>
 #ifndef __sgi
+#include <stdint.h>
 #include "../sl_endian.h"
+#include "../native/sl_texword.h"
 #endif
 #include "bondconstants.h"
 #include "image.h"
@@ -160,7 +162,11 @@ s32 texInflateZlib(u8 *src, u8 *dst, s32 arg2, s32 forcenumimages, struct texpoo
     s32 j;
     s32 unused;
     u8 scratch2[0x800];
+#ifdef __sgi
     u8 scratch[0x2100];
+#else
+    struct huft scratch[SL_RZIP_HUFT_ENTRIES];
+#endif
     u16 palette[0x100];
 
     totalbytesout = 0;
@@ -228,7 +234,7 @@ s32 texInflateZlib(u8 *src, u8 *dst, s32 arg2, s32 forcenumimages, struct texpoo
             return j * 0;
         }
 
-        decompressdata(img_curpos, &scratch2, (struct huft *)&scratch);
+        decompressdata(img_curpos, &scratch2, (struct huft *) scratch);
         imagebytesout = texAlignIndices(scratch2, width, height, format, &dst[totalbytesout]);
         texSetBitstring(rzipGetSomething());
 
@@ -344,7 +350,13 @@ s32 texAlignIndices(u8 *src, s32 width, s32 height, s32 format, u8 *dst)
             src++;
         }
 
+#ifndef __sgi
+        /* As in texReadUncompressed: the row is aligned at the pointer's
+         * width, so a pool above 4 GB keeps its upper half. */
+        outptr = (u8 *)(((uintptr_t)outptr + 7) & ~(uintptr_t)7);
+#else
         outptr = (u8 *)(((u32)outptr + 7) & ~7);
+#endif
     }
 
     return outptr - dst;
@@ -823,9 +835,44 @@ s32 texFindClosestColourIndexIA(u16 *palette, s32 numcolours, s32 intensity, s32
  * h = height in pixels
  * c = compression method (see TEXCOMPMETHOD constants)
  */
+#ifndef __sgi
+/*
+ * The scratch the channel decoders below write into, sized for any image
+ * header rather than the cartridge's 8 KiB.
+ *
+ * An image passes the width * height <= 0x2000 check before it is decoded,
+ * and the writers then reach at most ("images text and font/Huffman/huffman
+ * compression types.txt": table #1, at most 4 bytes per pixel; table #2, the
+ * 1-bit-alpha types):
+ *   - numchannels (<= 4) bytes per pixel from texInflateHuffman,
+ *     texInflateRle and texBlur, and texReadAlphaBits' alpha bytes at
+ *     [3 * w * h, 4 * w * h): 4 * 0x2000;
+ *   - texInflateRle with a block size above 8 bits stores u16 blocks, and its
+ *     last run can end up to 142 blocks past the count (a run field of at
+ *     most 7 bits, 127, plus a fudge of at most 15): 2 * (4 * 0x2000 + 142);
+ *   - texInflateHuffman's u16 path needs more than 256 symbols, which only the
+ *     lookup methods pass, for w * h values: 2 * 0x2000.
+ *
+ * Texture 0x9C0 (64 x 64, format 6 with a 1-bit alpha, method 8;
+ * "images text and font/imageTypes.txt") needs 0x4000: texReadAlphaBits writes
+ * scratch[0x3000..0x3FFF]. With the 8 KiB array those writes landed in the
+ * frames above this one - texLoad's saved registers and return address - and
+ * the native load faulted. It is the only one of the USA ROM's 2,698
+ * textures past 0x2000. Natively every byte the decoders store is now kept
+ * and read back from the scratch; the decode itself is unchanged. The
+ * cartridge arm keeps Rare's array, where those stores land in whatever its
+ * frame layout puts above it.
+ */
+#define SL_TEX_NONZLIB_SCRATCH (2 * (4 * 0x2000 + 142))
+#endif
+
 s32 texInflateNonZlib(u8 *src, u8 *dst, s32 arg2, s32 forcenumimages, struct texpool *arg4)
 {
+#ifdef __sgi
     u8 scratch[0x2000];
+#else
+    u8 scratch[SL_TEX_NONZLIB_SCRATCH];
+#endif
     u8 lookup[0x1000];
     u32 stack;
     s32 i;
@@ -1657,7 +1704,7 @@ void texReadAlphaBits(u8 *image,s32 count)
  *
  * Store the bytes explicitly, exactly as texChannelsToPixels does. The value
  * computed is untouched, including texInflateLookup's RGB24 case having no
- * `| 0xff` where its two siblings do - that is Rare's, and rule 5 keeps it.
+ * `| 0xff` where its two siblings do - that is Rare's behaviour and is kept.
  */
 static void texStoreTexel32(u32 *dst, u32 v)
 {
@@ -1682,9 +1729,15 @@ static void texStoreTexel16(u16 *dst, u32 v)
  */
 s32 texReadUncompressed(u8 *dst, s32 width, s32 height, s32 format)
 {
+#ifndef __sgi
+	u32 *dst32 = (u32 *)(((uintptr_t)dst + 0xf) & ~(uintptr_t)0xf);
+	u16 *dst16 = (u16 *)(((uintptr_t)dst + 7) & ~(uintptr_t)7);
+	u8 *dst8 = (u8 *)(((uintptr_t)dst + 7) & ~(uintptr_t)7);
+#else
 	u32 *dst32 = (u32 *)(((u32)dst + 0xf) & ~0xf);
 	u16 *dst16 = (u16 *)(((u32)dst + 7) & ~7);
 	u8 *dst8 = (u8 *)(((u32)dst + 7) & ~7);
+#endif
 	s32 x;
 	s32 y;
 
@@ -2549,7 +2602,13 @@ struct tex *texFindInPool(s32 texturenum, struct texpool *arg1)
 
 s32 texFreeBytesInBuffer(struct texpool *arg0)
 {
+#ifdef __sgi
 	return (u32)arg0->rightpos - (u32)arg0->leftpos;
+#else
+	/* Both positions lie in one pool buffer: their distance, without first
+	 * narrowing either host address. */
+	return (s32)((u8 *)arg0->rightpos - arg0->leftpos);
+#endif
 }
 
 
@@ -2574,7 +2633,8 @@ void texLoadFromDisplayList(Gfx *gdl, struct texpool *arg1)
     {
         if (SL_DLOP(bytes) == G_SETTIMG && (*(u32 *)(bytes + 4) >> 16) == 0xabcd)
         {
-            texLoad((u32 *)((s32)bytes + 4), arg1);
+            /* w1 of the 8-byte FD command: the list's own host address + 4 */
+            texLoad((s32 *)(bytes + 4), arg1);
         }
 
         bytes += 8;
@@ -2584,6 +2644,91 @@ void texLoadFromDisplayList(Gfx *gdl, struct texpool *arg1)
 
 
 extern u8 _imagesSegmentRomStart;
+
+#ifndef __sgi
+/*
+ * texLoad admits a zlib texture once 0xA28 (2,600) bytes are free, then puts an
+ * 8-byte prefix and a struct tex record (16 bytes on x86, 24 on x64) in the
+ * pool before decoding. Sixteen USA textures decode to more than that leaves:
+ * 386-391 to 2,696 bytes, 1401-1404 to 2,688, 1405-1408 to 2,608 and 392-393
+ * to 2,592 (the video and audio tape models). With 2,600 <= free < 8 + bytes +
+ * the record, the in-place decode runs over the new record and on into the
+ * older records at the pool's right end - by up to 104 bytes, the older
+ * records' data pointers among them.
+ *
+ * The decoder's output is bounded. texInflateZlib rejects an image of more
+ * than 4,096 texels, and texAlignIndices writes at most one byte per texel of
+ * a CI8 or CI4 image (the formats it handles), each row padded to 8 bytes, so
+ * one image is at most max h * ((w + 7) & ~7) over w * h <= 4096: 5,760 bytes
+ * (17 x 240). Explicit levels decode `lod` images. Otherwise one image is
+ * decoded and texShrinkPaletted builds the mip chain, which stops once the
+ * total passes 0x800, but only after writing the image it rejects, so two
+ * images bound it. The palette adds at most 256 entries of 2 bytes, and the
+ * total is rounded up to 8.
+ *
+ * Where the room before the new record is at least that bound, the decode
+ * runs in place exactly as before. Otherwise it runs into a staging copy of
+ * the room (row padding and texShrinkPaletted's |= read what is already
+ * there; the rows are padded by address, so the copy keeps the address modulo
+ * 8). A result no larger than the room is copied back: within the room, these
+ * are the bytes the in-place decode leaves, and nothing past it is written. A
+ * larger result takes Rare's no-room path, with the texture cache entry it
+ * added undone. The cartridge arm keeps Rare's in-place decode.
+ *
+ * Measured on the USA ROM (the 20 campaign stages, 600 headless frames each,
+ * x86 and x64): at every zlib load the room exceeded the bound by at least
+ * 49 KB, so those loads all decode in place.
+ */
+#define SL_TEXZ_IMAGE_MAX       5760
+#define SL_TEXZ_BOUND(images)   ((images) * SL_TEXZ_IMAGE_MAX + 0x100 * 2 + 8)
+
+static u8 sl_texz_stage[SL_TEXZ_BOUND(63) + 8] __attribute__((aligned(8)));
+
+/* bytes decoded into pool->leftpos, or -1 when they do not fit before
+ * pool->rightpos (the new record); the bytes before the record are then left
+ * as they were, and only the record's own fields have been set */
+static s32 sl_texInflateZlibFitted(u8 *src, s32 explicitlods, s32 lod, struct texpool *pool)
+{
+    u8 *dst = pool->leftpos;
+    s32 room = (s32) ((u8 *) pool->rightpos - dst);
+    s32 bound = SL_TEXZ_BOUND((explicitlods && lod > 2) ? lod : 2);
+    u8 *stage;
+    s32 bytesout;
+    s32 cachecount;
+    s32 i;
+    struct texcacheitem cacheitem;
+
+    if (room >= bound)
+    {
+        return texInflateZlib(src, dst, explicitlods, lod, pool);
+    }
+
+    stage = sl_texz_stage + ((uintptr_t) dst & 7);
+    for (i = 0; i < room; i++)
+    {
+        stage[i] = dst[i];
+    }
+
+    cachecount = g_TexCacheCount;
+    cacheitem = g_TexCacheItems[cachecount];
+
+    bytesout = texInflateZlib(src, stage, explicitlods, lod, pool);
+
+    if (bytesout > room)
+    {
+        g_TexCacheCount = cachecount;
+        g_TexCacheItems[cachecount] = cacheitem;
+        return -1;
+    }
+
+    for (i = 0; i < room; i++)
+    {
+        dst[i] = stage[i];
+    }
+
+    return bytesout;
+}
+#endif
 
 /**
  * Load and decompress a texture from ROM.
@@ -2644,7 +2789,17 @@ void texLoad(s32 *updateword, struct texpool *pool)
 
     if (tex == NULL)
     {
+#ifdef __sgi
         alignedcompbuffer = (u8 *) (((u32)compbuffer + 0xF) >> 4 << 4);
+#else
+        /* compbuffer is a stack array, so this rounds a host address up to the
+         * next 16-byte boundary. A u32 cast truncates that address wherever
+         * pointers are wider than 32 bits, and the alignment only lands on the
+         * intended buffer while the stack happens to sit below 4 GB. uintptr_t
+         * is the pointer width, and is 32-bit on x86, where the result is
+         * unchanged. */
+        alignedcompbuffer = (u8 *) (((uintptr_t)compbuffer + 0xF) & ~(uintptr_t)0xF);
+#endif
 
         if (alignedcompbuffer);
         if (tex);
@@ -2681,7 +2836,13 @@ void texLoad(s32 *updateword, struct texpool *pool)
             // only other option is a crash. GBI commands contain texture IDs
             // instead of pointers, and they must be replaced with pointers.
             if ((!iszlib && (texFreeBytesInBuffer(pool) < 0x10CC)) || (iszlib && texFreeBytesInBuffer(pool) < 0xA28)) {
+#ifdef __sgi
                 *updateword = osVirtualToPhysical(pool->start);
+#else
+                /* The word is 32 bits by format; natively it holds the
+                 * texture word for the address (src/native/sl_texword.h). */
+                *updateword = (s32) sl_texword_encode(osVirtualToPhysical(pool->start));
+#endif
                 return;
             }
 
@@ -2698,7 +2859,20 @@ void texLoad(s32 *updateword, struct texpool *pool)
 
             // Extract the texture data to the allocation (pool->leftpos)
             if (iszlib) {
+#ifdef __sgi
                 bytesout = texInflateZlib(compptr, pool->leftpos, sp14a8, lod, pool);
+#else
+                bytesout = sl_texInflateZlibFitted(compptr, sp14a8, lod, pool);
+
+                if (bytesout < 0)
+                {
+                    /* it does not fit after all: the no-room path above */
+                    pool->rightpos++;
+                    pool->leftpos -= 8;
+                    *updateword = (s32) sl_texword_encode(osVirtualToPhysical(pool->start));
+                    return;
+                }
+#endif
             } else {
                 bytesout = texInflateNonZlib(compptr, pool->leftpos, sp14a8, lod, pool);
             }
@@ -2726,7 +2900,14 @@ void texLoad(s32 *updateword, struct texpool *pool)
         texFreeBytesInBuffer(pool);
     }
 
+#ifdef __sgi
     *updateword = osVirtualToPhysical(tex->data);
+#else
+    /* The ID word becomes the texture word for tex->data: the address itself
+     * where it fits, a handle every reader resolves where it does not
+     * (src/native/sl_texword.h). */
+    *updateword = (s32) sl_texword_encode(osVirtualToPhysical(tex->data));
+#endif
 }
 
 

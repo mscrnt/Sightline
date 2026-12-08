@@ -22,6 +22,7 @@
 #ifndef __sgi
 
 #include <ultra64.h>
+#include "sl_host_alloc.h"          /* getenv: the decomp stdlib.h omits it */
 #include <bondgame.h>
 #include "music.h"
 

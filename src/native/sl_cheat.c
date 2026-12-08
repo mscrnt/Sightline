@@ -11,6 +11,17 @@
  *
  *   SL_CHEATS=<name,name,...>   activate GoldenEye's own cheats for the level
  *   SL_WEAPON=<name|number>     put that item in Bond's right hand at spawn
+ *   SL_ITEMS=<id,id,...>        add those inventory items at spawn WITHOUT
+ *                               equipping anything. The hand-weapon knob
+ *                               above cannot reach gadgets and mission items
+ *                               (they are not hand weapons - bondinv.c:260
+ *                               treats everything at or above ITEM_BOMBCASE
+ *                               as equipment), and no campaign level hands
+ *                               Bond one at spawn, so the watch's equipment
+ *                               page and the wheel's ITEMS ring are otherwise
+ *                               unreachable from a direct boot. Ids are
+ *                               ITEM_IDS values, by number or by any name the
+ *                               table below knows.
  *   SL_STAGE_FLAGS=<hex>[@<n>]  raise those bits of the level's stage-flag
  *                               register n frames after first person (default
  *                               120) - the register the setup's AI lists test
@@ -103,6 +114,32 @@ static int sl_eq(const char *a, const char *b)
 extern void update_menu15_cheat(void);
 extern void gunRequestHandWeaponChange(enum GUNHAND hand, s32 nextWeapon, s32 cycleDirection);
 extern s32  get_max_ammo_for_weapon(enum ITEM_IDS weapon);
+
+/* Player launcher preference: make the ordinary cheat-menu entries available
+ * without fabricating mission times, editing EEPROM, or activating a cheat.
+ * frontCheckIfCheatIsUnlocked is the menu-only caller; save unlock accounting
+ * continues to call the real completion queries. */
+int sl_cheat_menu_unlock_all(void)
+{
+    const char *value = getenv("SL_UNLOCK_ALL_CHEATS");
+    return value != NULL && value[0] == '1' && value[1] == '\0';
+}
+
+/* The launcher's independent All Levels option is applied at File Select,
+ * before mission availability is calculated. It does not edit save data. */
+int sl_cheat_launch_all_levels(void)
+{
+    const char *value = getenv("SL_UNLOCK_ALL_LEVELS");
+    return value != NULL && value[0] == '1' && value[1] == '\0';
+}
+
+void sl_cheat_apply_launcher_levels(void)
+{
+    if (sl_cheat_launch_all_levels()) {
+        g_CheatActivated[CHEAT_ALL_LEVELS] = 1;
+        update_menu15_cheat();
+    }
+}
 
 struct sl_name_id { const char *name; int id; };
 
@@ -254,6 +291,10 @@ static int sl_name_lookup(const struct sl_name_id *tab, const char *tok,
 }
 
 #define SL_CHEAT_MAX 16
+#define SL_ITEM_MAX 16
+static int g_sc_item_n;
+static int g_sc_items[SL_ITEM_MAX];
+static int g_sc_items_done;
 static int g_sc_checked;
 static int g_sc_cheat_n;
 static int g_sc_cheats[SL_CHEAT_MAX];
@@ -328,6 +369,24 @@ static void sl_cheat_check_env(void)
             g_sc_weapon = id;
     }
 
+    e = getenv("SL_ITEMS");
+    if (e != NULL && *e != '\0') {
+        const char *p = e;
+        while (*p != '\0') {
+            const char *q = p;
+            int id;
+            while (*q != '\0' && *q != ',') q++;
+            id = sl_name_lookup(g_item_names, p, (unsigned) (q - p), "item");
+            if (id <= ITEM_UNARMED || id >= ITEM_IDS_MAX) {
+                fprintf(stderr, "sl_cheat: unknown item '%.*s' ignored\n",
+                        (int) (q - p), p);
+            } else if (g_sc_item_n < SL_ITEM_MAX) {
+                g_sc_items[g_sc_item_n++] = id;
+            }
+            p = (*q == ',') ? q + 1 : q;
+        }
+    }
+
     e = getenv("SL_STAGE_FLAGS");
     if (e != NULL && *e != '\0')
         sl_cheat_parse_flags(e);
@@ -343,6 +402,7 @@ void sl_cheat_poll(void)
         sl_cheat_check_env();
     if ((g_sc_cheat_n == 0 || g_sc_cheats_done) &&
         (g_sc_weapon < 0 || g_sc_weapon_done) &&
+        (g_sc_item_n == 0 || g_sc_items_done) &&
         (g_sc_flags == 0 || g_sc_flags_done))
         return;
 
@@ -374,6 +434,23 @@ void sl_cheat_poll(void)
         for (i = 0; i < g_sc_cheat_n; i++)
             fprintf(stderr, " cheat %d", g_sc_cheats[i]);
         fprintf(stderr, "  (append-sp=%d)\n", (int) g_AppendCheatSinglePlayer);
+    }
+
+    /* Inventory items: added through the pickup path, nothing equipped and no
+     * hand touched, so the watch's equipment page and the wheel's ITEMS ring
+     * have content at a direct boot. Added once the player exists; an item
+     * the level already gave is left alone. */
+    if (g_sc_item_n != 0 && !g_sc_items_done) {
+        int i;
+        for (i = 0; i < g_sc_item_n; i++) {
+            if (!bondinvItemAvailable((enum ITEM_IDS) g_sc_items[i]))
+                bondinvAddInvItem((enum ITEM_IDS) g_sc_items[i]);
+        }
+        g_sc_items_done = 1;
+        fprintf(stderr, "sl_cheat: added");
+        for (i = 0; i < g_sc_item_n; i++)
+            fprintf(stderr, " item %d", g_sc_items[i]);
+        fprintf(stderr, "\n");
     }
 
     /* Weapon: after the first-person transition has equipped the level's own

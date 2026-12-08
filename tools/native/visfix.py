@@ -7,9 +7,17 @@ BEFORE the game's sample consume - one frame of phase error.  Replaying one at
 the default lag diverges: a one-unit bounding-box difference amplifies into a
 different room within a thousand frames.
 
-Recordings made after the fix carry the "SVI1" stamp and need nothing.  This
+Recordings made after the fix carry a stamp - "SVI1", or "SVI2" when the
+recorder was also writing a wheel audio fill sidecar - and need nothing.  This
 converts the ones made before it, so every recording replays with no special
 setting.  The transform is exactly reversible (drop the stamp, add 2 back).
+
+Converted files are stamped "SVI1", which is the truth about them: they predate
+the fill sidecar, so a replay warns about an absent one rather than refusing.
+EVERY known stamp is refused, not just the one written here - subtracting 2 a
+second time from an already-corrected stream is silent corruption, and a tool
+that only recognises the stamp of its own era does exactly that to a stream
+from a later one.
 
 DO NOT run this on the emulator traces from nativediff.py - those are produced
 at a different phase and are already correct.  It only touches unstamped files
@@ -20,13 +28,14 @@ and refuses anything already stamped.
 import struct, sys, pathlib
 
 MAGIC = 0x53564931
+STAMPS = (0x53564931, 0x53564932)
 
 
 def convert(path: pathlib.Path) -> str:
     raw = path.read_bytes()
     if len(raw) < 4:
         return "too short - skipped"
-    if struct.unpack(">I", raw[:4])[0] == MAGIC:
+    if struct.unpack(">I", raw[:4])[0] in STAMPS:
         return "already stamped - skipped"
     if len(raw) % 4:
         return "not a whole number of records - skipped"

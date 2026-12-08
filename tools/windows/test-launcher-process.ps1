@@ -66,7 +66,12 @@ try {
         SL_CONFIG = (Join-Path $previewData 'config.ini')
         SL_TEXPACK_ROOT = (Join-Path $previewData 'assets\texpacks')
         SL_WORLDASSET_ROOT = (Join-Path $previewData 'assets\worldassets')
+        SL_ASSET_OVERRIDE_DIR = (Join-Path $previewData 'assets')
         SL_WINDOW = '1'; SL_WINDOW_SIZE = '960x720'; SL_RUN = '0'
+        # NUL on all three standard handles (a character device, type 2), not
+        # the windowless console that made each stderr line a slow write.
+        stdin_console = '0'; stdout_console = '0'; stderr_console = '0'
+        stdin_type = '2'; stdout_type = '2'; stderr_type = '2'
     }
     foreach ($key in $expected.Keys) {
         if ($rows[$key] -cne $expected[$key]) {
@@ -76,7 +81,7 @@ try {
     if ((Get-ItemPropertyValue -Path 'HKCU:\Software\SightlinePreview' -Name RomPath) -cne $romPath) {
         throw 'Preview ROM path was not recorded.'
     }
-    Write-Output 'Preview launcher process, paths, and hidden console: pass'
+    Write-Output 'Preview launcher process, paths, hidden console and NUL standard handles: pass'
 } finally {
     $env:SL_ROM = $oldRom
     $env:SL_PROBE_OUT = $oldProbe

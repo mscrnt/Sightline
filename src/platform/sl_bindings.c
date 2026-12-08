@@ -10,8 +10,10 @@
  *
  *   - AIM had THREE keyboard/mouse sources (Q, right button, middle button;
  *     sl_input.c:1072-1073 before #46). Two slots per device is the whole
- *     editor, so the middle button is not a default any more; it is one
- *     capture away for anyone who used it.
+ *     editor, so the middle button stopped being a default then; it is one
+ *     capture away for anyone who used it. Q left AIM's second slot later,
+ *     for the WEAPON WHEEL row below - AIM keeps the right button, which is
+ *     the source every control style and every pointer-aim player uses.
  *   - The controller's PAD slots are ALWAYS live (since 2026-09-20 the pad
  *     is only ever the modern dual-stick controller, #63: no BUTTON MODE, no
  *     ORIGINAL profile). Their compiled default IS the DEFAULT button layout
@@ -134,6 +136,28 @@ static const struct action_meta g_actions[SL_ACT_COUNT] = {
      * compatibility alias in the round, and it exists because the settings
      * store's keys are identities rather than names. */
     { "texture_cycle",   "PRESENTATION",    "PRESENT",  SL_WHEEL_CTX_PLAY,   SL_PAIR_NONE    },
+    /* The WEAPON WHEEL's control. Not a gameplay semantic and not half of a
+     * pair. Its compiled defaults are the MIDDLE mouse button and Q: a ring
+     * reached from the mouse hand alone is awkward to hold while pointing at
+     * it, so the keyboard hand gets a source too.
+     *
+     * Q WAS AIM's SECOND SLOT, and moving a compiled default is a migration,
+     * not an edit. The persisted form decides who keeps Q: a slot sitting at
+     * its compiled default has NO line in the store (slot_persist removes
+     * it), and any slot a player has changed HAS one - including the explicit
+     * `none` a steal writes into the slot it emptied. So a file that merely
+     * held the old defaults carries no opinion about Q and takes the new
+     * table, while a file in which the player bound Q anywhere carries that
+     * binding as a line and keeps it, because defaults_vs_stored below drops
+     * a defaulted slot whose source a stored line already claims. AIM keeps
+     * the right mouse button, so no configuration loses the ability to aim.
+     *
+     * THE ONE CASE THE FORMAT CANNOT DISTINGUISH: a player whose final choice
+     * is byte-for-byte the old compiled default (Q captured back into AIM's
+     * second slot) leaves a store identical to one never touched, so they
+     * migrate with everyone else. It is not recoverable from the file and is
+     * not worth a second "was this ever edited" key per slot. */
+    { "weapon_wheel",    "WEAPON WHEEL",    "WHEEL",    SL_WHEEL_CTX_PLAY,   SL_PAIR_NONE    },
 };
 
 /* ------------------------------------------------------------ sources -- */
@@ -257,8 +281,9 @@ static const sl_bind_source g_none = { SL_SRC_NONE, 0, 0 };
 /* A bounded copy that writes AT MOST n bytes. NOT strncpy: in the native
  * binary that name resolves to the decomp's own src/str.c, whose loop copies
  * the terminator and then pads n - strlen more, i.e. n + 1 bytes for any
- * source shorter than n - Rare's implementation, kept as it is (project
- * rule 5), and one byte past every buffer handed to it. Measured 2026-09-18:
+ * source shorter than n - Rare's implementation, which is kept as it is
+ * because the decomp reproduces the cartridge's behaviour rather than
+ * correcting it, and one byte past every buffer handed to it. Measured 2026-09-18:
  * strncpy(tok, "none", 32) zeroed the first byte of the key beside it and
  * the slot's line never reached the config. Nothing in src/platform may
  * call strncpy. */
@@ -432,8 +457,8 @@ static sl_bind_source g_defaults[SL_ACT_COUNT][SL_BIND_DEVICES][SL_BIND_SLOTS] =
     /* INTERACT        */ KD(SK(SDL_SCANCODE_E),      S0),
     /* RELOAD          */ KD(SK(SDL_SCANCODE_R),      S0),
     /* CROUCH          */ KD(SK(SDL_SCANCODE_LCTRL),  S0),
-    /* WEAPON_PREVIOUS */ KD(SK(SDL_SCANCODE_1),      SW(+1)),
-    /* WEAPON_NEXT     */ KD(SK(SDL_SCANCODE_2),      SW(-1)),
+    /* WEAPON_PREVIOUS */ KD(S0,                      SW(+1)),
+    /* WEAPON_NEXT     */ KD(S0,                      SW(-1)),
     /* ZOOM_IN         */ KD(SW(+1),                  S0),
     /* ZOOM_OUT        */ KD(SW(-1),                  S0),
     /* SPRINT          */ KD(SK(SDL_SCANCODE_LSHIFT), S0),
@@ -442,19 +467,53 @@ static sl_bind_source g_defaults[SL_ACT_COUNT][SL_BIND_DEVICES][SL_BIND_SLOTS] =
     /* STRAFE_LEFT     */ KD(SK(SDL_SCANCODE_A),      S0),
     /* STRAFE_RIGHT    */ KD(SK(SDL_SCANCODE_D),      S0),
     /* FIRE            */ KD(SM(SDL_BUTTON_LEFT),     SK(SDL_SCANCODE_F)),
-    /* AIM             */ KD(SM(SDL_BUTTON_RIGHT),    SK(SDL_SCANCODE_Q)),
+    /* AIM             */ KD(SM(SDL_BUTTON_RIGHT),    S0),
     /* TEXTURE_CYCLE   */ KD(SK(SDL_SCANCODE_F5),     S0),
+    /* WEAPON_WHEEL    */ KD(SM(SDL_BUTTON_MIDDLE),   SK(SDL_SCANCODE_Q)),
 };
 static int g_defaults_ready;
 
-static void defaults_ready(void)
+/* THE PRESETS' WHEEL FORM. With the WEAPON WHEEL setting on, holding LB / L1
+ * opens the ring from a pad, so every live preset has a second form: the
+ * WEAPON WHEEL row's first pad slot is LB, and LB leaves whichever row held
+ * it in that preset (DEFAULT: AIM's second slot - AIM keeps LT; SOUTHPAW:
+ * FIRE's second slot - FIRE keeps LT; GREEN THUMB: LB was already unbound).
+ * With the setting off a preset is exactly its g_layouts rows. One rule,
+ * applied wherever a preset's rows are read, so the two forms can never be
+ * spelled twice. g_form_wheel is the form the compiled defaults and the
+ * preset matching currently use; sl_bindings_wheel_sync moves it. */
+static const sl_bind_source g_pad_lb = P_LB;
+static int g_form_wheel = -1;
+
+static int wheel_form_setting(void)
+{
+    return sl_settings_get(SL_SET_WEAPON_WHEEL) != 0;
+}
+
+static sl_bind_source preset_src(int layout, int wheel_on, int action, int slot)
+{
+    sl_bind_source s = g_layouts[layout].pad[action][slot];
+    if (!wheel_on) return s;
+    if (action == SL_ACT_WEAPON_WHEEL)
+        return slot == 0 ? g_pad_lb : g_none;
+    if (sl_bindings_source_equal(&s, &g_pad_lb)) return g_none;
+    return s;
+}
+
+static void pad_defaults_fill(int wheel_on)
 {
     int a, s;
-    if (g_defaults_ready) return;
-    g_defaults_ready = 1;
     for (a = 0; a < SL_ACT_COUNT; a++)
         for (s = 0; s < SL_BIND_SLOTS; s++)
-            g_defaults[a][SL_BIND_PAD][s] = g_layouts[SL_BUTTON_LAYOUT_DEFAULT].pad[a][s];
+            g_defaults[a][SL_BIND_PAD][s] = preset_src(SL_BUTTON_LAYOUT_DEFAULT, wheel_on, a, s);
+    g_form_wheel = wheel_on;
+}
+
+static void defaults_ready(void)
+{
+    if (g_defaults_ready) return;
+    g_defaults_ready = 1;
+    pad_defaults_fill(wheel_form_setting());
 }
 
 static sl_bind_source g_table[SL_ACT_COUNT][SL_BIND_DEVICES][SL_BIND_SLOTS];
@@ -727,27 +786,129 @@ void sl_bindings_reload(void)
 /* Does the live PAD table equal a preset's rows exactly? A RETIRED preset
  * never matches, so a table that still spells its rows (a config written
  * before it was retired) reads as CUSTOM and keeps those rows. */
-static int layout_matches(int layout)
+static int layout_matches_form(int layout, int wheel_on)
 {
     int a, s;
     if (layout < 0 || layout >= SL_BUTTON_LAYOUT_PRESETS) return 0;
     if (g_layouts[layout].retired) return 0;
     for (a = 0; a < SL_ACT_COUNT; a++)
-        for (s = 0; s < SL_BIND_SLOTS; s++)
-            if (!sl_bindings_source_equal(&g_table[a][SL_BIND_PAD][s],
-                                          &g_layouts[layout].pad[a][s]))
+        for (s = 0; s < SL_BIND_SLOTS; s++) {
+            sl_bind_source want = preset_src(layout, wheel_on, a, s);
+            if (!sl_bindings_source_equal(&g_table[a][SL_BIND_PAD][s], &want))
                 return 0;
+        }
     return 1;
+}
+
+/* ...in the form the WEAPON WHEEL setting currently puts in force. */
+static int layout_matches(int layout)
+{
+    return layout_matches_form(layout, g_form_wheel > 0);
+}
+
+/* Write a preset's pad column in a given form - the one writer behind
+ * sl_bindings_layout_apply, the wheel-form sync and the load migration. A
+ * plain write of the whole column (no steal logic: a preset is consistent by
+ * construction) and of the recorded layout; returns whether anything moved. */
+static int layout_write(int layout, int wheel_on)
+{
+    int a, s, changed = 0;
+    sl_settings_batch_begin();
+    g_applying_layout = 1;
+    for (a = 0; a < SL_ACT_COUNT; a++) {
+        for (s = 0; s < SL_BIND_SLOTS; s++) {
+            sl_bind_source want = preset_src(layout, wheel_on, a, s);
+            if (sl_bindings_source_equal(&g_table[a][SL_BIND_PAD][s], &want)) continue;
+            g_table[a][SL_BIND_PAD][s] = want;
+            slot_persist(a, SL_BIND_PAD, s);
+            changed = 1;
+        }
+    }
+    if (sl_settings_get(SL_SET_PAD_BUTTON_LAYOUT) != layout) {
+        sl_settings_set(SL_SET_PAD_BUTTON_LAYOUT, layout);
+        changed = 1;
+    }
+    g_applying_layout = 0;
+    sl_settings_batch_end();
+    return changed;
+}
+
+static int conflicts(int action_a, const sl_bind_source *a,
+                     int action_b, const sl_bind_source *b);
+
+/* A COMPILED DEFAULT NEVER OVERRIDES A STORED BINDING.
+ *
+ * The lines are overlaid on the default table slot by slot, so a slot with no
+ * line keeps whatever this build compiled in. When a compiled default MOVES
+ * to a source some other row already holds in the player's own file, that
+ * slot and the stored one both answer to one physical control - two features
+ * on one press, which the conflict policy forbids everywhere else
+ * (sl_bindings_set steals the source instead of sharing it). The stored line
+ * is the player's own choice and wins; the defaulted slot is emptied.
+ *
+ * INERT FOR ANY FILE a build with this default table wrote, which is what
+ * makes it safe to add: a capture or a clear persists EVERY slot it empties -
+ * the victim's explicit `none` - so while the table does not change, no
+ * stored source can still be a live default anywhere, and this pass finds
+ * nothing. It fires only ACROSS a change of the compiled table, which is the
+ * one case where a default can land on a control a player has already spent.
+ *
+ * NOTHING IS WRITTEN BACK. The live table changes; the store does not. A file
+ * is therefore not rewritten by being read, and the defaulted slot returns on
+ * its own if the line that displaced it is ever cleared. Contexts are the
+ * ordinary ones (conflicts): a contextual source keeps coexisting rows whose
+ * contexts differ, so the scope-aware cycle is not disturbed.
+ *
+ * Returns how many slots it emptied. */
+static int defaults_vs_stored(const unsigned char stored[SL_ACT_COUNT][SL_BIND_DEVICES][SL_BIND_SLOTS])
+{
+    int a, d, s, displaced = 0;
+
+    for (a = 0; a < SL_ACT_COUNT; a++) {
+        for (d = 0; d < SL_BIND_DEVICES; d++) {
+            for (s = 0; s < SL_BIND_SLOTS; s++) {
+                int a2, d2, s2, drop = 0;
+                if (stored[a][d][s]) continue;               /* the player's */
+                if (g_table[a][d][s].kind == SL_SRC_NONE) continue;
+                for (a2 = 0; a2 < SL_ACT_COUNT && !drop; a2++)
+                    for (d2 = 0; d2 < SL_BIND_DEVICES && !drop; d2++)
+                        for (s2 = 0; s2 < SL_BIND_SLOTS && !drop; s2++) {
+                            if (!stored[a2][d2][s2]) continue;
+                            if (a2 == a && d2 == d && s2 == s) continue;
+                            if (conflicts(a, &g_table[a][d][s],
+                                          a2, &g_table[a2][d2][s2]))
+                                drop = 1;
+                        }
+                if (drop) {
+                    g_table[a][d][s] = g_none;
+                    displaced++;
+                    if (getenv("SL_INPUT_DEBUG") != NULL)
+                        fprintf(stderr, "sightline bindings: %s %s %d left at "
+                                        "its default dropped - a stored line "
+                                        "holds that control\n",
+                                g_actions[a].token,
+                                d == SL_BIND_PAD ? "pad" : "kbm", s + 1);
+                }
+            }
+        }
+    }
+    return displaced;
 }
 
 void sl_bindings_init(void)
 {
-    int a, d, s, overrides = 0, bad = 0, layout;
+    int a, d, s, overrides = 0, bad = 0, displaced, layout;
+    unsigned char stored[SL_ACT_COUNT][SL_BIND_DEVICES][SL_BIND_SLOTS];
 
     if (g_loaded) return;
     g_loaded = 1;
     defaults_ready();
+    /* The compiled pad defaults in the form the setting holds NOW - the
+     * settings store may have loaded after defaults_ready first ran. */
+    if (g_form_wheel != wheel_form_setting())
+        pad_defaults_fill(wheel_form_setting());
     memcpy(g_table, g_defaults, sizeof g_table);
+    memset(stored, 0, sizeof stored);
     gen_bump_all();                   /* #56: every action's sources (re)loaded */
 
     for (a = 0; a < SL_ACT_COUNT; a++) {
@@ -767,21 +928,33 @@ void sl_bindings_init(void)
                     continue;
                 }
                 g_table[a][d][s] = src;
+                stored[a][d][s] = 1;
                 overrides++;
             }
         }
     }
+    displaced = defaults_vs_stored(stored);
     /* THE RECORDED BUTTON LAYOUT against the table the lines produced: a
      * preset whose rows no longer match (a hand-edited config, a line from
      * an older build's defaults) reads as CUSTOM, so the row never claims a
      * preset the pad does not have. Write-on-change: an honest file is not
      * touched. */
     layout = sl_settings_get(SL_SET_PAD_BUTTON_LAYOUT);
-    if (layout != SL_BUTTON_LAYOUT_CUSTOM && !layout_matches(layout))
-        sl_settings_set(SL_SET_PAD_BUTTON_LAYOUT, SL_BUTTON_LAYOUT_CUSTOM);
-    if (sl_settings_active() || overrides || bad)
-        fprintf(stderr, "sightline bindings: loaded (%d override(s), %d malformed ignored, button layout %s)\n",
-                overrides, bad, sl_bindings_layout_name(sl_settings_get(SL_SET_PAD_BUTTON_LAYOUT)));
+    if (layout != SL_BUTTON_LAYOUT_CUSTOM && !layout_matches(layout)) {
+        /* A preset spelled in the OTHER wheel form - a config written before
+         * the forms existed, or with the setting changed outside the game -
+         * is that preset, not a custom table: it is rewritten in the form in
+         * force. Anything else that no longer matches is CUSTOM. */
+        if (layout_matches_form(layout, !(g_form_wheel > 0)))
+            (void) layout_write(layout, g_form_wheel > 0);
+        else
+            sl_settings_set(SL_SET_PAD_BUTTON_LAYOUT, SL_BUTTON_LAYOUT_CUSTOM);
+    }
+    if (sl_settings_active() || overrides || bad || displaced)
+        fprintf(stderr, "sightline bindings: loaded (%d override(s), %d malformed ignored, "
+                        "%d default(s) displaced by a stored line, button layout %s)\n",
+                overrides, bad, displaced,
+                sl_bindings_layout_name(sl_settings_get(SL_SET_PAD_BUTTON_LAYOUT)));
     if (getenv("SL_INPUT_DEBUG") != NULL)
         sl_bindings_dump();
 }
@@ -819,9 +992,17 @@ int sl_bindings_layout_get(void)
 
 const sl_bind_source *sl_bindings_layout_source(int layout, int action, int slot)
 {
+    /* The preset's rows in the form in force; a small ring of results so two
+     * calls in one expression each keep their own. */
+    static sl_bind_source ring[8];
+    static int next;
+    sl_bind_source *r;
     if (layout < 0 || layout >= SL_BUTTON_LAYOUT_PRESETS || !slot_ok(action, SL_BIND_PAD, slot))
         return &g_none;
-    return &g_layouts[layout].pad[action][slot];
+    sl_bindings_init();
+    r = &ring[next++ & 7];
+    *r = preset_src(layout, g_form_wheel > 0, action, slot);
+    return r;
 }
 
 int sl_bindings_layout_selectable(int layout)
@@ -854,34 +1035,65 @@ int sl_bindings_layout_step(int cur, int dir)
 
 int sl_bindings_layout_apply(int layout)
 {
-    int a, s, changed = 0;
+    int changed;
 
     sl_bindings_init();
     if (!sl_bindings_layout_selectable(layout)) return 0;
-    sl_settings_batch_begin();
-    g_applying_layout = 1;
-    /* Every PAD slot of every action, from the preset: a plain write of the
-     * whole column (no steal logic - a preset is consistent by construction,
-     * and the KBM column is never touched). */
-    for (a = 0; a < SL_ACT_COUNT; a++) {
-        for (s = 0; s < SL_BIND_SLOTS; s++) {
-            const sl_bind_source *want = &g_layouts[layout].pad[a][s];
-            if (sl_bindings_source_equal(&g_table[a][SL_BIND_PAD][s], want)) continue;
-            g_table[a][SL_BIND_PAD][s] = *want;
-            slot_persist(a, SL_BIND_PAD, s);
-            changed = 1;
-        }
-    }
-    if (sl_settings_get(SL_SET_PAD_BUTTON_LAYOUT) != layout) {
-        sl_settings_set(SL_SET_PAD_BUTTON_LAYOUT, layout);
-        changed = 1;
-    }
-    g_applying_layout = 0;
-    sl_settings_batch_end();
+    /* Every PAD slot of every action, from the preset in the form the WEAPON
+     * WHEEL setting puts in force; the KBM column is never touched. */
+    changed = layout_write(layout, g_form_wheel > 0);
     if (getenv("SL_INPUT_DEBUG") != NULL)
         fprintf(stderr, "sightline bindings: button layout %s applied (%s)\n",
                 g_layouts[layout].name, changed ? "pad slots written" : "already in force");
     return changed;
+}
+
+/* FOLLOW THE WEAPON WHEEL SETTING. Called once per input poll; one compare
+ * when nothing changed. When the setting flips:
+ *   - the compiled pad defaults move to the new form;
+ *   - a pad column that is exactly its recorded preset in the OLD form is
+ *     rewritten as that preset in the NEW form, so LB / L1 moves between the
+ *     preset's own row and the WEAPON WHEEL row and the editor shows it there;
+ *   - any other column (CUSTOM) is left EXACTLY as it is - LB stays wherever
+ *     it is, bound by hand or not, and the wheel's pad slot keeps what it
+ *     holds; a player who wants LB on the wheel binds it in the editor, whose
+ *     steal rule then moves it by their own hand.
+ * Either way the live table is then re-persisted wherever its compiled
+ * default just moved: a stored line means "differs from the default", so a
+ * slot that held its old default needs a line now and one that holds the new
+ * default needs none, or the next load would read a different table.
+ *
+ * NOT A RELOAD. Lines written against the old defaults do not describe the
+ * same table against the new ones (a preset's emptied slot is stored as
+ * `none` only because its default was not), so overlaying them again would
+ * leave a preset half in each form - measured: SOUTHPAW with the wheel turned
+ * off again read as CUSTOM with FIRE's LB missing. */
+void sl_bindings_wheel_sync(void)
+{
+    int form, old, layout, preset, a, s;
+    sl_bindings_init();
+    form = wheel_form_setting();
+    if (form == g_form_wheel) return;
+    old = g_form_wheel > 0;
+    layout = sl_settings_get(SL_SET_PAD_BUTTON_LAYOUT);
+    preset = layout >= 0 && layout < SL_BUTTON_LAYOUT_PRESETS && layout_matches_form(layout, old);
+    pad_defaults_fill(form);
+    gen_bump_all();
+    sl_settings_batch_begin();
+    if (preset)
+        (void) layout_write(layout, form);
+    for (a = 0; a < SL_ACT_COUNT; a++)
+        for (s = 0; s < SL_BIND_SLOTS; s++) {
+            sl_bind_source was = preset_src(SL_BUTTON_LAYOUT_DEFAULT, old, a, s);
+            if (!sl_bindings_source_equal(&was, &g_defaults[a][SL_BIND_PAD][s]))
+                slot_persist(a, SL_BIND_PAD, s);
+        }
+    sl_settings_batch_end();
+    if (getenv("SL_INPUT_DEBUG") != NULL)
+        fprintf(stderr, "sightline bindings: WEAPON WHEEL %s - pad column %s\n",
+                form ? "on" : "off",
+                preset ? (form ? "in its preset's wheel form (LB opens the ring)" : "in its preset's plain form")
+                       : "kept as it is (CUSTOM)");
 }
 
 int sl_bindings_actions_for_source(const sl_bind_source *src, int device, int *actions, int max)

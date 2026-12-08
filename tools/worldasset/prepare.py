@@ -343,7 +343,10 @@ def add_zenith_clouds(draws, vertices, indices, mats, tex_recs, mesh_recs):
 #: Frigate alone.
 #: D-042 (a shaped layer laid as a band onto its base image's own surface
 #: fades to nothing there, and its image is turned to run across the band,
-#: band_fade) was decided for Bunker 2's helipad rim and names Bunker 2 alone.
+#: band_fade) was decided for Bunker 2's helipad rim and names Bunker 2, and
+#: Bunker 1, whose rim is the same 56 records (pool 13 against Bunker 2's pool
+#: 9) and draws the same hard wedges once read (r227). Forced on, the rule also
+#: qualifies two draws of Streets and one of Cradle; neither is named.
 #: D-048 (a draw lying on the game's moving water with the game's own
 #: coordinates moves with the game's water phases, gameshade.game_water) was
 #: decided for Caverns' water and names Caverns' background alone.
@@ -375,7 +378,7 @@ DIVERGENCE_ITEMS = {
     'D-035': ('frigate',),
     'D-036': ('frigate',),
     'D-037': ('frigate',),
-    'D-042': ('bunker2',),
+    'D-042': ('bunker2', 'bunker'),
     'D-047': ('depot',),
     'D-048': ('cavern',),
     'D-049': ('cradle',),

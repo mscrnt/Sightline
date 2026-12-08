@@ -142,8 +142,7 @@ static void sl_md_print_criteria(s32 frame, s32 i)
         return;
     for (o = (MissionObjectiveRecord *) &objective_ptrs[i]->id;
          o->type != PROPDEF_OBJECTIVE_END;
-         o = (MissionObjectiveRecord *) (sizepropdef((PropDefHeaderRecord *) o)
-                                         + (PropDefHeaderRecord *) o)) {
+         o = (MissionObjectiveRecord *) setupPropNext((PropDefHeaderRecord *) o)) {
         ObjectRecord *obj;
         PropRecord *pr;
         if (o->type == PROPDEF_OBJECTIVE_START)

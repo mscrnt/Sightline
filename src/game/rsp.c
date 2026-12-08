@@ -28,12 +28,12 @@ s32 g_gfxDebugEntryData = 0;
 /**
  * Address 8004E9E4.
  */
-s32 g_gfxRdpOutputBufferEnd = 0;
+SL_HOST_ADDR g_gfxRdpOutputBufferEnd = 0;   /* host address: SL_HOST_ADDR, PR/ultratypes.h */
 
 /**
  * Address 8004E9E8.
  */
-s32 g_gfxRdpOutputBufferStart = 0;
+SL_HOST_ADDR g_gfxRdpOutputBufferStart = 0; /* host address: SL_HOST_ADDR, PR/ultratypes.h */
 
 /**
  * Address 8004E9EC.
@@ -284,6 +284,11 @@ void rspGfxTaskStart(Gfx *firstGdl, Gfx *gdl, s32 arg2, OSMesg rspReplyMsg)
     // Toggles the g_gfxTaskSettingsList to point to altnerate tasks.
     // Depends on first assignment taking place (g_gfxTaskSettingsList = g_gfxTaskSettings[0]).
     // Not a typo, but probably not best practice.
+#ifdef _WIN64
+    g_gfxTaskSettingsList = g_gfxTaskSettingsList == &g_gfxTaskSettings[0]
+        ? &g_gfxTaskSettings[1] : &g_gfxTaskSettings[0];
+#else
     g_gfxTaskSettingsList = (struct GfxInfo_s *)((u32)g_gfxTaskSettingsList ^ (u32) &g_gfxTaskSettings[0] ^ (u32) &g_gfxTaskSettings[1]);
+#endif
 }
 

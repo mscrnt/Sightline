@@ -163,7 +163,11 @@ typedef struct {
     s32                         sample;
     s32                         lastsam;
     s32                         first;
-    s32                         memin; 
+#ifdef _WIN64
+    intptr_t                    memin;
+#else
+    s32                         memin;
+#endif
 } ALLoadFilter;
 
 void    alLoadNew(ALLoadFilter *f, ALDMANew dma, ALHeap *hp);
@@ -208,8 +212,16 @@ typedef struct {
 } ALLowPass;
 
 typedef struct {
+#ifdef _WIN64
+    /* These are sample offsets. Signed arithmetic is required for
+     * r->input[-offset] on a 64-bit host; unsigned wrap only worked because
+     * cartridge pointers were 32 bits wide. */
+    s32		input;
+    s32		output;
+#else
     u32		input;
     u32		output;
+#endif
     s16		ffcoef;
     s16		fbcoef;
     s16		gain;

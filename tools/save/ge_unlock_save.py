@@ -6,7 +6,7 @@ available, and the game gates both behind per-folder save state. This tool
 synthesizes that state from format knowledge alone - nothing is read from,
 or derived from, any ROM.
 
-AUTHORITY, cited per the project's docs-first rule (docs/project-rules.md, rule 7):
+AUTHORITY, the format notes consulted before the decomp:
 
   format   goldeneye_docs "Gameplay and Misc/Goldeneye eeprom saves.txt":
            the 0x60-byte save block - checksum pair at +0x00/+0x04 (stored

@@ -2,9 +2,9 @@
  * Sightline — resolving a GAME TEXTURE by identifier, at runtime.
  *
  * WHY THIS FILE EXISTS. A custom model that reuses one of the game's own
- * textures cannot be distributed with those pixels baked in: project rule 2
- * forbids ROM-derived assets in the repository, and that rule is what the
- * whole distribution model rests on. The author's GEOMETRY and MATERIALS are
+ * textures cannot be distributed with those pixels baked in: no ROM-derived
+ * asset may live in the repository, ever, and that is what the whole
+ * distribution model rests on. The author's GEOMETRY and MATERIALS are
  * their own work and travel fine. The pixels do not.
  *
  * So a shipped model carries an IDENTIFIER where a texture would have been,
@@ -46,6 +46,10 @@
  *             into host order (sl_swap_model.c:133), and sub_GAME_7F075A90
  *             promotes node offsets but NOT TextureID - so the pointer
  *             arithmetic below is the promotion this one field never got.
+ *             That is the x86 path. On Win64 load_object_fill_header binds
+ *             the file through sl_model_runtime_bind instead: the file stays
+ *             in cartridge order, the decoder reads TextureID into its own
+ *             host-width texture array, and the file base is the bound wire.
  *
  * NO SECOND DECOMPRESSOR AND NO SECOND DECODER. The prop is inflated by the
  * game's own loader on the path it always took; the texels are decoded by
@@ -62,6 +66,7 @@
 #include <string.h>
 
 #include <ultra64.h>
+#include "sl_host_alloc.h"
 
 #include "bondconstants.h"
 #include "bondtypes.h"
@@ -70,6 +75,9 @@
 
 #include "../gfx/sl_gfx_tex.h"
 #include "../sl_asset_override.h"
+#ifdef _WIN64
+#include "sl_model_runtime.h"
+#endif
 
 /* ------------------------------------------------------------ the table -- */
 
@@ -284,11 +292,24 @@ static const unsigned char *prop_bytes(const struct texref *r,
      * thing wanted here - is untouched in both.
      */
     if (hd->numSwitches < 0) { fail("negative switch count"); return NULL; }
+#ifdef _WIN64
+    /* Win64 does not promote the file in place: sl_model_runtime_bind leaves
+     * the inflated file in cartridge order and points Textures at a separate
+     * host-width array, so Textures says nothing about where the file is.
+     * The file is the wire the header was bound to. */
+    filedata = (const unsigned char *) sl_model_runtime_wire(hd);
+    if (filedata == NULL) {
+        fail("the Nintendo logo prop has no bound model file");
+        return NULL;
+    }
+#else
     filedata = (const unsigned char *) hd->Textures
              - (unsigned long) hd->numSwitches * 4ul;
+#endif
 
     /* TextureID is a segment-relative pointer against base 0x05000000, already
-     * byte-swapped into host order by sl_model_head_swap(). sub_GAME_7F075A90
+     * in host order: byte-swapped by sl_model_head_swap() on x86, read
+     * big-endian by sl_model_decode_file() on Win64. sub_GAME_7F075A90
      * promotes node offsets and switch entries but not this field, so the
      * promotion happens here. */
     id = (unsigned int) hd->Textures[r->prop_tex].TextureID;

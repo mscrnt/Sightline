@@ -103,6 +103,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ultra64.h>
+#include "sl_host_alloc.h"          /* getenv: the decomp stdlib.h omits it */
 #include <bondgame.h>
 #include <fr.h>
 #include <PR/gu.h>

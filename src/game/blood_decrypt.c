@@ -167,11 +167,17 @@ void sub_GAME_7F01D02C(u8 *arg0, s32 arg1, u8 *arg2)
 void bloodImgTranspose(u8 *src, s32 srcwidth, s32 srcheight, u8 *dst)
 {
     s32 pixelcount;
-    u32 rowend;
-    u32 var_t2;
+    /* rowend, var_t2 and t1 are the walk's BOUNDS, each one src plus an
+     * offset, and the two loops compare the source pointer against them as
+     * integers. They are host addresses of a dynAllocate'd frame buffer
+     * (blood_animation.c:243), not wire values, so u32 keeps only their low
+     * half: once the buffer's low 32 bits wrap past 2^32 the bound orders
+     * below the pointer it is meant to stop and the walk ends a row in. */
+    SL_HOST_UADDR rowend;
+    SL_HOST_UADDR var_t2;
     u8 *var_t0;
     u8 *var_v1;
-    u32 t1;
+    SL_HOST_UADDR t1;
 
     pixelcount = srcwidth * srcheight;
     var_v1 = src;
@@ -189,11 +195,11 @@ void bloodImgTranspose(u8 *src, s32 srcwidth, s32 srcheight, u8 *dst)
             var_t2 += 1;
             var_t0 += srcheight;
             
-        } while ((u32) var_v1 < rowend);
+        } while ((SL_HOST_UADDR) var_v1 < rowend);
 
         var_t0 = (var_t0 - (pixelcount)) + 1;
         
-    } while ((u32) var_v1 < (u32) t1);
+    } while ((SL_HOST_UADDR) var_v1 < (SL_HOST_UADDR) t1);
 }
 
 

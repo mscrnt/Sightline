@@ -279,8 +279,8 @@ if (-not (Test-Path $exe)) {
 
 # The cartridge save. Without one the game starts from defaults every launch
 # and nothing changed in the options survives. Lives OUTSIDE the repo, under
-# %LOCALAPPDATA%: it is player data, and rule 2 keeps ROM-derived bytes out of
-# the tree regardless.
+# %LOCALAPPDATA%: it is player data, and no ROM-derived bytes may enter the
+# tree regardless.
 $save = $env:SL_SAVE
 if (-not $save) {
     $base = $env:LOCALAPPDATA

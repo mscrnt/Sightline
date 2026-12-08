@@ -6,13 +6,16 @@
 #include <macro.h>
 #include "player.h"
 #include <fr.h>
+#ifndef __sgi
+#include "viewport.h"   /* checks zbufSetBuffer against its declaration */
+#endif
 
 // bss
 s32 z_buffer_width; // 0x8008e8f0
 s32 z_buffer_height; // 0x8008e8f4
 
 // data
-s32 z_buffer = 0; // 0x8004f010
+SL_HOST_ADDR z_buffer = 0; // 0x8004f010 - a host address: SL_HOST_ADDR, PR/ultratypes.h
 
 /*
  * Address: 0x7f0d2870
@@ -54,7 +57,7 @@ void zbufAllocate(void)
 /*
  * Address: 0x7f0d2938
 */
-void zbufSetBuffer(s32 buffer, s32 width, s32 height) {
+void zbufSetBuffer(SL_HOST_ADDR buffer, s32 width, s32 height) {
     z_buffer = buffer;
     z_buffer_width = width;
     z_buffer_height = height;
@@ -66,7 +69,7 @@ void zbufSetBuffer(s32 buffer, s32 width, s32 height) {
 */
 Gfx *zbufInit(Gfx *gdl) {
     s32 phi_a3;
-    s32 test;
+    SL_HOST_ADDR test;     /* the depth buffer's host address, offset and aligned */
     if (z_buffer == 0) {
         zbufAllocate();
     }

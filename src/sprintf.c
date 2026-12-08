@@ -33,8 +33,8 @@ int sprintf(char *dst, const char *fmt, ...) {
  * the first sdl_shot() silently wrote to an empty path.
  *
  * The matching build keeps Rare's implementation untouched above, so it stays
- * byte-identical - this branch cannot be reached under IDO. Rule 5 is not in
- * play: the intended output is unchanged, it is the platform that was failing
+ * byte-identical - this branch cannot be reached under IDO. No original
+ * behaviour changes: the intended output is unchanged, the platform was failing
  * to produce it. The odd `written - 1` return is preserved deliberately rather
  * than "corrected", because it is the convention the call sites were written
  * against.

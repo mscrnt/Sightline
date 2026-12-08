@@ -159,6 +159,47 @@ void sl_sprint_enabled_set(int on)
 }
 
 /**
+ * WEAPON WHEEL: is the Gameplay setting ON? The same shape as the Sprint pair
+ * above and for the same reasons - the store is the state, both editors (the
+ * front end's GAMEPLAY tab and the solo watch's SIGHTLINE -> GAMEPLAY child)
+ * call these two and hold no copy, and an INACTIVE store answers the table
+ * default, 0.
+ *
+ * THREE LAYERS ASK THIS ONE QUESTION, which is why it is a call and not a
+ * cached flag: the game-thread inventory bridge (src/native/sl_weapon_wheel.c,
+ * whether to publish a snapshot or accept an equip at all), the input model
+ * (src/platform/sl_input.c, whether the middle button is the wheel's) and the
+ * frame pacer (src/platform/sl_ultra_shim.c, whether an open wheel may stretch
+ * the VI period). Off, all three take the path that existed before the wheel.
+ */
+int sl_weapon_wheel_enabled(void)
+{
+    return sl_settings_get(SL_SET_WEAPON_WHEEL) != 0;
+}
+
+void sl_weapon_wheel_enabled_set(int on)
+{
+    sl_settings_set(SL_SET_WEAPON_WHEEL, on != 0);
+}
+
+/**
+ * WHEEL MODE: HOLD (0) or TOGGLE (1), the same pair as the CROUCH and SPRINT
+ * modes and read the same way - the store is the state, both editors call
+ * these two, and the input model reads it every poll, so a change is live on
+ * the next one. Inert while the row above is off.
+ */
+int sl_weapon_wheel_mode(void)
+{
+    return sl_settings_get(SL_SET_WEAPON_WHEEL_MODE) == SL_ACTION_MODE_TOGGLE;
+}
+
+void sl_weapon_wheel_mode_set(int toggle)
+{
+    sl_settings_set(SL_SET_WEAPON_WHEEL_MODE,
+                    toggle ? SL_ACTION_MODE_TOGGLE : SL_ACTION_MODE_HOLD);
+}
+
+/**
  * CROUCH MODE / SPRINT MODE (#56): HOLD (0) or TOGGLE (1) for the two
  * actions - `which` 0 = CROUCH, 1 = SPRINT. The same shape as the Sprint
  * pair above and for the same reason: both editors (the front end's

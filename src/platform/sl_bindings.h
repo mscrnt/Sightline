@@ -155,6 +155,11 @@ const char           *sl_bindings_layout_name(int layout);
 int                   sl_bindings_layout_get(void);
 const sl_bind_source *sl_bindings_layout_source(int layout, int action, int slot);
 int                   sl_bindings_layout_apply(int layout);
+/* Follow the WEAPON WHEEL setting: with it on, the presets' wheel form puts
+ * LB / L1 on the WEAPON WHEEL row (sl_bindings.c, preset_src). Called once per
+ * input poll; on a change a preset column is rewritten in the new form and a
+ * CUSTOM column is kept exactly as it is. */
+void                  sl_bindings_wheel_sync(void);
 /* Is this preset offered to the player? 0 for CUSTOM, for an id out of
  * range and for a RETIRED preset - one whose id stays occupied (the setting
  * is persisted and its ids are append-only) but which is never offered,

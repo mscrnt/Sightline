@@ -124,9 +124,17 @@ void initBONDdataforPlayer(s32 player_num)
 #endif
     default_hand = D_8003FDA0;
 #if defined(VERSION_US) || defined(VERSION_JP)
+#ifdef _WIN64
+    g_playerPointers[player_num] = mempAllocBytesInBank(sizeof(struct player), MEMPOOL_STAGE);
+#else
     g_playerPointers[player_num] = mempAllocBytesInBank(0x2A80U, MEMPOOL_STAGE);
+#endif
 #elif defined(VERSION_EU)
+#ifdef _WIN64
+    g_playerPointers[player_num] = mempAllocBytesInBank(sizeof(struct player), MEMPOOL_STAGE);
+#else
     g_playerPointers[player_num] = mempAllocBytesInBank(0x2A70U, MEMPOOL_STAGE);
+#endif
 #endif
 
 #ifdef DEBUG

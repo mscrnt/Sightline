@@ -29,7 +29,7 @@ WHERE THE DATA COMES FROM (both static; no runtime probe, no emulator):
   ROM file offsets for both come from the committed scripts/filelist.u.csv, so
   nothing about a particular developer's machine is baked in.
 
-FORMAT AUTHORITIES (project rule 7 - docs before decomp):
+FORMAT AUTHORITIES (docs before decomp):
   ucode05.txt / ucode05_old.txt   command set, F5 settile, FC setcombine,
                                   F2 settilesize, tmem units
   "Absolute Basic Rendering Models.txt"  B1 GE_TRI4 nibble packing

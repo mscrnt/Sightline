@@ -628,12 +628,31 @@ typedef union
         s32 unk3c; // end frame
     } ModelAnimation;
 
+    /* A second declaration of MonitorRecord under the field names of the
+     * three standalone animation controllers (initobjects.c).  It is only
+     * ever written through THIS layout by the initial copies in
+     * write_monitor_ani_control_blocks; every later read and write goes
+     * through MonitorRecord * - process_monitor_animation_microcode and
+     * save_img_index_to_obj_ani_slot, from gunfire.c's two arms.  So the two
+     * layouts must agree, and prop.c asserts that they do.
+     *
+     * The 0x08 slot is MonitorRecord.tconfig, the two-domain image tag (see
+     * the discriminator in propobj.c).  At host pointer width a u32 here is
+     * both narrower and less strictly aligned than the pointer MonitorRecord
+     * puts there, which moves the tag itself 4 bytes earlier and every field
+     * after it 8 bytes earlier, and leaves the struct 8 bytes short.
+     * Measured on x64: tag 12 against 16, rot 16 against 24, red 100 against
+     * 108, colfrac 112 against 120, colinc 116 against 124, size 120 against
+     * 128.  The initial values therefore land in the wrong fields, and a
+     * MonitorRecord-width write of the last pair runs past the object.
+     * SL_HOST_UADDR is u32 in the cartridge view, where the two layouts are
+     * already identical. */
     struct object_animation_controller
     {
         void *ptranimation;        // 0x00
         u16   offsettocurcmd;      // 0x04
         u16   waitcounter;         // 0x06
-        u32   imagenum;            // 0x08
+        SL_HOST_UADDR   imagenum;  // 0x08
         f32   rotation;            // 0x0C
         f32   curzoomx;            // 0x10
         f32   startzoomx;          // 0x14
@@ -1122,7 +1141,11 @@ typedef union
             f32     Scale;       /*0x1c*/
             u16     RwDataIndex; /*0x20*/
             u16     reserved;    /*0x22 padding*/
+#ifdef _WIN64
+            void *  BaseAddr; /* host file base; cartridge record is 32-bit */
+#else
             u32     BaseAddr;    /*0x24 padding*/
+#endif
         } ModelRoData_GunfireRecord;
 
         typedef struct ModelRwData_GunfireRecord
@@ -1545,8 +1568,13 @@ typedef union
              * Offset 0x32.
             */
             s16               frameb;
+#ifdef _WIN64
+            uintptr_t         unk34; /* animation frame buffer address */
+            uintptr_t         unk38;
+#else
             s32               unk34;
             s32               unk38;
+#endif
             f32               endframe;
 
             f32               speed; /*0x40*/
@@ -1572,8 +1600,13 @@ typedef union
             */
             s16               frame2b;
 
+#ifdef _WIN64
+            uintptr_t         unk64;
+            uintptr_t         unk68;
+#else
             s32               unk64;
             s32               unk68;
+#endif
             f32               unk6c;
             // 0x70
             f32               speed2;
@@ -1593,10 +1626,18 @@ typedef union
             // 0x90
             f32               animloopframe; /*0x90*/
             f32               animloopmerge; /*0x94*/
+#ifdef _WIN64
+            uintptr_t         animflipfunc;
+#else
             s32               animflipfunc; /*0x98*/
+#endif
             s32               unk9c;
             // 0xa0
-            s32               unka0; // This is likely a function pointer, see sub_GAME_7F06D490()
+#ifdef _WIN64
+            uintptr_t         unka0;
+#else
+            s32               unka0; // This is a function pointer, see sub_GAME_7F06D490()
+#endif
             f32               playspeed; // used by ACT_STAND in chrlv
             f32               animrate;
             f32               unkac;
@@ -3232,10 +3273,19 @@ typedef union
             New_PropDefHeaderRecord(9), 0, pad + 0 \
         }
 
+    /* Monitor command streams are built into the native executable, not read
+     * from the ROM. A jump operand is a host pointer; on Win64 the command
+     * word must hold all of it. The matching and Win32 layouts stay u32. */
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+    typedef uintptr_t SlMonitorWord;
+#else
+    typedef u32 SlMonitorWord;
+#endif
+
     //[This struct uses original names]
     typedef struct MonitorRecord
     {
-        u32 *cmdlist;   // 0x80	4	image pointer for this monitor
+        SlMonitorWord *cmdlist;   // 0x80 on N64: image pointer for this monitor
         u16 offset;     // 0x84	2	[runtime] cur. #commands from start of routine
         s16 pause60;    // 0x86	2	[runtime] loop counter
         struct sImageTableEntry *tconfig;      //0x88	4	[runtime] monitor image# or p->image header
@@ -3692,7 +3742,18 @@ typedef union
     typedef struct TankRecord
     {
         inherits ObjectRecord;
+#ifdef __sgi
         collision_data *collision /*0x80*/;
+#else
+        /* Not an address: the edge count of a collision_data that begins at
+         * this word. The tank render passes (collision_data *)&collision to
+         * sub_GAME_7F03F540, which stores collision->edges here and the
+         * hull points through rect (polygon follows edges by 4 bytes); the
+         * player-entry test reads it back as chrpropTestPointInPolygon's
+         * edge count. The setup file holds zero. Four bytes on every build,
+         * so rect stays at edges + 4 on Win64 too. */
+        s32 collision /*0x80*/;
+#endif
         rect4f  rect;       /*0x84*/
         //s32 unk88;
         //s32 unk8C;

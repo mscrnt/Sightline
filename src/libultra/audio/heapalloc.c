@@ -77,6 +77,11 @@ void *alHeapDBAlloc(u8 *file, s32 line, ALHeap *hp, s32 num, s32 size)
 #endif
 
     } else {
+#if defined(_WIN64)
+        extern void sl_fatalf(const char *fmt, unsigned v);
+        sl_fatalf("sightline native: audio heap exhausted allocating %u bytes\n",
+                  (unsigned)bytes);
+#endif
 #ifdef _DEBUG
         __osError(ERR_ALHEAPNOFREE, 1, size);
 #endif        

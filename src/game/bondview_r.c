@@ -11,6 +11,7 @@
 #include "game/front.h"
 #include "game/gun.h"
 #include "game/language.h"
+#include "game/loadobjectmodel.h"
 #include "game/player.h"
 #include "game/ramromreplay.h"
 #include "game/stan.h"
@@ -120,7 +121,13 @@ void bondviewLoadSetupIntroSection(void)
 
     if (bossGetStageNum() == LEVELID_CUBA)
     {
+#ifdef __sgi
         resolution = (s32)mempAllocBytesInBank(0x46EA0, MEMPOOL_STAGE);
+#else
+        /* the whole host address (SL_HOST_ADDR): an (s32) cast here keeps
+         * only its low half on Win64 */
+        resolution = (SL_HOST_ADDR)mempAllocBytesInBank(0x46EA0, MEMPOOL_STAGE);
+#endif
         resolution = (resolution + 0x3f) & ~0x3F;
         cameraFrameCounter1 = 1;
     }
@@ -185,7 +192,7 @@ void bondviewLoadSetupIntroSection(void)
                         startpadcount++;
                     }
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroSpawn));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroSpawn);
                 }
                 break;
 
@@ -222,7 +229,7 @@ void bondviewLoadSetupIntroSection(void)
                         }
                     }
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroItem));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroItem);
                 }
                 break;
 
@@ -233,7 +240,7 @@ void bondviewLoadSetupIntroSection(void)
                         give_cur_player_ammo(((struct SetupIntroAmmo*)intro_record)->ammo_type, ((struct SetupIntroAmmo*)intro_record)->ammo_amount);
                     }
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroAmmo));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroAmmo);
                 }
                 break;
 
@@ -252,7 +259,7 @@ void bondviewLoadSetupIntroSection(void)
                     intro_swirl->unk14.fval = intro_swirl->unk14.ival / M_U16_MAX_VALUE_F;
                     intro_swirl->unk18.fval = intro_swirl->unk18.ival / M_U16_MAX_VALUE_F;
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroSwirl));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroSwirl);
                 }
                 break;
 
@@ -260,7 +267,7 @@ void bondviewLoadSetupIntroSection(void)
                 {
                     g_IntroAnimationIndex = ((struct SetupIntroAnim*)intro_record)->intro_anim;
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroAnim));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroAnim);
                 }
                 break;
 
@@ -268,7 +275,7 @@ void bondviewLoadSetupIntroSection(void)
                 {
                     g_CurrentPlayer->bondtype = ((struct SetupIntroCuff*)intro_record)->bondtype;
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroCuff));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroCuff);
                 }
                 break;
 
@@ -294,7 +301,7 @@ void bondviewLoadSetupIntroSection(void)
                         }
                     }
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroCamera));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroCamera);
                 }
                 break;
 
@@ -316,7 +323,7 @@ void bondviewLoadSetupIntroSection(void)
 
                     if (watch_time_0);
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroWatch));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroWatch);
                 }
                 break;
 
@@ -325,7 +332,11 @@ void bondviewLoadSetupIntroSection(void)
                     intro_credits = (struct SetupIntroCredits*)intro_record;
 
                     // hack: bad address math
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+                    credits = setupIntroCredits();
+#else
                     credits = (CreditsEntry*)((s32)g_ptrStageSetupFile + (s32)intro_credits->unk04);
+#endif
                     credits_pointer = credits;
 
                     // what is the point of this?
@@ -334,7 +345,7 @@ void bondviewLoadSetupIntroSection(void)
                         credits++;
                     }
 
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroCredits));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroCredits);
                 }
                 break;
 
@@ -343,7 +354,7 @@ void bondviewLoadSetupIntroSection(void)
                     #ifdef DEBUG
                         ossyncprintf("unknown bondstart type %d!\n",intro_record->type);
                     #endif
-                    intro_record = (struct SetupIntroEmpty*)((s32)intro_record + sizeof(struct SetupIntroEmpty));
+                    intro_record = SL_SETUP_INTRO_ADVANCE(intro_record, SetupIntroEmpty);
                 }
                 break;
 

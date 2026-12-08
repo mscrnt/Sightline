@@ -317,7 +317,7 @@ u16 *get_ptr_short_watch_text_for_item(ITEM_IDS item);
 
 s32 bondwalkItemHasAmmo(ITEM_IDS item);
 
-void gunDrawSight(s32 *gdl);
+void gunDrawSight(Gfx **gdl);
 
 WeaponStats *get_ptr_item_statistics(ITEM_IDS item);
 
@@ -392,5 +392,12 @@ Gfx *set_enviro_fog_for_items_in_solo_watch_menu(Gfx *gdl, ITEM_IDS itemid, Mtxf
 void gunRenderCasings(Gfx **gdl);
 void gunRenderFirstPersonGunModels(Gfx **gdl);
 Gfx *generate_ammo_total_microcode(Gfx *gdl);
+Gfx *sub_GAME_7F061E18(Gfx *gdl, BeamRecord *flash, s32 arg2);
+ModelFileHeader *get_ptr_itemheader_in_hand(GUNHAND hand);
+u8 *getPlayerWeaponBufferForHand(GUNHAND hand);
+Gfx *gunDrawWatchAmmoDisplay(Gfx *gdl);
+u16 *get_ptr_first_title_line_item(ITEM_IDS item);
+u16 *get_ptr_second_title_line_item(ITEM_IDS item);
+u16 *get_ptr_long_watch_text_for_item(ITEM_IDS item);
 
 #endif

@@ -6,6 +6,7 @@
 #include <deb.h>
 #include <fr.h>
 #include <memp.h>
+#include <mema.h>
 #include "bg.h"
 #include "bondview.h"
 #include "chr.h"
@@ -20,6 +21,20 @@
 #include "stan.h"
 #include "explosion.h"
 #include "bgroomtrans.h"
+#ifndef __sgi
+/* DIAGNOSTIC ONLY. The three room loads below hand the decompressor a window
+ * the CALLER sized, which is one of the four sizing paths the crash report and
+ * the bug mark have to tell apart. Plain stores; nothing here changes what the
+ * decompressor does, and the matching build sees none of it. */
+#include "../native/sl_load_window.h"
+#endif
+#ifdef _WIN64
+#include "ob.h"
+#include "../native/sl_bg_wire.h"
+#include "../native/sl_gfx_wire.h"
+#include "../native/sl_host_alloc.h"
+extern resource_lookup_data_entry resource_lookup_data_array[];
+#endif
 
 #ifdef __sgi
 #define SL_OP(x) (*((u8 *)(x)))
@@ -59,8 +74,9 @@ extern int sl_portal_conservative(void);
  * hangs off it: the AI command list's IF-I'M-ON-SCREEN / IF-MY-ROOM-IS-ON-
  * SCREEN / IF-ROOM-WITH-PAD-IS-ON-SCREEN tests (chrai.c) and the spawn
  * placement test chrIsPosOffScreen (chraction.c) are scripting and spawn
- * rules, and the monitor's shape may not enter them (project rules 1 and 5;
- * #45's boundary). Those read the ORIGINAL 4:3 rectangle kept here
+ * rules, and the monitor's shape may not enter them: the traces hash what
+ * they decide and the cartridge's behaviour is preserved (#45's boundary).
+ * Those read the ORIGINAL 4:3 rectangle kept here
  * (sl_view43) through sl_roomIsOnScreen43 / sl_propIsOnScreen43: a room is
  * on the 4:3 screen when it was reached AND its aperture meets the 4:3
  * rectangle - which, because an aperture is the intersection of portal boxes
@@ -106,6 +122,11 @@ static s32 sl_view43_valid;
 #define SL_DLH(p, i) (((u16 *) (p))[i])
 #define SL_DLB(p, i, j) (((u8 *) (p))[(i) * 4 + (j)])
 #define SL_OPS(x) (*((s8 *) (x)))
+#elif defined(_WIN64)
+#define SL_DLW(p, i) ((u32)(((i) & 1) ? ((const Gfx *)(p))->words.w1 : ((const Gfx *)(p))->words.w0))
+#define SL_DLB(p, i, j) ((u8) (SL_DLW(p, i) >> (24 - 8 * (j))))
+#define SL_DLH(p, i) ((u16) (SL_DLW(p, (i) >> 1) >> (((i) & 1) ? 0 : 16)))
+#define SL_OPS(x) ((s8) (((const Gfx *)(x))->words.w0 >> 24))
 #else
 #define SL_DLW(p, i) (((const u32 *) (p))[i])
 #define SL_DLB(p, i, j) ((u8) (SL_DLW(p, i) >> (24 - 8 * (j))))
@@ -159,7 +180,11 @@ enum GlobalVisOpcode {
 };
 
 extern struct unk_portalstruct table_for_portals[PORTMAX];
+#ifdef _WIN64
+extern uintptr_t ptr_bgdata_offsets;
+#else
 extern s32 ptr_bgdata_offsets;
+#endif
 extern s32 dword_CODE_bss_8007FF88;
 extern s32 *dword_CODE_bss_8007FF90;
 extern f32 *dword_CODE_bss_8007FF94;
@@ -184,10 +209,18 @@ extern s32 dword_CODE_bss_800815f8;
 
 // bss
 //CODE.bss:8007BF90
+#ifdef _WIN64
+uintptr_t ptr_bg_data;
+#else
 s32 ptr_bg_data;
+#endif
 
 //CODE.bss:8007BF94
+#ifdef _WIN64
+uintptr_t gptr_stan;
+#else
 s32 gptr_stan;
+#endif
 
 /**
  * address 8007BF98
@@ -451,7 +484,7 @@ void sub_GAME_7F0B37EC(void) {
             do {
                 portal = ptr[0];
                 while (ptr[1] >= portal) {
-                    ((u8 *)g_BgPortals)[(portal << 3) + 6] |= 2;
+                    g_BgPortals[portal].controlbytes1 |= 2;
                     portal++;
                 }
 
@@ -464,7 +497,13 @@ void sub_GAME_7F0B37EC(void) {
         }
 
         ptr++;
+#ifdef __sgi
     } while ((u32)ptr < (u32)end);
+#else
+    /* both are addresses in the static specialportalarray, which the
+     * fixed-base Win64 image places above 4 GB: compared as pointers, whole */
+    } while (ptr < end);
+#endif
 }
 
 
@@ -678,6 +717,37 @@ s32 bgGet2dBboxByRoomId(s32 room_id, struct bbox2d *result)
 }
 
 
+#ifndef __sgi
+/* ROOM-PASS WITNESS, native only.
+ *
+ * Supplies the two facts a frame-boundary sample cannot. A bug mark reads the
+ * draw gates AFTER the frame is finished, so a gate that changed while the
+ * list was being assembled is reported wrong; and nothing records whether the
+ * per-room walk below ran at all. Both are needed to tell "no room was
+ * submitted because a gate was closed" apart from "a room list was submitted
+ * and lost later", which is otherwise indistinguishable in a mark that shows
+ * rooms requested and loaded with non-null primary display-list pointers and
+ * no room list among the lists the interpreter executed.
+ *
+ * sl_rp_words is the Gfx words this pass appended. Zero with sl_rp_rooms
+ * non-zero means the walk emitted nothing at all, which no combination of the
+ * gates below can produce - they suppress room and prop lists individually,
+ * while the matrices, fog and scissor around them are unconditional.
+ *
+ * TWO DIFFERENT KINDS OF GATE READING, kept apart because conflating them is
+ * what makes a diagnostic lie. sl_rp_worldpass, sl_rp_bgdebug and
+ * sl_rp_objdebug are ONE SNAPSHOT taken at walk entry, before the loops; they
+ * are not what any branch read. sl_rp_open_* and sl_rp_try_* are counted at
+ * the branches themselves - try at the evaluation, open when it was true - so
+ * they report what each gate actually decided, per decision point, at the
+ * cost of one integer increment. The layout is documented in bg.h. */
+s32 sl_rp_entered, sl_rp_rooms, sl_rp_bmin, sl_rp_bmax;
+s32 sl_rp_iters, sl_rp_iters2, sl_rp_words;
+s32 sl_rp_worldpass, sl_rp_bgdebug, sl_rp_objdebug;
+s32 sl_rp_open_obj, sl_rp_open_bg, sl_rp_open_world;
+s32 sl_rp_try_obj, sl_rp_try_bg, sl_rp_try_world;
+#endif
+
 /**
  * Address: 7F0B3C8C
  */
@@ -687,6 +757,9 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
     s16 i;
 #else
     s32 i;
+#endif
+#ifndef __sgi
+    Gfx *sl_rp_gdl_in = gdl;
 #endif
     s32 j;
 #ifdef VERSION_EU
@@ -717,7 +790,22 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
             b_min=dword_CODE_bss_8007FFA0[j].unk1;
         }
     }
- 
+#ifndef __sgi
+    sl_rp_entered = 1;
+    sl_rp_rooms = g_BgNumberOfRoomsDrawn;
+    sl_rp_bmin = (s32) b_min;
+    sl_rp_bmax = (s32) b_max;
+    sl_rp_iters = sl_rp_iters2 = 0;
+    sl_rp_open_obj = sl_rp_open_bg = sl_rp_open_world = 0;
+    sl_rp_try_obj = sl_rp_try_bg = sl_rp_try_world = 0;
+    /* ONE SNAPSHOT, here, at walk entry. Not the value any branch below read:
+     * the branches call the getters again, and the open/try counters are what
+     * record their outcomes. */
+    sl_rp_worldpass = sub_GAME_7F0BD8F0();
+    sl_rp_bgdebug = get_debug_do_draw_bg();
+    sl_rp_objdebug = get_debug_do_draw_obj();
+#endif
+
     for (i = b_min; i <= b_max; i++)
     {
     #ifdef DEBUG
@@ -727,13 +815,26 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
         {
             if (i == dword_CODE_bss_8007FFA0[j].unk1)
             {
+#ifndef __sgi
+                sl_rp_iters++;
+#endif
                 gSPMatrix(gdl++, osVirtualToPhysical((void*)currentPlayerGetProjectionMatrix()), (G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION));
                 gdl = fogRenderClearFogMode(gdl);
- 
+
+#ifndef __sgi
+                sl_rp_try_obj++;
+#endif
                 if (get_debug_do_draw_obj())
                 {
+#ifndef __sgi
+                    sl_rp_open_obj++;
+                    sl_rp_try_world++;
+#endif
                     if (sub_GAME_7F0BD8F0())
                     {
+#ifndef __sgi
+                        sl_rp_open_world++;
+#endif
                         gdl = chrpropsRenderPass(gdl, dword_CODE_bss_8007FFA0[j].roomid, 0);
                     }
                 }
@@ -748,10 +849,20 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
                         dword_CODE_bss_8007FFA0[j].bbox.max.y),
                     0);
  
+#ifndef __sgi
+                sl_rp_try_bg++;
+#endif
                 if (get_debug_do_draw_bg())
                 {
+#ifndef __sgi
+                    sl_rp_open_bg++;
+                    sl_rp_try_world++;
+#endif
                     if (sub_GAME_7F0BD8F0())
                     {
+#ifndef __sgi
+                        sl_rp_open_world++;
+#endif
                         gdl = bgRenderRoomPrimary(gdl, dword_CODE_bss_8007FFA0[j].roomid);
                     }
                 }
@@ -759,10 +870,20 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
                 gSPMatrix(gdl++, osVirtualToPhysical((void*)currentPlayerGetProjectionMatrix()), (G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION));
                 gdl = fogRenderClearFogMode(gdl);
  
+#ifndef __sgi
+                sl_rp_try_obj++;
+#endif
                 if (get_debug_do_draw_obj())
                 {
+#ifndef __sgi
+                    sl_rp_open_obj++;
+                    sl_rp_try_world++;
+#endif
                     if (sub_GAME_7F0BD8F0())
                     {
+#ifndef __sgi
+                        sl_rp_open_world++;
+#endif
                         gdl = chrpropsRenderPass(gdl, dword_CODE_bss_8007FFA0[j].roomid, 2);
                     }
                 }
@@ -800,6 +921,9 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
         {
             if (i == dword_CODE_bss_8007FFA0[j].unk1)
             {
+#ifndef __sgi
+                sl_rp_iters2++;
+#endif
                 gSPMatrix(gdl++, osVirtualToPhysical((void*)get_BONDdata_field_10E0()), (G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION));
                 gdl = fogSetRenderFogColor(
                     bgScissorCurrentPlayerViewF(
@@ -810,10 +934,20 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
                         dword_CODE_bss_8007FFA0[j].bbox.max.y),
                     1);
  
+#ifndef __sgi
+                sl_rp_try_bg++;
+#endif
                 if (get_debug_do_draw_bg())
                 {
+#ifndef __sgi
+                    sl_rp_open_bg++;
+                    sl_rp_try_world++;
+#endif
                     if (sub_GAME_7F0BD8F0())
                     {
+#ifndef __sgi
+                        sl_rp_open_world++;
+#endif
                         gdl = bgRenderRoomSecondary(gdl, dword_CODE_bss_8007FFA0[j].roomid);
                     }
                 }
@@ -821,10 +955,20 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
                 gSPMatrix(gdl++, osVirtualToPhysical((void*)currentPlayerGetProjectionMatrix()), (G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION));
                 gdl = fogRenderClearFogMode(gdl);
  
+#ifndef __sgi
+                sl_rp_try_obj++;
+#endif
                 if (get_debug_do_draw_obj())
                 {
+#ifndef __sgi
+                    sl_rp_open_obj++;
+                    sl_rp_try_world++;
+#endif
                     if (sub_GAME_7F0BD8F0())
                     {
+#ifndef __sgi
+                        sl_rp_open_world++;
+#endif
                         gdl = chrpropsRenderPass(gdl, dword_CODE_bss_8007FFA0[j].roomid, 1);
                     }
                 }
@@ -839,7 +983,10 @@ Gfx *sub_GAME_7F0B3C8C(Gfx *gdl)
     #ifdef DEBUG
     assert(notdone == 0);
     #endif
- 
+#ifndef __sgi
+    sl_rp_words = (s32) (gdl - sl_rp_gdl_in);
+#endif
+
     return gdl;
 }
 
@@ -1032,6 +1179,15 @@ void load_bg_file(LEVEL_INDEX levelid)
     s32 size;
     s32 header[0x10];
     s32 *data;
+#ifdef _WIN64
+    sl_bg_wire_header wire_header;
+    size_t wire_room_count, wire_portal_count;
+    size_t wire_index;
+    size_t wire_file_bytes;
+    int wire_file_index;
+    sl_bg_wire_room wire_room;
+    sl_bg_wire_portal wire_portal;
+#endif
  
     levelentry_index = 0;
 
@@ -1050,8 +1206,15 @@ void load_bg_file(LEVEL_INDEX levelid)
  
     lightFixtureInitTables();
  
-    ptr_bg_data = (s32)header;
+    ptr_bg_data = (uintptr_t)header;
     obLoadBGFileBytesAtOffset(levelinfotable[levelentry_index].bg_seg_filename, (u8 *) ptr_bg_data, 0, 0x40);
+#ifdef _WIN64
+    wire_file_index = fileGetIndex(levelinfotable[levelentry_index].bg_seg_filename);
+    wire_file_bytes = resource_lookup_data_array[wire_file_index].rom_size;
+    if (sl_bg_wire_header_read(header, sizeof(header), wire_file_bytes, &wire_header) < 0)
+        return;
+    size = (s32)wire_header.prefix_bytes;
+#else
 #ifndef __sgi
     sl_bg_header_swap((void *) ptr_bg_data);
 #endif
@@ -1062,15 +1225,67 @@ void load_bg_file(LEVEL_INDEX levelid)
     ptr_bgdata_room_fileposition_list = (bg_room_data *) BG_SEG_TO_PTR(ptr_bg_data, ((s32 *)ptr_bg_data)[1]);
  
     size = (((((u32) ptr_bgdata_room_fileposition_list[1].pPointTableBin) & 0x00ffffff) - 1) | 0xf) + 1;
+#endif
  
-    ptr_bg_data = (s32) mempAllocBytesInBank(size, 4);
+    ptr_bg_data = (uintptr_t) mempAllocBytesInBank(size, 4);
     obLoadBGFileBytesAtOffset(levelinfotable[levelentry_index].bg_seg_filename, (u8 *) ptr_bg_data, 0, size);
+#ifdef _WIN64
+    if (sl_bg_wire_room_count((void *)ptr_bg_data, size, wire_file_bytes,
+                               &wire_header, &wire_room_count) < 0 ||
+        sl_bg_wire_portal_count((void *)ptr_bg_data, size,
+                                 &wire_header, &wire_portal_count) < 0 ||
+        wire_room_count > MAXROOMCOUNT || wire_portal_count > PORTMAX)
+        return;
+    ptr_bgdata_room_fileposition_list = mempAllocBytesInBank(
+        (u32)(wire_room_count * sizeof(bg_room_data)), 4);
+    g_BgPortals = mempAllocBytesInBank(
+        (u32)((wire_portal_count + 1) * sizeof(bg_portal_data_entry)), 4);
+    for (wire_index = 0; wire_index < wire_room_count; wire_index++) {
+        if (sl_bg_wire_room_read((void *)ptr_bg_data, size, wire_file_bytes,
+                                 &wire_header, wire_index, &wire_room) < 0)
+            return;
+        ptr_bgdata_room_fileposition_list[wire_index].pPointTableBin =
+            (void *)(uintptr_t)wire_room.point;
+        ptr_bgdata_room_fileposition_list[wire_index].pPriMappingBin =
+            (void *)(uintptr_t)wire_room.primary;
+        ptr_bgdata_room_fileposition_list[wire_index].pSecMappingBin =
+            (void *)(uintptr_t)wire_room.secondary;
+        ptr_bgdata_room_fileposition_list[wire_index].pos.x = wire_room.position[0];
+        ptr_bgdata_room_fileposition_list[wire_index].pos.y = wire_room.position[1];
+        ptr_bgdata_room_fileposition_list[wire_index].pos.z = wire_room.position[2];
+    }
+    for (wire_index = 0; wire_index < wire_portal_count; wire_index++) {
+        if (sl_bg_wire_portal_read((void *)ptr_bg_data, size, &wire_header,
+                                   wire_index, &wire_portal) < 0)
+            return;
+        g_BgPortals[wire_index].offset_portal =
+            (bg_portal_entry *)(ptr_bg_data + wire_portal.polygon);
+        g_BgPortals[wire_index].connectedRoom1 = wire_portal.room1;
+        g_BgPortals[wire_index].connectedRoom2 = wire_portal.room2;
+        g_BgPortals[wire_index].controlbytes1 = wire_portal.controls1;
+        g_BgPortals[wire_index].controlbytes2 = wire_portal.controls2;
+    }
+    g_BgPortals[wire_portal_count].offset_portal = NULL;
+    g_BgPortals[wire_portal_count].connectedRoom1 = 0;
+    g_BgPortals[wire_portal_count].connectedRoom2 = 0;
+    g_BgPortals[wire_portal_count].controlbytes1 = 0;
+    g_BgPortals[wire_portal_count].controlbytes2 = 0;
+#endif
 #ifndef __sgi
     sl_bg_file_swap((void *) ptr_bg_data);
 #endif
  
-    gptr_stan = (s32) _fileNameLoadToBank(levelinfotable[levelentry_index].bg_stan_filename, 2, 0, 4);
+    gptr_stan = (uintptr_t) _fileNameLoadToBank(levelinfotable[levelentry_index].bg_stan_filename, 2, 0, 4);
  
+#ifdef _WIN64
+    {
+        extern int stanNativeLoadFile(void *raw, size_t bytes);
+        size_t stan_bytes = (size_t)get_pc_buffer_remaining_value(
+            levelinfotable[levelentry_index].bg_stan_filename);
+        if (stanNativeLoadFile((void *)gptr_stan, stan_bytes) < 0)
+            return;
+    }
+#else
 #ifndef __sgi
     {
         extern void sl_stan_file_swap(struct StanPrefixRecord *file);
@@ -1079,6 +1294,7 @@ void load_bg_file(LEVEL_INDEX levelid)
 #endif
     stanDetermineEOF((struct StanPrefixRecord *) gptr_stan, 0, (u8 *) gptr_stan);
     stanLoadFile((struct StanPrefixRecord *) gptr_stan);
+#endif
  
     sub_GAME_7F0B4810(levelinfotable[levelentry_index].levelscale);
     setLevelScale(levelinfotable[levelentry_index].levelscale);
@@ -1097,8 +1313,10 @@ void load_bg_file(LEVEL_INDEX levelid)
     if (dword_CODE_bss_8007BF98 == 0)
     {
         dword_CODE_bss_8007FF88 = 2;
-        ptr_bgdata_offsets = (s32)data;
+        ptr_bgdata_offsets = (uintptr_t)data;
+#ifndef _WIN64
         ptr_bgdata_room_fileposition_list = (bg_room_data *) BG_SEG_TO_PTR(data, ((s32 *)ptr_bgdata_offsets)[1]);
+#endif
         
         // Keep this fake goto for matching.
         goto dummy_label_543534; dummy_label_543534: ;
@@ -1110,7 +1328,9 @@ void load_bg_file(LEVEL_INDEX levelid)
             g_MaxNumRooms++;  
         }
  
+#ifndef _WIN64
         g_BgPortals = (bg_portal_data_entry *) BG_SEG_TO_PTR(data, ((s32 *)ptr_bgdata_offsets)[2]);
+#endif
 
         if (1);
 
@@ -1132,10 +1352,12 @@ void load_bg_file(LEVEL_INDEX levelid)
             }
         }
  
+#ifndef _WIN64
         for (i = 0; g_BgPortals[i].offset_portal != (NULL); i++)
         {
             g_BgPortals[i].offset_portal = (bg_portal_entry *) BG_SEG_TO_PTR(ptr_bg_data, g_BgPortals[i].offset_portal);
         }
+#endif
  
         if (dword_CODE_bss_8007FF90 != NULL)
         {
@@ -1143,7 +1365,7 @@ void load_bg_file(LEVEL_INDEX levelid)
             {
                 if (((bg_envdata_entry_local *)dword_CODE_bss_8007FF90)[i].type == ENVIRONMENTDATA_ALT)
                 {
-                    ((bg_envdata_entry_local *)dword_CODE_bss_8007FF90)[i].data = getIndexOfPORTALID((s32) BG_SEG_TO_PTR(ptr_bg_data, ((bg_envdata_entry_local *)dword_CODE_bss_8007FF90)[i].data));
+                    ((bg_envdata_entry_local *)dword_CODE_bss_8007FF90)[i].data = getIndexOfPORTALID((uintptr_t) BG_SEG_TO_PTR(ptr_bg_data, ((bg_envdata_entry_local *)dword_CODE_bss_8007FF90)[i].data));
                 }
             }
         }
@@ -2077,7 +2299,11 @@ char *bgDebPrintROOMID(s32 roomId)
 bg_queued_portal_entry g_BgPortalQueue[BG_PORTAL_QUEUE_LEN];
 
 bg_portal_data_entry *g_BgPortals;
+#ifdef _WIN64
+uintptr_t ptr_bgdata_offsets;
+#else
 s32 ptr_bgdata_offsets;
+#endif
 s32 dword_CODE_bss_8007FF88;
 bg_room_data *ptr_bgdata_room_fileposition_list;
 s32 *dword_CODE_bss_8007FF90;
@@ -2469,13 +2695,13 @@ u8 getROOMID_isNeighborToRendered(s32 roomID)
 }
 
 
-s32 getIndexOfPORTALID(s32 portalID)
+s32 getIndexOfPORTALID(uintptr_t portalID)
 {
     s32 i;
 
     for(i = 0; g_BgPortals[i].offset_portal != NULL; i++)
     {
-        if (portalID == (s32)g_BgPortals[i].offset_portal)
+        if (portalID == (uintptr_t)g_BgPortals[i].offset_portal)
         {
             return i;
         }
@@ -2513,7 +2739,11 @@ void roomsHandleStateDebugging(void)
 
 u32 bgDecompress(u8* source, u8 *target)
 {
+#ifdef __sgi
     u8 buffer[0x2100];
+#else
+    struct huft buffer[SL_RZIP_HUFT_ENTRIES];
+#endif
     return decompressdata(source, target, buffer);
 }
 
@@ -2530,6 +2760,9 @@ s32 bgLoadRoomVtxData(s32 roomnum, u8 *dst, s32 len)
     s32 alignedsize;
     s32 offset;
     s32 result;
+#ifndef __sgi
+    unsigned sl_lw = 0;
+#endif
 
     room = &g_BgRoomInfo[roomnum];
     alignedsize = (room->csize_point_index_binary + 0xf) & ~0xf;
@@ -2542,9 +2775,21 @@ s32 bgLoadRoomVtxData(s32 roomnum, u8 *dst, s32 len)
     * The seemingly unncessary " + ptr_bg_data - ptr_bg_data" likely comes from paired bgdata pointer/offset macros.
     * Adding 0xf1000000 strips the 0x0f000000 segment tag, yielding a file offset.
     */
+#ifdef _WIN64
+    offset = (s32)((uintptr_t)ptr_bgdata_room_fileposition_list[roomnum].pPointTableBin & 0x00ffffff);
+#else
     offset = (((u8 *)ptr_bgdata_room_fileposition_list[roomnum].pPointTableBin + ptr_bg_data) - ptr_bg_data) + 0xf1000000;
+#endif
     obLoadBGFileBytesAtOffset(levelinfotable[levelentry_index].bg_seg_filename, dst + (len - alignedsize), offset, alignedsize);
+#ifndef __sgi
+    sl_lw = sl_load_window_open(SL_LW_NO_BANK, SL_LW_FROM_CALLER, 0,
+                                sl_load_window_latch(), (unsigned) len, dst);
+    sl_load_window_stream((unsigned) alignedsize, dst + (len - alignedsize));
+#endif
     result = bgDecompress(dst + (len - alignedsize), dst);
+#ifndef __sgi
+    sl_load_window_close(sl_lw, (int) result);
+#endif
 
 #ifndef __sgi
     /* T4: room vertices are big-endian 16-byte Vtx records (three position
@@ -2569,6 +2814,133 @@ s32 bgLoadRoomVtxData(s32 roomnum, u8 *dst, s32 len)
     return result;
 }
 
+#ifdef _WIN64
+/* Cartridge room DL packets are two big-endian 32-bit words. Host Gfx is
+ * two pointer-width words, so these bytes must be expanded before either
+ * texLoadFromGdl or a room walker advances a Gfx pointer. */
+static s32 bgNativeProcessRoomGdl(u8 *raw, s32 rawbytes, s32 capacity,
+                                  s32 roomnum, const char *kind)
+{
+    extern int fprintf(void *, const char *, ...);
+    extern void *stderr;
+    Gfx *packets;
+    s32 count;
+    s32 produced;
+
+    if (rawbytes <= 0 || (rawbytes & 7) != 0 ||
+        rawbytes > capacity / (s32)sizeof(Gfx) * 8) {
+        return -1;
+    }
+    count = rawbytes / 8;
+    packets = malloc((size_t)count * sizeof(Gfx));
+    if (packets == NULL) {
+        return -1;
+    }
+    if (sizeof(Gfx) != 2 * sizeof(uintptr_t) ||
+        !sl_gfx_wire_expand(raw, (size_t)rawbytes,
+                            (uintptr_t *)packets, (size_t)count)) {
+        free(packets);
+        return -1;
+    }
+    {
+        s32 i;
+        for (i = 0; i < count; i++) {
+        }
+    }
+    /* BOUNDED BEFORE WRITING. raw is the room's own allocation, which a reload
+     * sizes to the bytes the first load produced (cur_room_totalsize), so the
+     * output can meet its end exactly. texLoadFromGdlBounded refuses a record
+     * that would not fit before writing it; the check after it stays as a
+     * second line. packets is a separate copy, so writing raw cannot disturb
+     * the input still to be read. */
+    {
+        extern s32 texLoadFromGdlBounded(Gfx *src, s32 srcsize, Gfx *dst,
+                                         s32 capacity, void *texpool);
+        produced = texLoadFromGdlBounded(packets, rawbytes, (Gfx *)raw, capacity, NULL);
+    }
+    free(packets);
+    return produced >= 0 && produced <= capacity ? produced : -1;
+}
+
+/* A ROOM WHOSE DISPLAY LIST COULD NOT BE PRODUCED IS LEFT UNLOADED. Set when
+ * bgNativeProcessRoomGdl fails for the primary or the secondary list, read by
+ * bgLoadRoomModelData, which then calls bgNativeRoomLoadFailed instead of
+ * marking a partial room loaded. Room loading runs only on the game thread
+ * (bgCheckIfRoomModelNeedsLoad, bgRenderRoomPrimary/Secondary, bgRoomCalcBB),
+ * and the flag is set and read within one bgLoadRoomModelData call. */
+static s32 sl_room_gdl_failed;
+
+/* Release a room whose load failed part way, so that nothing refers to the
+ * discarded block:
+ *  - the room's light-fixture entries, which may point into its partial
+ *    display list, are freed (clear_light_fixturetable_in_room);
+ *  - the whole block goes back to mema with the size it was allocated with,
+ *    which is the free contract (memaFree(addr, size)); the block was not
+ *    shrunk yet;
+ *  - the room's pointers and sizes are cleared, so bgRoomCalcBB's vertex walk
+ *    is empty and delete_room_data, which frees by cur_room_totalsize, has
+ *    nothing to free;
+ *  - the cached size is cleared, so a retry takes the largest free block as a
+ *    first load does, instead of the size that just failed;
+ *  - model_bin_loaded stays 0, which every caller already treats as "not
+ *    drawn this time" (the memaAlloc failure path leaves rooms the same way).
+ * The fog LUT, bounds and debug steps after a load are skipped. */
+static void bgNativeRoomLoadFailed(s32 roomID, u8 *data, s32 allocsize)
+{
+    extern int fprintf(void *, const char *, ...);
+    extern void *stderr;
+    static u8 said[256];
+    s_room_info *room = &g_BgRoomInfo[roomID];
+
+    clear_light_fixturetable_in_room(roomID);
+    memaFree(data, allocsize);
+    room->vertices = NULL;
+    room->usize_point_index_binary = 0;
+    room->ptr_expanded_mapping_info = NULL;
+    room->usize_primary_DL_binary = 0;
+    room->ptr_secondary_expanded_mapping_info = NULL;
+    room->usize_secondary_DL_binary = 0;
+    room->cur_room_totalsize = 0;
+    room->model_bin_loaded = 0;
+    if (roomID < 0 || roomID >= 256 || !said[roomID]) {
+        if (roomID >= 0 && roomID < 256) said[roomID] = 1;
+        fprintf(stderr, "sightline native: room %d display list did not fit its "
+                        "%d-byte block - room left unloaded\n", (int) roomID,
+                (int) allocsize);
+    }
+}
+
+/* BOUNDS FOR A ROOM WHOSE LOAD FAILED (bgRoomCalcBB, at stage start). The
+ * room has no vertices, so the vertex walk would leave its limits at the
+ * +/-0x7fff seeds: an inverted box, offset by pos, that the screen test
+ * (bgIsRoomOnScreen's corner projection) reads as an enormous room.
+ *  - With collision data for the room, its stan bounds are used - the same
+ *    source the game uses for a room that has no graphics at all (the
+ *    pPointTableBin == NULL branch of bgRoomCalcBB). Unlike that branch, pos
+ *    is left alone: it is this room's graphics origin.
+ *  - Without it, a zero-size box at pos: valid, finite and not inverted.
+ * Reached only when the native writer failed, so the matching and 32-bit
+ * builds never take it. */
+static void bgNativeRoomFailedBounds(s32 room)
+{
+    s_room_info *info = &g_BgRoomInfo[room];
+    bg_room_data *roomdata = &ptr_bgdata_room_fileposition_list[room];
+    s32 j;
+
+    if (room < dword_CODE_bss_8007B9DC && firststaninroom[room] != NULL) {
+        for (j = 0; j < 3; j++) {
+            info->minbounds.f[j] = g_StanRoomBounds[room].min[j];
+            info->maxbounds.f[j] = g_StanRoomBounds[room].max[j];
+        }
+    } else {
+        for (j = 0; j < 3; j++) {
+            info->minbounds.f[j] = roomdata->pos.f[j];
+            info->maxbounds.f[j] = roomdata->pos.f[j];
+        }
+    }
+}
+#endif
+
 
 /**
  * Address: 7F0B609C
@@ -2585,6 +2957,9 @@ s32 bgLoadRoomPrimaryGdl(s32 roomnum, u8 *dst, s32 allocsize)
     s32 fileoffset;
     u8 *scratch;
     s32 expanded_size;
+#ifndef __sgi
+    unsigned sl_lw = 0;
+#endif
 
     roominfo = &g_BgRoomInfo[roomnum];
 
@@ -2602,15 +2977,28 @@ s32 bgLoadRoomPrimaryGdl(s32 roomnum, u8 *dst, s32 allocsize)
     // Load the compressed data into the end of the buffer, starting at dst.
     scratch = dst + (allocsize - size);
 
+#ifdef _WIN64
+    fileoffset = (s32)((uintptr_t)ptr_bgdata_room_fileposition_list[roomnum].pPriMappingBin & 0x00ffffff);
+#else
     fileoffset = (s32)((u8 *)ptr_bgdata_room_fileposition_list[roomnum].pPriMappingBin + ptr_bg_data) - ptr_bg_data;
     fileoffset += 0xf1000000;
+#endif
 
     obLoadBGFileBytesAtOffset(levelinfotable[levelentry_index].bg_seg_filename, scratch, fileoffset, size);
 
+#ifndef __sgi
+    sl_lw = sl_load_window_open(SL_LW_NO_BANK, SL_LW_FROM_CALLER, 0,
+                                sl_load_window_latch(), (unsigned) allocsize,
+                                dst);
+    sl_load_window_stream((unsigned) size, scratch);
+#endif
     // Decompress from the end-of-buffer location at dst.
     expanded_size = bgDecompress(scratch, dst);
-
 #ifndef __sgi
+    sl_load_window_close(sl_lw, (int) expanded_size);
+#endif
+
+#if !defined(__sgi) && !defined(_WIN64)
     /* T4: room display lists go native word order at decompress, like every
      * file DL (texLoadFromGdl and the glass scanners read them natively) */
     {
@@ -2627,13 +3015,15 @@ s32 bgLoadRoomPrimaryGdl(s32 roomnum, u8 *dst, s32 allocsize)
      * texLoadFromGdl can then read from scratch and write the final
      * texture-processed GDL/data back to dst.
      */
-    scratch = dst + (allocsize - expanded_size);
-
-    texCopyGdls((Gfx *)dst, (Gfx *)scratch, expanded_size);
-
     clear_light_fixturetable_in_room(roomnum);
-
+#ifdef _WIN64
+    size = bgNativeProcessRoomGdl(dst, expanded_size, allocsize, roomnum, "primary");
+    if (size < 0) { sl_room_gdl_failed = 1; return -1; }
+#else
+    scratch = dst + (allocsize - expanded_size);
+    texCopyGdls((Gfx *)dst, (Gfx *)scratch, expanded_size);
     size = texLoadFromGdl((Gfx *)scratch, expanded_size, (Gfx *)dst, NULL);
+#endif
 
     if (expanded_size < size) {
         expanded_size = size;
@@ -2662,6 +3052,9 @@ s32 bgLoadRoomSecondaryGdl(s32 roomnum, u8 *dst, s32 allocsize)
     s32 fileoffset;
     u8 *scratch;
     s32 expanded_size;
+#ifndef __sgi
+    unsigned sl_lw = 0;
+#endif
 
     roominfo = &g_BgRoomInfo[roomnum];
 
@@ -2679,15 +3072,28 @@ s32 bgLoadRoomSecondaryGdl(s32 roomnum, u8 *dst, s32 allocsize)
     // Load the compressed data into the end of the buffer, starting at dst.
     scratch = dst + (allocsize - size);
 
+#ifdef _WIN64
+    fileoffset = (s32)((uintptr_t)ptr_bgdata_room_fileposition_list[roomnum].pSecMappingBin & 0x00ffffff);
+#else
     fileoffset = (s32)((u8 *)ptr_bgdata_room_fileposition_list[roomnum].pSecMappingBin + ptr_bg_data)  - ptr_bg_data;
     fileoffset += 0xf1000000;
+#endif
 
     obLoadBGFileBytesAtOffset(levelinfotable[levelentry_index].bg_seg_filename, scratch, fileoffset, size);
 
+#ifndef __sgi
+    sl_lw = sl_load_window_open(SL_LW_NO_BANK, SL_LW_FROM_CALLER, 0,
+                                sl_load_window_latch(), (unsigned) allocsize,
+                                dst);
+    sl_load_window_stream((unsigned) size, scratch);
+#endif
     // Decompress from the end-of-buffer location at dst.
     expanded_size = bgDecompress(scratch, dst);
-
 #ifndef __sgi
+    sl_load_window_close(sl_lw, (int) expanded_size);
+#endif
+
+#if !defined(__sgi) && !defined(_WIN64)
     /* T4: room display lists go native word order at decompress, like every
      * file DL (texLoadFromGdl and the glass scanners read them natively) */
     {
@@ -2704,11 +3110,14 @@ s32 bgLoadRoomSecondaryGdl(s32 roomnum, u8 *dst, s32 allocsize)
      * texLoadFromGdl can then read from scratch and write the final
      * texture-processed GDL/data back to dst.
      */
+#ifdef _WIN64
+    size = bgNativeProcessRoomGdl(dst, expanded_size, allocsize, roomnum, "secondary");
+    if (size < 0) { sl_room_gdl_failed = 1; return -1; }
+#else
     scratch = dst + (allocsize - expanded_size);
-
     texCopyGdls((Gfx *)dst, (Gfx *)scratch, expanded_size);
-
     size = texLoadFromGdl((Gfx *)scratch, (Gfx *)expanded_size, (Gfx *)dst, NULL);
+#endif
 
     if (expanded_size < size) {
         expanded_size = size;
@@ -2751,7 +3160,11 @@ void bgLoadRoomModelData(s32 roomID)
      * Keep this prototype visible here for IDO codegen.
      * Without it, the memaRealloc call below schedules a2 too early.
      */
+#ifdef __sgi
     s32 memaRealloc(s32 addr, u32 oldsize, u32 newsize);
+#else
+    s32 memaRealloc(uintptr_t addr, u32 oldsize, u32 newsize);
+#endif
 
     s32 allocsize;
     s32 used;
@@ -2759,6 +3172,11 @@ void bgLoadRoomModelData(s32 roomID)
     u8 *data;
 
     used = 0;
+#ifdef _WIN64
+    /* Cleared before any early exit, so after this call the flag describes
+     * this call alone (bgRoomCalcBB reads it). */
+    sl_room_gdl_failed = 0;
+#endif
 
     // Room ID is out of range?
     if (roomID >= g_MaxNumRooms) goto end;
@@ -2818,6 +3236,13 @@ void bgLoadRoomModelData(s32 roomID)
             used += result;
         }
     }
+#ifdef _WIN64
+    if (sl_room_gdl_failed)
+    {
+        bgNativeRoomLoadFailed(roomID, data, allocsize);
+        goto end;
+    }
+#endif
 
     /**
      * Append the secondary display list.
@@ -2835,6 +3260,13 @@ void bgLoadRoomModelData(s32 roomID)
     {
         g_BgRoomInfo[roomID].ptr_secondary_expanded_mapping_info = NULL;
     }
+#ifdef _WIN64
+    if (sl_room_gdl_failed)
+    {
+        bgNativeRoomLoadFailed(roomID, data, allocsize);
+        goto end;
+    }
+#endif
 
     g_BgRoomInfo[roomID].cur_room_totalsize = ((used + 0x20) & ~0xf);
     g_BgRoomInfo[roomID].model_bin_loaded = 1;
@@ -2842,7 +3274,13 @@ void bgLoadRoomModelData(s32 roomID)
     // If wasted space is detected, shrink allocated memory block.
     if (allocsize != ((used + 0x20) & ~0xf))
     {
+#ifdef __sgi
         memaRealloc((s32)data, allocsize, ((used + 0x20) & ~0xf));
+#else
+        /* The block's address at full width: mema keeps host addresses whole
+         * (src/mema.c, memaspace). */
+        memaRealloc((uintptr_t)data, allocsize, ((used + 0x20) & ~0xf));
+#endif
     }
 
     // Same branches, only the LUT parameter changes
@@ -2991,6 +3429,18 @@ s32 sl_sec_want, sl_sec_drew, sl_sec_nogeom, sl_sec_noload;
 s32 sl_dbg_frame;
 s32 sl_port_visit, sl_port_disabled, sl_port_backface, sl_port_screenfail;
 s32 sl_port_roomoff, sl_port_boxempty, sl_port_added;
+
+/* Storage for the background-state journal. The sampler and the reasoning for
+ * it are in bgDetermineVisibleRooms; the ring push, the readout and what an
+ * entry does and does not establish are in bg.h. */
+const char *const sl_bgw_names[SL_BGW_N] = {
+    "portal-table-live", "max-rooms", "bg-mode",
+    "draw-bg", "draw-obj", "world-pass", "room-filter"
+};
+struct sl_bgw_change sl_bgw_ring[SL_BGW_RING];
+s32 sl_bgw_last[SL_BGW_N];
+s32 sl_bgw_total;
+s32 sl_bgw_epoch, sl_bgw_primed;
 #endif
 
 Gfx *bgRenderRoomPrimary(Gfx *gdl, s32 room_index)
@@ -3208,7 +3658,7 @@ void bgBuildRoomVtxBounds(s32 roomID)
 
             numvertices = ((SL_BGDL_PAR(&gdl[cmdindex]) >> 4) & 0xf) + 1;
 
-            vtx = (Vtx *)(SEGMENT_OFFSET(SL_BGDL_ADDR(&gdl[cmdindex])) + (u32)vertices);
+            vtx = (Vtx *)((u8 *)vertices + SEGMENT_OFFSET(SL_BGDL_ADDR(&gdl[cmdindex])));
 
             for (i = 0; i < numvertices; i++)
             {
@@ -3442,7 +3892,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
     Vertex *v;
 
     union {
-        s32 word;
+        uintptr_t word;
         Vertex *vertices;
         s_room_info *roominfo;
     } temp;
@@ -3480,7 +3930,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
     gdl = &gdl[point->gdlindex];
     vtxoff = SL_DLB(gdl, 0, 1) & 0xf;
     temp.vertices = (Vertex *)g_BgRoomInfo[roomnum].vertices;
-    vtxbase = (Vertex *)((s32)temp.vertices + (((u32 *)gdl)[1] & 0x00ffffff));
+    vtxbase = (Vertex *)((uintptr_t)temp.vertices + (SL_DLW(gdl, 1) & 0x00ffffff));
     temp.roominfo = &g_BgRoomInfo[roomnum];
     bestScore = 0x7FFFFFFF;
     found = 0;
@@ -3505,8 +3955,9 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
                 
                 do
                 {
-                    v = vtxbase;
-                    v += idx[i];
+                    /* Room vertices are 16-byte display-list records.  Vertex
+                     * contains pointer unions and grows to 24 bytes on Win64. */
+                    v = (Vertex *)((u8 *)vtxbase + (idx[i] << 4));
 
                     if (v->coord.x < bboxMin.x)
                     {
@@ -3548,7 +3999,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
 
                 if (bgTestRayIntersectsBbox(from, dir, (s32 *) (&bboxMin), (s32 *) (&bboxMax)))
                 {
-                    if (intersectRayTriangle((Vertex *)((s32)vtxbase - (0 - (idx[0] << 4))), (Vertex *)((s32)vtxbase - (0 - (idx[1] << 4))), (Vertex *)((s32)vtxbase - (0 - (idx[2] << 4))), (coord3d *) (((roomnum * 24) + ((s32) ptr_bgdata_room_fileposition_list)) + 12), from, to, dir, &hitbuf))
+                    if (intersectRayTriangle((Vertex *)((uintptr_t)vtxbase + (idx[0] << 4)), (Vertex *)((uintptr_t)vtxbase + (idx[1] << 4)), (Vertex *)((uintptr_t)vtxbase + (idx[2] << 4)), &ptr_bgdata_room_fileposition_list[roomnum].pos, from, to, dir, &hitbuf))
                     {
                         tcmd = gdl;
                         dx = ((s32) hitbuf.hitpos.x) - ((s32) from->x);
@@ -3577,7 +4028,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
                         }
                         else
                         {
-                            temp.word = ((u32 *) tcmd)[1] - 8;
+                            temp.word = (uintptr_t)tcmd->words.w1 - 8;
 #ifdef __sgi
                             texnum = *((u16 *) (temp.word | 0x80000000));
 #else
@@ -3609,9 +4060,9 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
                             hitthing->normal.x = hitbuf.normal.x;
                             hitthing->normal.y = hitbuf.normal.y;
                             hitthing->normal.z = hitbuf.normal.z;
-                            hitthing->vtx0 = &vtxbase[idx[0]];
-                            hitthing->vtx1 = &vtxbase[idx[1]];
-                            hitthing->vtx2 = &vtxbase[idx[2]];
+                            hitthing->vtx0 = (Vertex *)((u8 *)vtxbase + (idx[0] << 4));
+                            hitthing->vtx1 = (Vertex *)((u8 *)vtxbase + (idx[1] << 4));
+                            hitthing->vtx2 = (Vertex *)((u8 *)vtxbase + (idx[2] << 4));
                             hitthing->texturenum = texnum;
                             hitthing->tricmd = gdl;
                             hitthing->unk28 = 0;
@@ -3631,9 +4082,9 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
 
                         if (s2 == 0)
                         {
-                            idx2[0] = (((u32 *) gdl)[1] & 0xf) - vtxoff;
+                            idx2[0] = (SL_DLW(gdl, 1) & 0xf) - vtxoff;
                             idx2[1] = (((u32) SL_DLB(gdl, 1, 3)) >> 4) - vtxoff;
-                            idx2[2] = (((u32 *) gdl)[0] & 0xf) - vtxoff;
+                            idx2[2] = (SL_DLW(gdl, 0) & 0xf) - vtxoff;
                         }
                         else if (s2 == 1)
                         {
@@ -3650,7 +4101,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
                         else
                         {
                             idx2[0] = (SL_DLB(gdl, 1, 0) & 0xf) - vtxoff;
-                            idx2[1] = (((u32 *) gdl)[1] >> 28) - vtxoff;
+                            idx2[1] = (SL_DLW(gdl, 1) >> 28) - vtxoff;
                             idx2[2] = (((u32) SL_DLH(gdl, 1)) >> 12) - vtxoff;
                         }
 
@@ -3658,8 +4109,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
 
                         do
                         {
-                            v = vtxbase;
-                            v += idx2[i];
+                            v = (Vertex *)((u8 *)vtxbase + (idx2[i] << 4));
                             if (v->coord.x < bboxMin2.x)
                             {
                                 bboxMin2.x = v->coord.x;
@@ -3697,7 +4147,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
 
                         if (bgTestRayIntersectsBbox(from, dir, (s32 *) (&bboxMin2), (s32 *) (&bboxMax2)))
                         {
-                            if (intersectRayTriangle((Vertex *)((s32)vtxbase - (0 - (idx2[0] << 4))), (Vertex *)((s32)vtxbase - (0 - (idx2[1] << 4))), (Vertex *)((s32)vtxbase - (0 - (idx2[2] << 4))), (coord3d *) (((roomnum * 24) + ((s32) ptr_bgdata_room_fileposition_list)) + 12), from, to, dir, &hitbuf))
+                            if (intersectRayTriangle((Vertex *)((uintptr_t)vtxbase + (idx2[0] << 4)), (Vertex *)((uintptr_t)vtxbase + (idx2[1] << 4)), (Vertex *)((uintptr_t)vtxbase + (idx2[2] << 4)), &ptr_bgdata_room_fileposition_list[roomnum].pos, from, to, dir, &hitbuf))
                             {
                                 tcmd = gdl;
                                 dx = ((s32) hitbuf.hitpos.x) - ((s32) from->x);
@@ -3726,7 +4176,7 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
                                 }
                                 else
                                 {
-                                    temp.word = ((u32 *) tcmd)[1] - 8;
+                                    temp.word = (uintptr_t)tcmd->words.w1 - 8;
 #ifdef __sgi
                                     texnum = *((u16 *) (temp.word | 0x80000000));
 #else
@@ -3757,9 +4207,9 @@ bool bgTestRayIntersectionInRoom(coord3d *from, coord3d *to, coord3d *dir, RoomV
                                     hitthing->normal.x = hitbuf.normal.x;
                                     hitthing->normal.y = hitbuf.normal.y;
                                     hitthing->normal.z = hitbuf.normal.z;
-                                    hitthing->vtx0 = &vtxbase[idx2[0]];
-                                    hitthing->vtx1 = &vtxbase[idx2[1]];
-                                    hitthing->vtx2 = &vtxbase[idx2[2]];
+                                    hitthing->vtx0 = (Vertex *)((u8 *)vtxbase + (idx2[0] << 4));
+                                    hitthing->vtx1 = (Vertex *)((u8 *)vtxbase + (idx2[1] << 4));
+                                    hitthing->vtx2 = (Vertex *)((u8 *)vtxbase + (idx2[2] << 4));
                                     hitthing->texturenum = texnum;
                                     hitthing->tricmd = gdl;
                                     hitthing->unk28 = s2 + 1;
@@ -4227,6 +4677,7 @@ s32 sub_GAME_7F0B7F84(s32 value, s32 roomnum, s32 portalnum /*canonically p*/, s
     f32 playermetric;
     f32 portalmetric;
     s32 i;
+    u8 *visited_depth;
  
     D_80044898++;
 #ifndef __sgi
@@ -4287,9 +4738,7 @@ s32 sub_GAME_7F0B7F84(s32 value, s32 roomnum, s32 portalnum /*canonically p*/, s
         return value;
     }
  
-    i = (s32) &D_800442FC[portalnum];
-
-    if (i);
+    visited_depth = &D_800442FC[portalnum];
  
     playerpos = bondviewGetCurrentPlayersPosition();
     sub_GAME_7F0B96CC(portalnum, &metric);
@@ -4401,7 +4850,7 @@ s32 sub_GAME_7F0B7F84(s32 value, s32 roomnum, s32 portalnum /*canonically p*/, s
         }
     }
  
-    *((u8 *) i) = depth;
+    *visited_depth = depth;
  
     if ((screenbox.min.x < screenbox.max.x) && (screenbox.min.y < screenbox.max.y))
     {
@@ -4963,17 +5412,23 @@ void bgDetermineVisibleRooms(void)
             s32 k, marked = 0;
             for (k = 0; k < MAXROOMCOUNT; k++)
                 if (g_BgRoomInfo[k].room_rendered) marked++;
-            fprintf(stderr, "sl_room: f%d read=%u room=%d marked-visible=%d want=%d drew=%d"
-                            " not-loaded=%d budget-exhausted=%d"
-                            "  secondary want=%d drew=%d no-geom=%d"
-                            " not-loaded=%d\n"
+            fprintf(stderr, "sl_room: f%d read=%u room=%d bg-mode=%d marked-visible=%d"
+                            " requested=%d want=%d drew=%d"
+                            " primary-no-load=%d budget-exhausted=%d"
+                            " sec-want=%d sec-drew=%d sec-no-geom=%d sec-no-load=%d"
+                            " world-pass=%d bg-debug=%d room-filter=%d watch-state=%d\n"
                             "sl_port: visits=%d added=%d | disabled=%d"
                             " backface=%d portal-offscreen=%d"
                             " room-offscreen=%d box-empty=%d\n",
-                    frame, sl_record_index(), g_BgCurrentRoom, marked,
+                    frame, sl_record_index(), g_BgCurrentRoom,
+                    dword_CODE_bss_8007FF88, marked,
+                    g_BgNumberOfRoomsDrawn,
                     sl_room_want, sl_room_drew,
                     sl_room_noload, sl_room_budget0,
                     sl_sec_want, sl_sec_drew, sl_sec_nogeom, sl_sec_noload,
+                    sub_GAME_7F0BD8F0(), get_debug_do_draw_bg(),
+                    D_8004485C,
+                    g_CurrentPlayer ? g_CurrentPlayer->watch_animation_state : -1,
                     sl_port_visit, sl_port_added, sl_port_disabled,
                     sl_port_backface, sl_port_screenfail, sl_port_roomoff,
                     sl_port_boxempty);
@@ -4985,6 +5440,54 @@ void bgDetermineVisibleRooms(void)
         sl_port_visit = sl_port_disabled = sl_port_backface = 0;
         sl_port_screenfail = sl_port_roomoff = sl_port_boxempty = 0;
         sl_port_added = 0;
+    }
+#endif
+#ifndef __sgi
+    /* BACKGROUND-STATE JOURNAL, native only, always on.
+     *
+     * Seven words decide whether any room geometry is submitted. Four of them
+     * are not expected to change for the lifetime of a level, and the two
+     * debug draw flags have a single writer each - a debug menu whose opening
+     * combination is C-up and C-down held together (src/boss.c), which no
+     * native input can produce: SL_BTN_CUP and SL_BTN_CDOWN are defined in
+     * src/platform/sl_input.c and referenced nowhere else in the tree. A
+     * change to one of those is therefore worth investigating, because a
+     * stray write is invisible in a recorded input stream, survives no
+     * replay, and is one mechanism that would make missing world geometry
+     * depend on how long a session has run.
+     *
+     * WHAT THIS SAMPLER CAN AND CANNOT SEE. It compares one sample per frame
+     * against the previous sample, so it records a value that DIFFERED
+     * BETWEEN TWO CONSECUTIVE SAMPLES, at the frame granularity, and nothing
+     * finer: a word that changes and reverts between two samples leaves no
+     * entry at all. Nor does an entry identify its writer - a legitimate
+     * transition not enumerated above would be recorded the same way. Entries
+     * are candidates to investigate, and an empty journal is not proof that
+     * nothing wrote these words.
+     *
+     * The journal names the word, the frame and both values. It is always on
+     * because the state it exists to catch only appears inside a session that
+     * has already gone wrong; nothing is printed or written during play - the
+     * ring leaves the build only through a bug mark. Cost is seven integer
+     * compares per frame.
+     *
+     * A level load changes the room count and the background mode, so a load
+     * bumps sl_bgw_epoch and the reader can separate the burst at a load from
+     * a change during play. The ring retains the NEWEST SL_BGW_RING changes
+     * (bg.h), so a long session that loaded several levels cannot push the
+     * change being looked for out of the report with its own history. */
+    {
+        s32 now[SL_BGW_N];
+
+        now[0] = (g_BgPortals != NULL && g_BgPortals[0].offset_portal != NULL) ? 1 : 0;
+        now[1] = g_MaxNumRooms;
+        now[2] = dword_CODE_bss_8007FF88;
+        now[3] = get_debug_do_draw_bg();
+        now[4] = get_debug_do_draw_obj();
+        now[5] = sub_GAME_7F0BD8F0();
+        now[6] = D_8004485C;
+
+        sl_bgw_observe(now, sl_dbg_frame);
     }
 #endif
     bgUpdateCurrentPlayerScreenMinMax();
@@ -5158,7 +5661,7 @@ s32 sub_GAME_7F0B8DF4(s32 room, s32 *portalnums, s32 max)
                 return count;
             }
 
-            offset += 8;
+            offset += sizeof(*portal);
             i++;
             portal = (bg_portal_data_entry *) (((u8 *) g_BgPortals) + offset);
         }
@@ -5397,11 +5900,19 @@ void bgRoomCalcBB(s32 room) // canonical name
     StanRoomBounds limits;
     u8 wasloaded;
 
-    roomdata = (bg_room_data *) ((s32) ptr_bgdata_room_fileposition_list + room * 24);
+    roomdata = &ptr_bgdata_room_fileposition_list[room];
 
     if (roomdata->pPointTableBin == NULL)
     {
+#ifdef _WIN64
+        /* The cartridge test below is a null test of the room's first stan
+         * tile ("% 1" is always 0), made through an (s32) cast. At host width
+         * that cast keeps only the low 32 bits, so a tile at a multiple of
+         * 4 GB would read as "no stans"; test the whole pointer instead. */
+        if ((room < dword_CODE_bss_8007B9DC) && (firststaninroom[room] != NULL))
+#else
         if ((room < dword_CODE_bss_8007B9DC) && ((s32) firststaninroom[room] != ((StanRoomBounds *) vertices)->min[j] % 1))
+#endif
         {
             for (j = 0; j < 3; j++)
             {
@@ -5427,10 +5938,19 @@ void bgRoomCalcBB(s32 room) // canonical name
     if (!wasloaded)
     {
         bgLoadRoomModelData(room);
+#ifdef _WIN64
+        /* The native writer could not produce this room: it is unloaded with
+         * no vertices, so there is nothing to walk and nothing to delete. */
+        if (sl_room_gdl_failed)
+        {
+            bgNativeRoomFailedBounds(room);
+            return;
+        }
+#endif
     }
 
     vertices = g_BgRoomInfo[room].vertices;
-    roomdata = (bg_room_data *) ((s32) ptr_bgdata_room_fileposition_list + room * 24);
+    roomdata = &ptr_bgdata_room_fileposition_list[room];
 
     limits.minX = 0x7fff;
     limits.minY = 0x7fff;
@@ -5439,7 +5959,7 @@ void bgRoomCalcBB(s32 room) // canonical name
     limits.maxY = -0x7fff;
     limits.maxZ = -0x7fff;
 
-    for (; vertices < (Vtx *) ((s32) g_BgRoomInfo[room].vertices + g_BgRoomInfo[room].usize_point_index_binary); vertices++)
+    for (; vertices < (Vtx *) ((u8 *) g_BgRoomInfo[room].vertices + g_BgRoomInfo[room].usize_point_index_binary); vertices++)
     {
         for (j = 0; j < 3; j++)
         {

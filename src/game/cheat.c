@@ -756,6 +756,9 @@ CheatInfo g_CheatInfo[] = {
     {           CHEAT_UNLOCK_CRADLE,  0xA, 0, 0, mBtnCheatCradle,                             0, 0,  /* 0x11 */ CHEAT_MASK_SHOW_TEXT | CHEAT_MASK_MENUS}, //at mission select
     {            CHEAT_UNLOCK_AZTEK,  0xA, 0, 0, mBtnCheatAztek,                              0, 0,  /* 0x11 */ CHEAT_MASK_SHOW_TEXT | CHEAT_MASK_MENUS}, //at mission select
     {            CHEAT_UNLOCK_EGYPT,  0xA, 0, 0, mBtnCheatEgypt,                              0, 0,  /* 0x11 */ CHEAT_MASK_SHOW_TEXT | CHEAT_MASK_MENUS}, //at mission select
+#ifndef __sgi
+    {             CHEAT_ALL_LEVELS,    0, 0, 0,                0,                                0, 0, CHEAT_MASK_SHOW_TEXT | CHEAT_MASK_MENUS | CHEAT_MASK_SPGAME},
+#endif
     {0}
 };
 
@@ -1427,6 +1430,10 @@ void cheatButtonHandleCheatsTurnedOn(CHEAT_ID cheat_id)
             }
             return;
 
+#ifndef __sgi
+        case CHEAT_ALL_LEVELS:
+            return;
+#endif
         default:
             #ifdef DEBUG
             osSyncPrintf("Dodgy Cheat Number\n");
@@ -1606,6 +1613,10 @@ void cheatButtonHandleCheatsTurnedOff(CHEAT_ID cheat_id)
         case CHEAT_UNLOCK_AZTEK:
         case CHEAT_UNLOCK_EGYPT:
 
+#ifndef __sgi
+        case CHEAT_ALL_LEVELS:
+            break;
+#endif
         default:
 #ifdef DEBUG
             osSyncPrintf("Dodgy Cheat Number\n");
@@ -1658,6 +1669,11 @@ void cheatDisableAllCheats(void)
 char *cheatGetMenuTextPointer(CHEAT_ID cheat_id)
 {
     u16 strID;
+
+#ifndef __sgi
+    if (cheat_id == CHEAT_ALL_LEVELS)
+        return "All Levels";
+#endif
 
     strID = g_CheatInfo[cheat_id - 1].text_bank_id;
 

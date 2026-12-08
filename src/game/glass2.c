@@ -641,10 +641,12 @@ void bullet_spark_render(s_bullet_spark *thing, Gfx *gdlarg, s32 zbufferMode)
     vertices = dynAllocateVertices(4);
     room = thing->unk06;
     roompos = getRoomPositionByIndex(room);
-    vtx.v.cn[0] = ((u8 *) thing)[0x28];
-    vtx.v.cn[1] = ((u8 *) thing)[0x29];
-    vtx.v.cn[2] = ((u8 *) thing)[0x2a];
-    vtx.v.cn[3] = ((u8 *) thing)[0x2b];
+    /* These are fields, not fixed byte offsets: unk0C is a host pointer,
+     * so the N64 offsets read unrelated float bytes in a 64-bit build. */
+    vtx.v.cn[0] = thing->unk28;
+    vtx.v.cn[1] = thing->unk29;
+    vtx.v.cn[2] = thing->unk2A;
+    vtx.v.cn[3] = thing->unk2B;
     frame = (s32) (((f32) thing->age) * (*(&thing->unk08)));
     
     x = *((f32 *) (&thing->unk10));

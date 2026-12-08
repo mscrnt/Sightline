@@ -38,7 +38,13 @@ void mempInit(void)
 
 const char *tokenFind(s32 arg0, const char *arg1);
 long int strtol(const char *str, char **endptr, int base);
+#ifdef __sgi
 void mempCheckMemflagTokens(s32 poolAreaStart, s32 poolAreaSize)
+#else
+/* The start is the heap's host pointer, so the two stores below are pointer
+ * assignment and pointer arithmetic at full width; the size is a size. */
+void mempCheckMemflagTokens(u8 *poolAreaStart, s32 poolAreaSize)
+#endif
 {
     s_mempMVALS poolSizes;
 
@@ -77,7 +83,13 @@ void mempSetBankStarts(s32 poolSizes[MEMPOOL_COUNT+1])
     s32 bankstarts[MEMPOOL_COUNT] = {0};
     s32 mempLen;
     s32 mempRequested;
+#ifdef __sgi
     s32 mempStart;
+#else
+    /* the pool area's base pointer; each bank start below is this plus a
+     * byte offset (bankstarts[] stay offsets, mempLen a length) */
+    u8 *mempStart;
+#endif
 
     //set MF, ML, ME first
     i = 0;
@@ -282,6 +294,12 @@ u32 mempAllocPackedBytesInBank(u32 sizeandbank) {
 }
 
 void mempResetBank(u8 bank) {
+#ifdef _WIN64
+    if (bank == MEMPOOL_STAGE || bank == MEMPOOL_PERMANENT) {
+        extern void sl_model_runtime_reset(void);
+        sl_model_runtime_reset();
+    }
+#endif
     g_mempPools[bank].prevpos = 0;
     g_mempPools[bank].pos = g_mempPools[bank].start;
     /* Nothing in the bank is a live object until it is handed out again. */

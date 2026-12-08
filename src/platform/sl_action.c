@@ -168,12 +168,16 @@ static int source_down(const sl_bind_source *b, const sl_action_devices *dev)
     case SL_SRC_MOUSE_BUTTON:
         return (dev->mouse_buttons & SDL_BUTTON(b->code)) != 0;
     case SL_SRC_PAD_BUTTON:
+        if (b->code >= 0 && b->code < 32 && (dev->pad_ignore & (1u << b->code)) != 0)
+            return 0;
         return dev->pad != NULL
             && SDL_GameControllerGetButton((SDL_GameController *) dev->pad,
                                            (SDL_GameControllerButton) b->code) != 0;
     case SL_SRC_PAD_AXIS: {
         int v;
         if (dev->pad == NULL)
+            return 0;
+        if (b->code >= 0 && b->code < 32 && (dev->pad_axis_ignore & (1u << b->code)) != 0)
             return 0;
         v = SDL_GameControllerGetAxis((SDL_GameController *) dev->pad,
                                       (SDL_GameControllerAxis) b->code);

@@ -36,6 +36,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <signal.h>
 #include <unistd.h>
 #ifdef _WIN32
@@ -45,6 +46,7 @@
  * diagnostic surface and a silent one would be worse than none. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dbghelp.h>
 /* SDL_MAIN_HANDLED: this file keeps its own main(). See the block at the
  * top of main() for why, and for the SDL_SetMainReady() that goes with it. */
 #define SDL_MAIN_HANDLED 1
@@ -61,6 +63,7 @@
 #include <time.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <wchar.h>
 /* Thin spellings for the handful of POSIX calls the run-capture path uses.
  * Each is a genuine equivalent, not a stub, except symlink() - Windows needs
  * a privilege for that, and the call site already treats failure as fine
@@ -111,6 +114,10 @@ void sl_pager_init(void);
  * report goes to a FILE as well as stderr because a crash in a windowed
  * session usually takes the terminal's scrollback with it. */
 static int  g_crash_fd = -1;
+#ifdef _WIN64
+static HANDLE g_crash_win_log = INVALID_HANDLE_VALUE;
+static wchar_t g_player_crash_report[768];
+#endif
 
 /* ---- run capture ---------------------------------------------------------
  *
@@ -136,6 +143,40 @@ static char g_run_dir[512];
  * the things it cannot be replayed without stay together wherever it is
  * written. Empty when the run records nothing (a replay). */
 static char g_rec_stream[560];
+
+/* Keep the small starting files that can change during play. A later copy of
+ * player-data/eeprom.bin is the END state, not the state a replay booted with.
+ * These stay inside the private, rotating run directory. */
+static void sl_run_copy_start_file(const char *source, const char *name,
+                                   size_t limit)
+{
+    char path[600];
+    unsigned char block[4096];
+    FILE *in, *out;
+    size_t n, total = 0;
+    int ok = 1;
+
+    if (source == NULL || *source == '\0') return;
+    in = fopen(source, "rb");
+    if (in == NULL) return; /* a new player has no save yet */
+    snprintf(path, sizeof path, "%s/%s", g_run_dir, name);
+    out = fopen(path, "wb");
+    if (out == NULL) { fclose(in); return; }
+    while ((n = fread(block, 1, sizeof block, in)) != 0) {
+        if (n > limit - total || fwrite(block, 1, n, out) != n) {
+            ok = 0;
+            break;
+        }
+        total += n;
+    }
+    if (ferror(in)) ok = 0;
+    if (fclose(out) != 0) ok = 0;
+    fclose(in);
+    if (!ok) {
+        unlink(path);
+        fprintf(stderr, "sightline native: could not capture starting %s\n", name);
+    }
+}
 
 /* Only ever delete directories this code created - a fixed stamp shape, no
  * separators, no dots. The alternative is a recursive delete steered by
@@ -254,6 +295,27 @@ static void sl_run_open(void)
     snprintf(g_run_dir, sizeof g_run_dir, "%s/%s", root, stamp);
     if (mkdir(g_run_dir, 0755) != 0) { g_run_dir[0] = 0; return; }
 
+    /* A recorded playthrough can include the pointer-free state stream.
+     * Name it after the new run directory so each launch keeps its own trace. */
+    if (getenv("SL_RUN_TRACE") != NULL &&
+        strcmp(getenv("SL_RUN_TRACE"), "1") == 0 &&
+        getenv("SL_TRACE_OUT") == NULL) {
+        snprintf(path, sizeof path, "%s/state.bin", g_run_dir);
+        setenv("SL_TRACE_OUT", path, 1);
+    }
+    if (getenv("SL_RUN_TRACE") != NULL &&
+        strcmp(getenv("SL_RUN_TRACE"), "1") == 0) {
+        /* Preserve what the mixer actually produced during a player's run.
+         * This is raw game audio in the private run folder; it does not
+         * claim to measure when the speakers played each sample. */
+        if (getenv("SL_AUDIO_DUMP") == NULL) {
+            snprintf(path, sizeof path, "%s/audio.s16", g_run_dir);
+            setenv("SL_AUDIO_DUMP", path, 1);
+        }
+        if (getenv("SL_AUDIO_STATS") == NULL)
+            setenv("SL_AUDIO_STATS", "1", 1);
+    }
+
     sl_run_rotate(root, keep != NULL ? atoi(keep) : 5);
 
     /* A stable name for "the run that just happened", so a diagnosis never
@@ -274,6 +336,10 @@ static void sl_run_open(void)
                 fprintf(f, "%s\n", *ep);
         fclose(f);
     }
+    sl_run_copy_start_file(getenv("SL_CONFIG"), "start-config.ini", 65536);
+    sl_run_copy_start_file(getenv("SL_EEPROM_RW") != NULL
+                           ? getenv("SL_EEPROM_RW") : getenv("SL_EEPROM"),
+                           "start-eeprom.bin", 4096);
 
     if (getenv("SL_CRASH_LOG") == NULL) {
         snprintf(path, sizeof path, "%s/crash.txt", g_run_dir);
@@ -321,6 +387,12 @@ static void sl_run_open(void)
             snprintf(path, sizeof path, "%s.vis", g_rec_stream);
             setenv("SL_VIS_RECORD", path, 1);
         }
+        /* Record the exact simulation tick count as well as the VI target.
+         * Inferring it from VI boundaries can differ during a level load. */
+        if (getenv("SL_TICKS_RECORD") == NULL) {
+            snprintf(path, sizeof path, "%s.ticks", g_rec_stream);
+            setenv("SL_TICKS_RECORD", path, 1);
+        }
         /* AND THE MOVEMENT SIDECAR, unconditionally, for the same reason the
          * .vis is written here rather than asked for: the person whose session
          * is worth keeping is not going to set an environment variable first.
@@ -336,6 +408,30 @@ static void sl_run_open(void)
         if (getenv("SL_MOVE_RECORD") == NULL) {
             snprintf(path, sizeof path, "%s.move", g_rec_stream);
             setenv("SL_MOVE_RECORD", path, 1);
+        }
+        /* Menu selection also depends on the absolute pointer and its motion
+         * serial. Capture it beside the pad and movement streams so the next
+         * live run can replay menu navigation without guessing cursor motion. */
+        if (getenv("SL_POINTER_RECORD") == NULL) {
+            snprintf(path, sizeof path, "%s.pointer", g_rec_stream);
+            setenv("SL_POINTER_RECORD", path, 1);
+        }
+        /* The weapon wheel's committed equips. They are decided from a pointer
+         * position on the SDL thread and accepted by the game thread only
+         * against the inventory of that instant, so no byte of the pad,
+         * movement or pointer streams determines them: a session that used the
+         * wheel replays with the hands it would have had WITHOUT it unless the
+         * results themselves are written down. Named `<stream>.wheel` so that
+         * SL_INPUT=<stream> finds it with no second variable to remember, and
+         * written unconditionally for the same reason .vis and .move are: the
+         * person whose session is worth keeping is not going to set an
+         * environment variable first. The file is opened on the first action,
+         * so a session that never used the wheel leaves no sidecar at all -
+         * which is exactly the "absent means no wheel actions" rule the
+         * replay side reads it by. */
+        if (getenv("SL_WHEEL_LOG_RECORD") == NULL) {
+            snprintf(path, sizeof path, "%s.wheel", g_rec_stream);
+            setenv("SL_WHEEL_LOG_RECORD", path, 1);
         }
     }
 
@@ -483,12 +579,20 @@ void sl_watch_frame(unsigned record_index)
 {
     extern float g_ScaledFarFogIntensity;
     extern int   g_GlobalTimer;
+    extern void  sl_gfx_invalidate_texture_cache(void);
     static FILE *ev;
     static int   tried;
     static float prev_fog = -1.0f;
     static int   prev_timer = -1;
+    int old_timer = prev_timer;
     char path[600];
 
+    /* The renderer's decoded textures outlive the stage image bank. Observe
+     * the same timer rollback with or without run capture so a normal game
+     * session cannot reuse decoded pixels from a previous level. */
+    if (g_GlobalTimer < old_timer)
+        sl_gfx_invalidate_texture_cache();
+    prev_timer = g_GlobalTimer;
     if (g_run_dir[0] == 0) return;
     if (!tried) {
         tried = 1;
@@ -500,10 +604,9 @@ void sl_watch_frame(unsigned record_index)
     if (ev == NULL) return;
 
     /* the level restarting shows up as the timer going backwards */
-    if (g_GlobalTimer < prev_timer)
+    if (g_GlobalTimer < old_timer)
         fprintf(ev, "%8u  level-restart (timer %d -> %d)\n",
-                record_index, prev_timer, g_GlobalTimer);
-    prev_timer = g_GlobalTimer;
+                record_index, old_timer, g_GlobalTimer);
 
     /* The environment COLOUR is what the ROM was measured lerping: Facility
      * runs at (16,32,16) and the gas walks it toward the alt row's (64,128,64)
@@ -670,6 +773,18 @@ void sl_run_mark_full(int (*shoot)(const char *path),
     int at = 0, shot = 0, k;
     FILE *f;
 
+    extern void sl_mark_point_fill(unsigned mark_number, unsigned pumped,
+                                   unsigned vi);
+    extern int  sl_markpt_write(const char *path);
+    extern void sl_markpt_release(void);
+    extern int  sl_markpt_report(char *out, int n, const char *path,
+                                 int written);
+    extern void sl_markpt_set_env(int presentation, const char *pres_name,
+                                  int optimized_rendering, int aspect_id,
+                                  const char *aspect_name, float aspect_value);
+    char pt[600];
+    int ptok = 0;
+
     if (!sl_mark_ready()) return;
     sl_mark_consume();
 
@@ -681,12 +796,18 @@ void sl_run_mark_full(int (*shoot)(const char *path),
         fprintf(stderr, "sl_mark: F8 pressed but this run has no run directory"
                         " (not a terminal session, or SL_RUN=0) - nothing"
                         " written\n");
+        /* The point-inspection catalog armed with the walk and holds its
+         * allocation until it is written or released. Nothing is going to be
+         * written on this path, so it is released here rather than left held
+         * until the next mark happens to arm. */
+        sl_markpt_release();
         return;
     }
 
     num = ++g_mark_full_n;
     snprintf(txt, sizeof txt, "%s/mark-%03u.txt", g_run_dir, num);
     snprintf(img, sizeof img, "%s/mark-%03u.bmp", g_run_dir, num);
+    snprintf(pt,  sizeof pt,  "%s/mark-%03u.pt",  g_run_dir, num);
 
     if (shoot != NULL)
         shot = shoot(img);
@@ -707,6 +828,8 @@ void sl_run_mark_full(int (*shoot)(const char *path),
             "sections            [mark] [camera] [projection] [rooms]\n"
             "                    [submitted-lists] [provenance-integrity]\n"
             "                    [centre-pixel] [renderer] [candidate-draws]\n"
+            "                    [point-inspection] [memp] [rzip]"
+            " [load-window]\n"
             "\n",
             num, num, g_run_dir,
             shot ? img : "NONE (no window backend, or the read-back failed)",
@@ -763,6 +886,69 @@ void sl_run_mark_full(int (*shoot)(const char *path),
     if (at < (int) sizeof buf - 2) { buf[at++] = '\n'; buf[at] = 0; }
     at += sl_mark_render(buf + at, (int) sizeof buf - at, sl_mark_room_of_dl);
 
+#ifdef _WIN64
+    /* A visual anomaly may never crash. Keep the same bounded model-pointer
+     * history with the exact F8 frame and its draw provenance. */
+    if (at < (int) sizeof buf - 8192) {
+        extern int sl_model_watch_recent(char *out, int capacity);
+        int got = sl_model_watch_recent(buf + at, (int) sizeof buf - at);
+        if (got > 0) at += got;
+    }
+#endif
+
+    /* [point-inspection] - THE SIDECAR, and the one section that makes this
+     * mark answerable away from the screen centre.
+     *
+     * WRITTEN HERE, NOT IN THE RENDERER, for the same reason the room
+     * resolution is: this is the join. The renderer holds the triangles and the
+     * depth plane and cannot name a room; the game holds the room table and
+     * cannot see a submission; the player-facing selections the frame was
+     * rendered under (presentation, OPTIMIZED RENDERING, the aspect) live in
+     * this layer and in no other. Recording them INSIDE the mark is what stops
+     * a report later being read next to a guess about which build state
+     * produced it - the Dam, Surface and Bunker marks that prompted this were
+     * all 1920x1080 16:9 ORIGINAL with optimized rendering on, and that had to
+     * be reconstructed from outside the files.
+     *
+     * The ORDER matters: the sidecar is written before its own report is
+     * appended, so the report states what was actually written rather than what
+     * was intended, and a failed write reads as a failed write. */
+    {
+        extern unsigned sl_frames_completed(void);
+        extern unsigned sl_record_index(void);
+        extern int  sl_presentation(void);
+        extern const char *sl_presentation_name(int presentation);
+        extern int  sl_perf_opt(void);
+        extern int  sl_aspect_ratio(void);
+        extern const char *sl_aspect_name(int aspect);
+        extern double sl_aspect_value(int aspect);
+        int asp = sl_aspect_ratio();
+        int pres = sl_presentation();
+
+        sl_mark_point_fill(num, sl_frames_completed(), sl_record_index());
+        sl_markpt_set_env(pres, sl_presentation_name(pres), sl_perf_opt(),
+                          asp, sl_aspect_name(asp),
+                          (float) sl_aspect_value(asp));
+        ptok = sl_markpt_write(pt);
+        if (at < (int) sizeof buf - 4096) {
+            if (at < (int) sizeof buf - 2) { buf[at++] = '\n'; buf[at] = 0; }
+            at += sl_markpt_report(buf + at, (int) sizeof buf - at, pt, ptok);
+        }
+        sl_markpt_release();
+    }
+
+    /* [memp] [rzip] [load-window] - the pool state, the live decompression
+     * stream and the last eight load setups. A mark taken while the session
+     * still advances is the only place these are recorded BEFORE a fault, so a
+     * mark late in a long session says whether the overflow latch has already
+     * been set, how full each bank is, and which sizing path each recent load
+     * window came from. */
+    if (at < (int) sizeof buf - 8192) {
+        extern int sl_memp_state_report(char *out, int capacity);
+        int got = sl_memp_state_report(buf + at, (int) sizeof buf - at);
+        if (got > 0) at += got;
+    }
+
     if ((f = fopen(txt, "w")) == NULL) {
         fprintf(stderr, "sl_mark: cannot write %s\n", txt);
         return;
@@ -773,15 +959,41 @@ void sl_run_mark_full(int (*shoot)(const char *path),
     /* On the TERMINAL, not just in the log: stderr has been redirected into
      * the run directory by now, so a message there is invisible to somebody
      * playing. The player needs to see that the key did something. */
-    printf("sightline: bug mark %u -> %s%s\n", num, txt,
-           shot ? " (+ .bmp)" : " (no screenshot)");
+    printf("sightline: bug mark %u -> %s%s%s\n", num, txt,
+           shot ? " (+ .bmp)" : " (no screenshot)",
+           ptok ? " (+ .pt, any-pixel inspection)" : " (no .pt sidecar)");
     fflush(stdout);
 }
+
+#ifdef _WIN64
+static void sl_win_clean_empty_report(void)
+{
+    LARGE_INTEGER size;
+    if (g_crash_win_log == INVALID_HANDLE_VALUE) return;
+    size.QuadPart = -1;
+    (void) GetFileSizeEx(g_crash_win_log, &size);
+    CloseHandle(g_crash_win_log);
+    g_crash_win_log = INVALID_HANDLE_VALUE;
+    if (size.QuadPart == 0) (void) DeleteFileW(g_player_crash_report);
+}
+#endif
 
 static void sl_crash_open(void)
 {
     const char *p = getenv("SL_CRASH_LOG");
     char buf[64];
+
+#ifdef _WIN64
+    if (p == NULL && g_player_crash_report[0] != L'\0') {
+        g_crash_win_log = CreateFileW(g_player_crash_report, GENERIC_WRITE,
+                                     FILE_SHARE_READ, NULL, CREATE_NEW,
+                                     FILE_ATTRIBUTE_NORMAL, NULL);
+        if (g_crash_win_log != INVALID_HANDLE_VALUE)
+            (void) atexit(sl_win_clean_empty_report);
+        fprintf(stderr, "sightline native: crash reports -> player crash folder\n");
+        return;
+    }
+#endif
 
     if (p == NULL) {
         /* no snprintf in a handler; build it once, here, before any fault */
@@ -807,6 +1019,12 @@ static void sl_say(const char *s)
     while (s[n]) n++;
     if (write(2, s, n) < 0) { /* stderr may be gone; the file still matters */ }
     if (g_crash_fd >= 0 && write(g_crash_fd, s, n) < 0) { }
+#ifdef _WIN64
+    if (g_crash_win_log != INVALID_HANDLE_VALUE) {
+        DWORD written;
+        (void) WriteFile(g_crash_win_log, s, (DWORD) n, &written, NULL);
+    }
+#endif
 }
 
 /* SL_EARLY_FAULT_DIAG's sink. The early observer reuses THIS write path rather
@@ -1298,20 +1516,44 @@ void sl_alheap_report(void)
 }
 #endif /* SL_ALHEAP_TRACE */
 
-static void sl_say_hex(const char *label, unsigned long v)
+static void sl_say_hex(const char *label, uintptr_t v)
 {
     static const char hex[] = "0123456789abcdef";
     char b[32];
     int i, n = 0;
     sl_say(label);
     b[n++] = '0'; b[n++] = 'x';
-    for (i = 28; i >= 0; i -= 4)
+    for (i = (int) (sizeof v * 8) - 4; i >= 0; i -= 4)
         b[n++] = hex[(v >> i) & 0xf];
     b[n++] = '\n'; b[n] = 0;
     sl_say(b);
 }
 
 #ifdef _WIN32
+/* PE32 and PE32+ have different optional-header layouts. IMAGE_NT_HEADERS
+ * selects the mapped image format of this executable's build. */
+#ifdef _WIN64
+typedef IMAGE_NT_HEADERS64 sl_win_nt_headers;
+#define SL_WIN_OPTIONAL_MAGIC IMAGE_NT_OPTIONAL_HDR64_MAGIC
+#define SL_WIN_PC(c) ((uintptr_t) (c)->Rip)
+#define SL_WIN_SP(c) ((uintptr_t) (c)->Rsp)
+#define SL_WIN_BP(c) ((uintptr_t) (c)->Rbp)
+#define SL_WIN_PC_LABEL "rip"
+#define SL_WIN_SP_LABEL "rsp"
+#define SL_WIN_BP_LABEL "rbp"
+#else
+typedef IMAGE_NT_HEADERS32 sl_win_nt_headers;
+#define SL_WIN_OPTIONAL_MAGIC IMAGE_NT_OPTIONAL_HDR32_MAGIC
+#define SL_WIN_PC(c) ((uintptr_t) (c)->Eip)
+#define SL_WIN_SP(c) ((uintptr_t) (c)->Esp)
+#define SL_WIN_BP(c) ((uintptr_t) (c)->Ebp)
+#define SL_WIN_PC_LABEL "eip"
+#define SL_WIN_SP_LABEL "esp"
+#define SL_WIN_BP_LABEL "ebp"
+#endif
+#define SL_WIN_ADDR_FMT "0x%0*llx"
+#define SL_WIN_ADDR(v) (int) (sizeof(uintptr_t) * 2), (unsigned long long) (uintptr_t) (v)
+
 /* CRASH-REPORT SAFETY AND DETAIL. Added 2026-09-02 while diagnosing B-063.
  *
  * MEASURED, and the reason this exists: the reporter was destroying the report
@@ -1325,14 +1567,17 @@ static void sl_say_hex(const char *label, unsigned long v)
 static int sl_win_readable(const void *p, unsigned long n)
 {
     MEMORY_BASIC_INFORMATION mbi;
-    const unsigned char *b = (const unsigned char *) p;
+    uintptr_t b = (uintptr_t) p;
+    uintptr_t base;
     if (VirtualQuery(p, &mbi, sizeof mbi) != sizeof mbi)
         return 0;
     if (mbi.State != MEM_COMMIT)
         return 0;
     if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))
         return 0;
-    if (b + n > (const unsigned char *) mbi.BaseAddress + mbi.RegionSize)
+    base = (uintptr_t) mbi.BaseAddress;
+    if (b < base || b - base > mbi.RegionSize ||
+        (size_t) n > mbi.RegionSize - (b - base))
         return 0;
     return 1;
 }
@@ -1357,13 +1602,13 @@ static int sl_win_readable(const void *p, unsigned long n)
  *
  * The header walk below is bounds-checked at every step, because a crash
  * report that faults while parsing headers is worth less than no header walk
- * at all. sizeof(IMAGE_NT_HEADERS32) spans the whole 16-entry DataDirectory,
+ * at all. sizeof(sl_win_nt_headers) spans the whole 16-entry DataDirectory,
  * so one readability probe on the NT headers covers every directory entry
  * read by callers. */
-static IMAGE_NT_HEADERS32 *sl_win_pe_nt(const unsigned char *base)
+static sl_win_nt_headers *sl_win_pe_nt(const unsigned char *base)
 {
     IMAGE_DOS_HEADER *dos;
-    IMAGE_NT_HEADERS32 *nt;
+    sl_win_nt_headers *nt;
     unsigned long lfa;
 
     if (base == NULL || !sl_win_readable(base, sizeof *dos))
@@ -1376,21 +1621,21 @@ static IMAGE_NT_HEADERS32 *sl_win_pe_nt(const unsigned char *base)
     lfa = (unsigned long) dos->e_lfanew;
     if (lfa < sizeof *dos || lfa > 0x1000ul)   /* inside the header page */
         return NULL;
-    nt = (IMAGE_NT_HEADERS32 *) (base + lfa);
+    nt = (sl_win_nt_headers *) (base + lfa);
     if (!sl_win_readable(nt, sizeof *nt))
         return NULL;
     if (nt->Signature != IMAGE_NT_SIGNATURE)
         return NULL;
-    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+    if (nt->OptionalHeader.Magic != SL_WIN_OPTIONAL_MAGIC)
         return NULL;
     return nt;
 }
 
-static int sl_win_image_range(unsigned long *lo, unsigned long *hi)
+static int sl_win_image_range(uintptr_t *lo, uintptr_t *hi)
 {
     MEMORY_BASIC_INFORMATION mbi;
     const unsigned char *base;
-    IMAGE_NT_HEADERS32 *nt;
+    sl_win_nt_headers *nt;
 
     /* This function's own address, not GetModuleHandle(NULL): see above. */
     if (VirtualQuery((void *) &sl_win_image_range, &mbi, sizeof mbi) != sizeof mbi)
@@ -1402,7 +1647,9 @@ static int sl_win_image_range(unsigned long *lo, unsigned long *hi)
     nt = sl_win_pe_nt(base);
     if (nt == NULL)
         return 0;
-    *lo = (unsigned long) base;
+    *lo = (uintptr_t) base;
+    if (nt->OptionalHeader.SizeOfImage > UINTPTR_MAX - *lo)
+        return 0;
     *hi = *lo + nt->OptionalHeader.SizeOfImage;
     return 1;
 }
@@ -1451,24 +1698,26 @@ static int sl_win_image_range(unsigned long *lo, unsigned long *hi)
  *     own explicit "unresolved" line and returns; none is silent.
  *
  * Same style and the same terms as the region-at-addr block in sl_win_veh. */
-static void sl_win_pc_evidence(unsigned long pc)
+static void sl_win_pc_evidence(uintptr_t pc)
 {
     MEMORY_BASIC_INFORMATION mbi;
     char b[220];
 
     if (VirtualQuery((void *) pc, &mbi, sizeof mbi) != sizeof mbi) {
-        sl_say("  region at eip: VirtualQuery failed\n");
-        sl_say("  eip offset from alloc base: unresolved - no region "
-               "information for eip\n");
-        sl_say("  module at eip: unresolved - no region information for eip\n");
+        sl_say("  region at " SL_WIN_PC_LABEL ": VirtualQuery failed\n");
+        sl_say("  " SL_WIN_PC_LABEL " offset from alloc base: unresolved - no region "
+               "information for " SL_WIN_PC_LABEL "\n");
+        sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - no region information for "
+               SL_WIN_PC_LABEL "\n");
         return;
     }
     snprintf(b, sizeof b,
-             "  region at eip: base 0x%08lx alloc 0x%08lx size 0x%08lx"
+             "  region at " SL_WIN_PC_LABEL ": base " SL_WIN_ADDR_FMT
+             " alloc " SL_WIN_ADDR_FMT " size 0x%llx"
              " state %s protect 0x%lx type 0x%lx\n",
-             (unsigned long) mbi.BaseAddress,
-             (unsigned long) mbi.AllocationBase,
-             (unsigned long) mbi.RegionSize,
+             SL_WIN_ADDR(mbi.BaseAddress),
+             SL_WIN_ADDR(mbi.AllocationBase),
+             (unsigned long long) mbi.RegionSize,
              mbi.State == MEM_FREE ? "FREE" :
              mbi.State == MEM_RESERVE ? "RESERVE (not committed - a read faults)" :
              mbi.State == MEM_COMMIT ? "COMMIT" : "?",
@@ -1476,14 +1725,16 @@ static void sl_win_pc_evidence(unsigned long pc)
     sl_say(b);
     /* The offset a disassembler needs: a pc is only comparable with a map once
      * it is expressed relative to where the mapping actually landed. */
-    if (mbi.AllocationBase != NULL && pc >= (unsigned long) mbi.AllocationBase)
-        sl_say_hex("  eip offset from alloc base ",
-                   pc - (unsigned long) mbi.AllocationBase);
+    if (mbi.AllocationBase != NULL && pc >= (uintptr_t) mbi.AllocationBase)
+        sl_say_hex("  " SL_WIN_PC_LABEL " offset from alloc base ",
+                   pc - (uintptr_t) mbi.AllocationBase);
     else
-        sl_say("  eip offset from alloc base: unresolved - the region at eip "
+        sl_say("  " SL_WIN_PC_LABEL " offset from alloc base: unresolved - the region at "
+               SL_WIN_PC_LABEL " "
                "has no allocation base\n");
     if (mbi.State != MEM_COMMIT || mbi.Type != MEM_IMAGE) {
-        sl_say("  module at eip: unresolved - the region at eip is not a "
+        sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the region at "
+               SL_WIN_PC_LABEL " is not a "
                "committed mapped image\n");
         return;
     }
@@ -1494,18 +1745,19 @@ static void sl_win_pc_evidence(unsigned long pc)
         static char name[64];
         const unsigned long max = sizeof name - 1;   /* storable characters */
         const unsigned char *base = (const unsigned char *) mbi.AllocationBase;
-        IMAGE_NT_HEADERS32 *nt = sl_win_pe_nt(base);
+        sl_win_nt_headers *nt = sl_win_pe_nt(base);
         IMAGE_EXPORT_DIRECTORY *exp;
         unsigned long size, erva, nrva, o;
 
         if (nt == NULL) {
-            sl_say("  module at eip: unresolved - no readable PE headers at "
+            sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - no readable PE headers at "
                    "the allocation base\n");
             return;
         }
         size = (unsigned long) nt->OptionalHeader.SizeOfImage;
         if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) {
-            sl_say("  module at eip: unresolved - the image at eip has no "
+            sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the image at "
+                   SL_WIN_PC_LABEL " has no "
                    "export data directory\n");
             return;
         }
@@ -1515,19 +1767,22 @@ static void sl_win_pc_evidence(unsigned long pc)
         /* Subtraction, not addition: erva + sizeof could wrap, and a wrapped
          * bound is how a bounds check becomes decoration. */
         if (erva == 0 || erva >= size || size - erva < sizeof *exp) {
-            sl_say("  module at eip: unresolved - the image at eip has no "
+            sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the image at "
+                   SL_WIN_PC_LABEL " has no "
                    "export directory inside its own image\n");
             return;
         }
         exp = (IMAGE_EXPORT_DIRECTORY *) (base + erva);
         if (!sl_win_readable(exp, sizeof *exp)) {
-            sl_say("  module at eip: unresolved - the export directory at eip "
+            sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the export directory at "
+                   SL_WIN_PC_LABEL " "
                    "is not readable\n");
             return;
         }
         nrva = (unsigned long) exp->Name;
         if (nrva == 0 || nrva >= size) {
-            sl_say("  module at eip: unresolved - the image at eip has no "
+            sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the image at "
+                   SL_WIN_PC_LABEL " has no "
                    "export Name\n");
             return;
         }
@@ -1535,7 +1790,8 @@ static void sl_win_pc_evidence(unsigned long pc)
             const unsigned char *q = base + nrva + o;
             unsigned c;
             if (!sl_win_readable(q, 1)) {
-                sl_say("  module at eip: unresolved - the export Name at eip "
+                sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the export Name at "
+                       SL_WIN_PC_LABEL " "
                        "is not readable\n");
                 return;
             }
@@ -1543,26 +1799,26 @@ static void sl_win_pc_evidence(unsigned long pc)
             if (c == 0)
                 break;
             if (c < 0x20 || c >= 0x7f) {
-                sl_say("  module at eip: unresolved - the export Name is not "
+                sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the export Name is not "
                        "printable ASCII\n");
                 return;
             }
             if (c == '\\' || c == '/' || c == ':') {
                 /* A directory must not reach the report, so a name carrying a
                  * separator is refused rather than trimmed to its tail. */
-                sl_say("  module at eip: unresolved - the export Name is not a "
+                sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the export Name is not a "
                        "bare file name\n");
                 return;
             }
             name[o] = (char) c;
         }
         if (o >= size - nrva) {
-            sl_say("  module at eip: unresolved - the export Name runs past "
+            sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the export Name runs past "
                    "the end of the image\n");
             return;
         }
         if (o == 0) {
-            sl_say("  module at eip: unresolved - the export Name is empty\n");
+            sl_say("  module at " SL_WIN_PC_LABEL ": unresolved - the export Name is empty\n");
             return;
         }
         if (o >= max) {
@@ -1573,14 +1829,14 @@ static void sl_win_pc_evidence(unsigned long pc)
              * is not the module's, which is worse than printing none. */
             const unsigned char *q = base + nrva + o;
             if (!sl_win_readable(q, 1) || *q != 0) {
-                snprintf(b, sizeof b, "  module at eip: unresolved - the "
+                snprintf(b, sizeof b, "  module at " SL_WIN_PC_LABEL ": unresolved - the "
                          "export Name is longer than %d bytes\n", (int) max);
                 sl_say(b);
                 return;
             }
         }
         name[o] = 0;
-        snprintf(b, sizeof b, "  module at eip: %s (PE export Name at the "
+        snprintf(b, sizeof b, "  module at " SL_WIN_PC_LABEL ": %s (PE export Name at the "
                  "allocation base, not the loaded file name)\n", name);
         sl_say(b);
     }
@@ -1590,10 +1846,10 @@ static void sl_win_pc_evidence(unsigned long pc)
  * stack for words that fall inside this image's own address range recovers the
  * call path anyway, at the cost of some false positives - which is the right
  * trade for a report that otherwise says nothing. */
-static void sl_win_stack_scan(unsigned long esp)
+static void sl_win_stack_scan(uintptr_t esp)
 {
-    const unsigned long *sp = (const unsigned long *) esp;
-    unsigned long lo = 0, hi = 0;
+    const uintptr_t *sp = (const uintptr_t *) esp;
+    uintptr_t lo = 0, hi = 0;
     int i, shown = 0;
 
     if (!sl_win_image_range(&lo, &hi))
@@ -1624,15 +1880,20 @@ static int sl_posix_plausible(const void *p, unsigned long n)
 }
 #endif
 
-static void sl_report(const char *what, unsigned long ip, unsigned long bp)
+static void sl_report(const char *what, uintptr_t ip, uintptr_t bp)
 {
-    const unsigned long bp0 = bp;   /* the walk below consumes bp */
+    const uintptr_t bp0 = bp;   /* the walk below consumes bp */
     int i;
     sl_say("\n=== sightline ");
     sl_say(what);
     sl_say(" ===\n");
     sl_say_hex("  frame  ", (unsigned long) sl_frames_completed());
     sl_say_hex("  pc     ", ip);
+#ifdef _WIN64
+    /* Native code is built at -O2 and Win64 does not promise an Rbp chain.
+     * The stack scan above gives candidates; inventing a frame chain does not. */
+    sl_say("  ra     <Win64 frame-pointer walk unavailable>\n");
+#else
     for (i = 0; i < 16 && bp > 0x1000 && bp < 0xffffe000ul; i++) {
         unsigned long *f = (unsigned long *) bp;
 #ifdef _WIN32
@@ -1645,6 +1906,7 @@ static void sl_report(const char *what, unsigned long ip, unsigned long bp)
         if (f[0] <= bp) break;
         bp = f[0];
     }
+#endif
     sl_say("  resolve with: tools/native/crashinfo.sh\n");
     /* B-139. WHERE THE PLAYER WAS, in the F8 mark's own [teleport] form, so
      * the report is a teleport anchor: play.ps1 -Level <name> -TeleportMark
@@ -1685,14 +1947,46 @@ static void sl_report(const char *what, unsigned long ip, unsigned long bp)
     {
         extern int sl_crash_model_scan(char *out, int n,
                                        int (*readable)(const void *, unsigned long),
-                                       unsigned long bp);
+                                       uintptr_t bp, uintptr_t image_lo,
+                                       uintptr_t image_hi);
         static char models[6144];
 #ifdef _WIN32
-        if (sl_crash_model_scan(models, (int) sizeof models, sl_win_readable, bp0) > 0)
+        uintptr_t image_lo = 0, image_hi = 0;
+        sl_win_image_range(&image_lo, &image_hi);
+        if (sl_crash_model_scan(models, (int) sizeof models, sl_win_readable,
+#ifdef _WIN64
+                                0, image_lo, image_hi) > 0)
 #else
-        if (sl_crash_model_scan(models, (int) sizeof models, sl_posix_plausible, bp0) > 0)
+                                bp0, image_lo, image_hi) > 0)
+#endif
+#else
+        if (sl_crash_model_scan(models, (int) sizeof models, sl_posix_plausible,
+                                bp0, 0, 0) > 0)
 #endif
             sl_say(models);
+    }
+#ifdef _WIN64
+    {
+        extern int sl_model_watch_recent(char *out, int capacity);
+        static char recent[8192];
+        if (sl_model_watch_recent(recent, (int) sizeof recent) > 0)
+            sl_say(recent);
+    }
+#endif
+    /* [memp] [rzip] [load-window] (src/native/sl_crash_memp.c): which bank the
+     * pc's `while (1);` belongs to. The hang banner names memp's loops, but
+     * zlib_inflate_codes has four of its own that spin on an undersized
+     * decompression destination, and the two were indistinguishable in the
+     * report. [rzip] separates those two faults; [load-window] is what says
+     * WHICH sizing path produced an undersized destination, which [rzip] alone
+     * cannot. The buffer is 8192 rather than the 2560 that held the first two
+     * sections, because the load ring prints up to eight records; the reporter
+     * never writes past the capacity it is given. */
+    {
+        extern int sl_memp_state_report(char *out, int capacity);
+        static char memp[8192];
+        if (sl_memp_state_report(memp, (int) sizeof memp) > 0)
+            sl_say(memp);
     }
 }
 
@@ -1754,8 +2048,10 @@ static void sl_on_alarm(int sig, siginfo_t *si, void *uc_)
         return;
     }
     sl_say("\nsightline native: HANG - the frame pump stopped advancing.\n");
-    sl_say("  The allocator spins on `while (1);` when a pool is exhausted\n"
-           "  (memp.c), so check the pc below against that first.\n");
+    sl_say("  Two subsystems spin on `while (1);`: the allocator when a pool is\n"
+           "  exhausted (memp.c), and the decompressor when its output has passed\n"
+           "  the unread compressed input (zlib.c). The [memp] and [rzip] sections\n"
+           "  below tell those apart - do not read the pc as a pool fault.\n");
     sl_report("HANG", (unsigned long) uc->uc_mcontext.gregs[REG_EIP],
               (unsigned long) uc->uc_mcontext.gregs[REG_EBP]);
     /* abort() rather than _exit(): raises SIGABRT with default disposition, so
@@ -1815,6 +2111,170 @@ static void sl_on_alarm(int sig, siginfo_t *si, void *uc_)
  * was doing, which thread owns any GL context, or whose stack esp belongs to.
  */
 static volatile DWORD g_main_tid;        /* GetCurrentThreadId() of main's thread */
+
+#ifdef _WIN64
+/* A crash dump preserves the faulting process's memory and thread context.
+ * It is evidence, not a resumable save: GL driver and OS state live outside
+ * the process. Resolve DbgHelp at startup, never through the loader while a
+ * vectored exception handler is running. Recorded runs keep this private. */
+typedef BOOL (WINAPI *sl_minidump_write_fn)(
+    HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
+    const MINIDUMP_EXCEPTION_INFORMATION *,
+    const MINIDUMP_USER_STREAM_INFORMATION *,
+    const MINIDUMP_CALLBACK_INFORMATION *);
+static sl_minidump_write_fn g_minidump_write;
+static char g_minidump_path[600];
+static wchar_t g_player_crash_dump[768];
+static wchar_t g_player_hang_dump[768];
+static int g_full_memory_dump;
+
+static void sl_win_dump_init(void)
+{
+    HMODULE dbghelp;
+    const char *trace = getenv("SL_RUN_TRACE");
+    g_full_memory_dump = g_run_dir[0] != 0 && trace != NULL
+                      && strcmp(trace, "1") == 0;
+    if (g_full_memory_dump) {
+        snprintf(g_minidump_path, sizeof g_minidump_path,
+                 "%s/crash.dmp", g_run_dir);
+    } else {
+        wchar_t root[640], parent[640], stem[768];
+        SYSTEMTIME now;
+        int written;
+        DWORD attributes;
+        DWORD n = GetEnvironmentVariableW(L"SL_CRASH_DIR", root,
+                                          (DWORD)(sizeof root / sizeof root[0]));
+        if (n == 0) {
+            n = GetEnvironmentVariableW(L"LOCALAPPDATA", parent,
+                                        (DWORD)(sizeof parent / sizeof parent[0]));
+            if (n == 0 || n >= sizeof parent / sizeof parent[0]) return;
+            written = swprintf(root, sizeof root / sizeof root[0],
+                               L"%ls\\Sightline", parent);
+            if (written < 0 || written >=
+                (int)(sizeof root / sizeof root[0]) - 9) return;
+            (void) CreateDirectoryW(root, NULL);
+            wcscat(root, L"\\crashes");
+        } else if (n >= sizeof root / sizeof root[0]) {
+            return;
+        }
+        (void) CreateDirectoryW(root, NULL);
+        attributes = GetFileAttributesW(root);
+        if (attributes == INVALID_FILE_ATTRIBUTES
+            || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return;
+        GetLocalTime(&now);
+        written = swprintf(stem, sizeof stem / sizeof stem[0],
+                           L"%ls\\report-%04u%02u%02u-%02u%02u%02u-%03u-%lu",
+                           root, now.wYear, now.wMonth, now.wDay, now.wHour,
+                           now.wMinute, now.wSecond, now.wMilliseconds,
+                           (unsigned long) GetCurrentProcessId());
+        if (written < 0 || written >= (int)(sizeof stem / sizeof stem[0]) - 11)
+            return;
+        written = swprintf(g_player_crash_report,
+                           sizeof g_player_crash_report / sizeof g_player_crash_report[0],
+                           L"%ls.txt", stem);
+        if (written < 0 || written >=
+            (int)(sizeof g_player_crash_report / sizeof g_player_crash_report[0])) {
+            g_player_crash_report[0] = L'\0';
+            return;
+        }
+        written = swprintf(g_player_crash_dump,
+                           sizeof g_player_crash_dump / sizeof g_player_crash_dump[0],
+                           L"%ls-crash.dmp", stem);
+        if (written < 0 || written >=
+            (int)(sizeof g_player_crash_dump / sizeof g_player_crash_dump[0])) return;
+        written = swprintf(g_player_hang_dump,
+                           sizeof g_player_hang_dump / sizeof g_player_hang_dump[0],
+                           L"%ls-hang.dmp", stem);
+        if (written < 0 || written >=
+            (int)(sizeof g_player_hang_dump / sizeof g_player_hang_dump[0])) return;
+    }
+    dbghelp = LoadLibraryExA("dbghelp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (dbghelp == NULL) return;
+    g_minidump_write = (sl_minidump_write_fn)
+        GetProcAddress(dbghelp, "MiniDumpWriteDump");
+    if (g_minidump_write == NULL) {
+        g_minidump_path[0] = 0;
+        g_player_crash_dump[0] = L'\0';
+        g_player_hang_dump[0] = L'\0';
+    }
+}
+
+static void sl_win_dump_fault(EXCEPTION_POINTERS *ep)
+{
+    HANDLE file;
+    MINIDUMP_EXCEPTION_INFORMATION info;
+    if (g_minidump_write == NULL) return;
+    if (g_full_memory_dump)
+        file = CreateFileA(g_minidump_path, GENERIC_WRITE, FILE_SHARE_READ,
+                           NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    else
+        file = CreateFileW(g_player_crash_dump, GENERIC_WRITE, FILE_SHARE_READ,
+                           NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        sl_say("  crash dump: cannot create file\n");
+        return;
+    }
+    info.ThreadId = GetCurrentThreadId();
+    info.ExceptionPointers = ep;
+    info.ClientPointers = FALSE;
+    if (g_minidump_write(GetCurrentProcess(), GetCurrentProcessId(), file,
+                           g_full_memory_dump
+                             ? MiniDumpWithFullMemory | MiniDumpWithThreadInfo
+                             : MiniDumpNormal | MiniDumpWithThreadInfo
+                               | MiniDumpWithUnloadedModules,
+                         &info, NULL, NULL)) {
+        if (g_full_memory_dump) {
+            sl_say("  full-memory dump: ");
+            sl_say(g_minidump_path);
+            sl_say("\n");
+        } else {
+            sl_say("  minidump saved beside this report\n");
+        }
+    } else {
+        sl_say("  crash dump: write failed\n");
+    }
+    CloseHandle(file);
+}
+
+/* A stopped frame pump does not raise a Windows exception, so the exception
+ * handler above never runs for the Control-style hang. Snapshot it while the
+ * pump is suspended: the dump then includes its stalled stack and memory. */
+static void sl_win_dump_hang(void)
+{
+    HANDLE file;
+    char path[600];
+    if (g_minidump_write == NULL) return;
+    if (g_full_memory_dump) {
+        snprintf(path, sizeof path, "%s/hang.dmp", g_run_dir);
+        file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ,
+                           NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    } else {
+        file = CreateFileW(g_player_hang_dump, GENERIC_WRITE, FILE_SHARE_READ,
+                           NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+    if (file == INVALID_HANDLE_VALUE) {
+        sl_say("  hang dump: cannot create file\n");
+        return;
+    }
+    if (g_minidump_write(GetCurrentProcess(), GetCurrentProcessId(), file,
+                           g_full_memory_dump
+                             ? MiniDumpWithFullMemory | MiniDumpWithThreadInfo
+                             : MiniDumpNormal | MiniDumpWithThreadInfo
+                               | MiniDumpWithUnloadedModules,
+                         NULL, NULL, NULL)) {
+        if (g_full_memory_dump) {
+            sl_say("  full-memory hang dump: ");
+            sl_say(path);
+            sl_say("\n");
+        } else {
+            sl_say("  hang minidump saved beside this report\n");
+        }
+    } else {
+        sl_say("  hang dump: write failed\n");
+    }
+    CloseHandle(file);
+}
+#endif
 static volatile int   g_main_tid_set;    /* 0 until the id above is recorded */
 
 static void sl_win_mark_main_thread(void)
@@ -1927,7 +2387,7 @@ static void sl_win_resolve_thread_query(void)
  * refused when not printable ASCII or when it carries a path separator.
  * Returns NULL and fills name on success, or returns the reason it could not. */
 static const char *sl_win_export_name(const unsigned char *base,
-                                      IMAGE_NT_HEADERS32 *nt,
+                                      sl_win_nt_headers *nt,
                                       char *name, unsigned long cap)
 {
     const unsigned long max = cap - 1;          /* storable characters */
@@ -1980,7 +2440,7 @@ static const char *sl_win_export_name(const unsigned char *base,
 static void sl_win_say_pe_identity(const char *label, const unsigned char *base)
 {
     static char b[200];
-    IMAGE_NT_HEADERS32 *nt = sl_win_pe_nt(base);
+    sl_win_nt_headers *nt = sl_win_pe_nt(base);
 
     if (nt == NULL) {
         snprintf(b, sizeof b, "%sUNKNOWN - no readable PE headers at the "
@@ -1997,7 +2457,7 @@ static void sl_win_say_pe_identity(const char *label, const unsigned char *base)
 }
 
 /* The image identity line for the image that holds an address. */
-static void sl_win_say_image_at(const char *label, unsigned long addr)
+static void sl_win_say_image_at(const char *label, uintptr_t addr)
 {
     static char b[200];
     MEMORY_BASIC_INFORMATION mbi;
@@ -2027,7 +2487,7 @@ static void sl_win_say_thread_start(sl_win_ntqit_fn query)
     static char name[64];
     MEMORY_BASIC_INFORMATION mbi;
     void *start = NULL;
-    unsigned long s;
+    uintptr_t s;
     const char *why = NULL;
 
     if (query == NULL) {
@@ -2058,28 +2518,27 @@ static void sl_win_say_thread_start(sl_win_ntqit_fn query)
         sl_say(b);
         return;
     }
-    s = (unsigned long) start;
-    snprintf(b, sizeof b, "  faulting thread start address: 0x%08lx\n", s);
-    sl_say(b);
+    s = (uintptr_t) start;
+    sl_say_hex("  faulting thread start address: ", s);
     if (VirtualQuery(start, &mbi, sizeof mbi) != sizeof mbi) {
         sl_say("  thread start region: UNKNOWN - no region information\n");
         sl_say("  module at thread start: UNKNOWN - no region information\n");
         sl_say("  image at thread start: UNKNOWN - no region information\n");
         return;
     }
-    if (mbi.AllocationBase != NULL && s >= (unsigned long) mbi.AllocationBase)
-        snprintf(b, sizeof b, "  thread start region: alloc 0x%08lx offset "
-                 "0x%08lx state %s type 0x%lx\n",
-                 (unsigned long) mbi.AllocationBase,
-                 s - (unsigned long) mbi.AllocationBase,
+    if (mbi.AllocationBase != NULL && s >= (uintptr_t) mbi.AllocationBase)
+        snprintf(b, sizeof b, "  thread start region: alloc " SL_WIN_ADDR_FMT
+                 " offset " SL_WIN_ADDR_FMT " state %s type 0x%lx\n",
+                 SL_WIN_ADDR(mbi.AllocationBase),
+                 SL_WIN_ADDR(s - (uintptr_t) mbi.AllocationBase),
                  mbi.State == MEM_FREE ? "FREE" :
                  mbi.State == MEM_RESERVE ? "RESERVE" :
                  mbi.State == MEM_COMMIT ? "COMMIT" : "?",
                  (unsigned long) mbi.Type);
     else
-        snprintf(b, sizeof b, "  thread start region: alloc 0x%08lx offset "
+        snprintf(b, sizeof b, "  thread start region: alloc " SL_WIN_ADDR_FMT " offset "
                  "UNKNOWN state %s type 0x%lx\n",
-                 (unsigned long) mbi.AllocationBase,
+                 SL_WIN_ADDR(mbi.AllocationBase),
                  mbi.State == MEM_FREE ? "FREE" :
                  mbi.State == MEM_RESERVE ? "RESERVE" :
                  mbi.State == MEM_COMMIT ? "COMMIT" : "?",
@@ -2095,7 +2554,7 @@ static void sl_win_say_thread_start(sl_win_ntqit_fn query)
     }
     {
         const unsigned char *base = (const unsigned char *) mbi.AllocationBase;
-        IMAGE_NT_HEADERS32 *nt = sl_win_pe_nt(base);
+        sl_win_nt_headers *nt = sl_win_pe_nt(base);
         if (nt == NULL) {
             sl_say("  module at thread start: UNKNOWN - no readable PE headers at "
                    "the allocation base\n");
@@ -2116,12 +2575,15 @@ static void sl_win_say_thread_start(sl_win_ntqit_fn query)
 
 static LONG CALLBACK sl_win_veh(EXCEPTION_POINTERS *ep)
 {
-    unsigned long addr;
+    uintptr_t addr;
+    uintptr_t pc = SL_WIN_PC(ep->ContextRecord);
+    uintptr_t sp = SL_WIN_SP(ep->ContextRecord);
+    uintptr_t bp = SL_WIN_BP(ep->ContextRecord);
 
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
         return EXCEPTION_CONTINUE_SEARCH;
-    addr = (unsigned long) ep->ExceptionRecord->ExceptionInformation[1];
-    if (sl_pager_fault(addr))
+    addr = (uintptr_t) ep->ExceptionRecord->ExceptionInformation[1];
+    if (addr <= 0xffffffffull && sl_pager_fault((unsigned long) addr))
         return EXCEPTION_CONTINUE_EXECUTION;
     sl_say_hex("\nsightline native: ACCESS VIOLATION addr ", addr);
     /* FIRST AFTER THE HEADER, and before any writer that reads foreign memory,
@@ -2145,9 +2607,9 @@ static LONG CALLBACK sl_win_veh(EXCEPTION_POINTERS *ep)
                kind == 1 ? "  access: WRITE\n" :
                kind == 8 ? "  access: EXECUTE - control was transferred to a non-code address\n" :
                            "  access: (unrecognised)\n");
-        sl_say_hex("  eip    ", (unsigned long) ep->ContextRecord->Eip);
-        sl_say_hex("  esp    ", (unsigned long) ep->ContextRecord->Esp);
-        sl_say_hex("  ebp    ", (unsigned long) ep->ContextRecord->Ebp);
+        sl_say_hex("  " SL_WIN_PC_LABEL "    ", pc);
+        sl_say_hex("  " SL_WIN_SP_LABEL "    ", sp);
+        sl_say_hex("  " SL_WIN_BP_LABEL "    ", bp);
         /* B-139. WHAT WINDOWS SAYS LIVES AT THE FAULT ADDRESS. The Aztec
          * crash read 0x04000000 - an N64 segment address consumed as a host
          * pointer - and the question that decided the diagnosis was whether
@@ -2159,11 +2621,12 @@ static LONG CALLBACK sl_win_veh(EXCEPTION_POINTERS *ep)
             char b[200];
             if (VirtualQuery((void *) addr, &mbi, sizeof mbi) == sizeof mbi) {
                 snprintf(b, sizeof b,
-                         "  region at addr: base 0x%08lx alloc 0x%08lx size 0x%08lx"
+                         "  region at addr: base " SL_WIN_ADDR_FMT
+                         " alloc " SL_WIN_ADDR_FMT " size 0x%llx"
                          " state %s protect 0x%lx type 0x%lx\n",
-                         (unsigned long) mbi.BaseAddress,
-                         (unsigned long) mbi.AllocationBase,
-                         (unsigned long) mbi.RegionSize,
+                         SL_WIN_ADDR(mbi.BaseAddress),
+                         SL_WIN_ADDR(mbi.AllocationBase),
+                         (unsigned long long) mbi.RegionSize,
                          mbi.State == MEM_FREE ? "FREE" :
                          mbi.State == MEM_RESERVE ? "RESERVE (not committed - a read faults)" :
                          mbi.State == MEM_COMMIT ? "COMMIT" : "?",
@@ -2178,31 +2641,33 @@ static LONG CALLBACK sl_win_veh(EXCEPTION_POINTERS *ep)
          * was printed three lines up and, when it lies outside this image,
          * leaves every frame below it unattributable. See sl_win_pc_evidence
          * for what it writes, what it refuses to write, and its bounds. */
-        sl_win_pc_evidence((unsigned long) ep->ContextRecord->Eip);
+        sl_win_pc_evidence(pc);
         /* AFTER the eip module, so every field above keeps its place: the
          * loaded image's identity at eip, then where the faulting thread
          * began. See sl_win_say_thread_start for the bounds and the meaning. */
-        sl_win_say_image_at("  image at eip: ",
-                            (unsigned long) ep->ContextRecord->Eip);
+        sl_win_say_image_at("  image at " SL_WIN_PC_LABEL ": ", pc);
         sl_win_say_thread_start(g_win_ntqit);
         /* On an EXECUTE fault the target instruction never ran, so the CALL's
          * pushed return address is still sitting exactly at [esp]. That IS the
          * call site - the one thing an Ebp chain cannot give here, because Ebp
          * still belongs to the caller and never became a frame at the target. */
         if (kind == 8) {
-            const unsigned long *sp = (const unsigned long *) ep->ContextRecord->Esp;
-            if (sl_win_readable(sp, sizeof *sp))
-                sl_say_hex("  call site (return address at [esp]) ", sp[0]);
+            const uintptr_t *return_slot = (const uintptr_t *) sp;
+            if (sl_win_readable(return_slot, sizeof *return_slot))
+                sl_say_hex("  call site (return address at [" SL_WIN_SP_LABEL "]) ",
+                           return_slot[0]);
             else
-                sl_say("  call site: [esp] unreadable\n");
+                sl_say("  call site: [" SL_WIN_SP_LABEL "] unreadable\n");
         }
-        sl_win_stack_scan((unsigned long) ep->ContextRecord->Esp);
+        sl_win_stack_scan(sp);
     }
 #ifdef SL_ALHEAP_TRACE
     sl_alheap_report();
 #endif
-    sl_report("CRASH", (unsigned long) ep->ContextRecord->Eip,
-              (unsigned long) ep->ContextRecord->Ebp);
+    sl_report("CRASH", pc, bp);
+#ifdef _WIN64
+    sl_win_dump_fault(ep);
+#endif
     /* Hand it on: the default handler terminates the process, which is the
      * Windows counterpart of re-raising with SIG_DFL. */
     return EXCEPTION_CONTINUE_SEARCH;
@@ -2227,18 +2692,23 @@ static DWORD WINAPI sl_win_watchdog(LPVOID arg)
             continue;
         }
         sl_say("\nsightline native: HANG - the frame pump stopped advancing.\n");
-        sl_say("  The allocator spins on `while (1);` when a pool is exhausted\n"
-               "  (memp.c), so check the pc below against that first.\n");
+        sl_say("  Two subsystems spin on `while (1);`: the allocator when a pool"
+               " is\n  exhausted (memp.c), and the decompressor when its output"
+               " has passed\n  the unread compressed input (zlib.c). The [memp]"
+               " and [rzip] sections\n  below tell those apart - do not read the"
+               " pc as a pool fault.\n");
         {
             CONTEXT c;
             memset(&c, 0, sizeof c);
             c.ContextFlags = CONTEXT_CONTROL;
             SuspendThread(g_hang_pump);
             if (GetThreadContext(g_hang_pump, &c))
-                sl_report("HANG", (unsigned long) c.Eip,
-                          (unsigned long) c.Ebp);
+                sl_report("HANG", SL_WIN_PC(&c), SL_WIN_BP(&c));
             else
                 sl_report("HANG", 0, 0);
+#ifdef _WIN64
+            sl_win_dump_hang();
+#endif
             ResumeThread(g_hang_pump);
         }
         signal(SIGABRT, SIG_DFL);
@@ -2303,6 +2773,9 @@ int main(void)
     prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
 #endif
     sl_run_open();
+#ifdef _WIN64
+    sl_win_dump_init();
+#endif
 #ifndef _WIN32
     /* No SIGUSR1 on Windows. F9 still marks, which is the path a person
      * actually uses; only the `kill -USR1` route is unavailable. */

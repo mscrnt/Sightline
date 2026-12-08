@@ -43,7 +43,7 @@ fi
 # live in the settings store beside it (src/platform/sl_settings.c; an old
 # <save>.style sidecar is imported once, then never read again). Lives
 # outside the repo: it is player data,
-# and rule 2 keeps ROM-derived bytes out of the tree regardless.
+# and no ROM-derived bytes may enter the tree regardless.
 SAVE="${SL_SAVE:-${XDG_DATA_HOME:-$HOME/.local/share}/sightline/eeprom.bin}"
 mkdir -p "$(dirname "$SAVE")" 2>/dev/null || true
 

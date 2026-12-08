@@ -65,10 +65,27 @@ foreach ($license in @('LICENSE.txt', 'Lib\site-packages\numpy-2.5.3.dist-info\l
     }
 }
 
-# 7zr is the official standalone 7z-only console program. The input archive
-# is a .7z file, so the much larger general-purpose DLL is unnecessary.
+# The shipped helper is 7za, the official standalone console program from
+# the pinned 7-Zip Extra archive, in its x64 build; it needs no DLL and takes
+# the same commands and switches as 7zr. It keeps the name vendor\7z.exe that
+# setup and the converters use. The x86 7zr runs here only, at build time, to
+# open that archive, and is not shipped.
+$sevenX64 = @{ Member = 'x64\7za.exe'; Sha256 = 'dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa' }
+$sevenTemp = Join-Path $stage 'sevenzip-extract'
+New-Item -ItemType Directory -Force -Path $sevenTemp | Out-Null
+& (Join-Path $inputRoot $sources[3].Name) e (Join-Path $inputRoot $sources[4].Name) "-o$sevenTemp" $sevenX64.Member -y -bso0 -bsp0 | Out-Null
+$sevenExtracted = Join-Path $sevenTemp (Split-Path -Leaf $sevenX64.Member)
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sevenExtracted -PathType Leaf)) {
+    throw "The pinned 7-Zip Extra archive did not yield $($sevenX64.Member)."
+}
+if ((Get-FileHash -LiteralPath $sevenExtracted -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sevenX64.Sha256) {
+    throw "SHA-256 mismatch for $($sevenX64.Member) from the pinned 7-Zip Extra archive."
+}
+& (Join-Path $PSScriptRoot 'validate-package.ps1') -Path $sevenExtracted -Architecture x64 -ImageOnly
+if ($LASTEXITCODE -ne 0) { throw "$($sevenX64.Member) is not an x64 image." }
 $seven = Join-Path $stage '7z.exe'
-Copy-Item -LiteralPath (Join-Path $inputRoot $sources[3].Name) -Destination $seven
+Move-Item -LiteralPath $sevenExtracted -Destination $seven
+Remove-Item -LiteralPath $sevenTemp
 $sevenLicenses = Join-Path $stage 'licenses\7zip'
 New-Item -ItemType Directory -Force -Path $sevenLicenses | Out-Null
 & $seven e (Join-Path $inputRoot $sources[4].Name) "-o$sevenLicenses" 'License.txt' -y -bso0 -bsp0 | Out-Null
@@ -76,7 +93,7 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $sevenLicens
     throw 'The official 7-Zip license notice could not be extracted.'
 }
 [System.IO.File]::WriteAllText((Join-Path $sevenLicenses 'NOTICE.txt'),
-    "Sightline uses the 7-Zip 7zr console program for player-supplied XBLA archives.`r`n7-Zip is licensed under the GNU LGPL; see License.txt.`r`nSource code: https://www.7-zip.org/`r`n",
+    "Sightline uses 7za, the standalone x64 console program from 7-Zip Extra 26.06, as 7z.exe for player-supplied XBLA archives.`r`n7za.exe is licensed under the GNU LGPL, with some code under the BSD 3-clause and BSD 2-clause licenses; see License.txt.`r`nSource code: https://www.7-zip.org/`r`n",
     [System.Text.Encoding]::ASCII)
 & $seven l (Join-Path $inputRoot $sources[4].Name) -ba | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'The private 7-Zip reader failed its archive smoke test.' }

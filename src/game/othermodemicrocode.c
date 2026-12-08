@@ -5,6 +5,9 @@
 #include "bondtypes.h"
 #include "othermodemicrocode.h"
 #include "gbi_extension.h"
+#ifndef __sgi
+#include "../native/sl_texword.h"
+#endif
 
 s32 is_less_than_certain_power_of_2(int number)
 {
@@ -367,13 +370,13 @@ void texSelect(Gfx **gdlptr, struct sImageTableEntry *tconfig, u32 arg2, s32 arg
 #ifdef __sgi
         aa = PHYS_TO_K0(tconfig->index);
 #else
-        /* Same case as bg.c:3448 and bg.c:3597. image.c:2581/2609 patch this
-         * word with osVirtualToPhysical(...), which is the identity natively
-         * (sl_ultra_shim.c:921), so index already IS the host pointer and the
-         * PHYS_TO_K0 tag would push it out of the 32-bit map. Measured on
-         * Win32: genericimage->index = 0x04254180, and the tagged 0x84254180
-         * faults in texFindInPool((aa)[-4]) on the first scorch-buffer draw. */
-        aa = (u16 *) tconfig->index;
+        /* Same case as bg.c:3448 and bg.c:3597: no PHYS_TO_K0 tag natively.
+         * Measured on Win32: genericimage->index = 0x04254180, and the tagged
+         * 0x84254180 faults in texFindInPool((aa)[-4]) on the first
+         * scorch-buffer draw. texLoad stores the texture word for the data
+         * address in index (image.c); the address it names is resolved here,
+         * at full width (src/native/sl_texword.h). */
+        aa = (u16 *) sl_texword_addr(tconfig->index);
 #endif
         tex = texFindInPool((aa)[-4], NULL);
 
@@ -462,7 +465,12 @@ void texSelect(Gfx **gdlptr, struct sImageTableEntry *tconfig, u32 arg2, s32 arg
                 break;
             }
 
+#ifdef __sgi
             gDPSetTextureImage(gdl++, format, depth2, 1, tconfig->index);
+#else
+            /* the address the texture word names, at full width */
+            gDPSetTextureImage(gdl++, format, depth2, 1, sl_texword_addr(tconfig->index));
+#endif
 
             gDPSetTile(gdl++, format, depth2, 0, 0, G_TX_LOADTILE, 0,
                 tconfig->flagsT, G_TX_NOMASK, G_TX_NOLOD,
@@ -599,7 +607,12 @@ void texSelect(Gfx **gdlptr, struct sImageTableEntry *tconfig, u32 arg2, s32 arg
                 break;
             }
 
+#ifdef __sgi
             gDPSetTextureImage(gdl++, format, depth2, 1, tconfig->index);
+#else
+            /* the address the texture word names, at full width */
+            gDPSetTextureImage(gdl++, format, depth2, 1, sl_texword_addr(tconfig->index));
+#endif
 
             gDPSetTile(gdl++, format, depth2, 0, 0, G_TX_LOADTILE, 0,
                 G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOLOD,

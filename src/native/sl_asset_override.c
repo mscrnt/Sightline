@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include <ultra64.h>
+#include "sl_host_alloc.h"
 
 #include "../sl_asset_override.h"
 

@@ -29,6 +29,7 @@
 #include "textrelated.h"
 #include "chrai.h"
 #include "model.h"
+#include "dyn.h"
 #include "options.h"
 #include "mpmenu.h"
 #include "joy.h"

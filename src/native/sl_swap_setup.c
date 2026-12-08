@@ -611,6 +611,16 @@ void sl_propdefs_swap(void *propDefs)
             case PROPDEF_GAS_RELEASING:
                 sl_swap_ObjectRecord((struct ObjectRecord *) p);
                 break;
+            case PROPDEF_GUARD_ATTRIBUTE:
+            {
+                GuardAttributeRecord *a = (GuardAttributeRecord *) p;
+                /* Word 2 is s16, s8, s8. A 32-bit swap moves GrenadeProb
+                 * from byte 11 to byte 8 and drops the wire probability. */
+                SW16(a->extrascale);
+                SW32(a->chrnum);
+                SW16(a->unk8);
+                break;
+            }
             /* PROPDEF_UNK41 (0x29) belongs with them by how prop.c CONSUMES it
              * - the same case block casts it to ObjectRecord - and it was put
              * here for that reason in ac34de10. That was wrong, and it is THE
@@ -626,8 +636,8 @@ void sl_propdefs_swap(void *propDefs)
              * GAS_RELEASING above is genuinely different: sizepropdef DOES
              * case it, at sizeof(ObjectRecord)/4, so 32 words is its stride.
              *
-             * Rare reading past a short record is Rare's business and rule 5
-             * leaves it alone; this file may not WRITE there. Falling through
+             * Rare reading past a short record is Rare's business and is
+             * left alone; this file may not WRITE there. Falling through
              * to the default arm swaps the header halfword and sweeps
              * stride-1 = 0 further words, which is the whole of what 0x29
              * owns.
@@ -637,7 +647,7 @@ void sl_propdefs_swap(void *propDefs)
             default:
             {
                 /* the remaining types (SAFE_ITEM, LOCK_DOOR, LINK, SWITCH,
-                 * GUARD_ATTRIBUTE, the objective payloads) are all a header
+                 * the objective payloads) are all a header
                  * plus s32 index/argument words - the linking passes read
                  * them as whole words.  Sweep words 1..stride-1. */
                 s32 sl_n = sizepropdef(p);

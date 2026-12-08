@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Rewrite an ELF/i386 assembly file for the PE32/i386 assembler.
+"""Rewrite generated ELF assembly for a Windows PE assembler.
 
-Two mechanical differences, both measured on this toolchain rather than
+The architecture-dependent differences, measured on the toolchains rather than
 assumed:
 
   1. PE32/i386 decorates C symbols with a leading underscore
@@ -11,12 +11,16 @@ assumed:
      segments.s - are written with undecorated ELF names, so every symbol
      they define would miss the C references that need them.
 
-  2. `.section .note.GNU-stack,"",@progbits` is ELF-only and the PE assembler
+  2. PE32+/x86-64 does not decorate C symbols. Its output therefore keeps the
+     ELF symbol spelling; only the ELF-only section is removed.
+
+  3. `.section .note.GNU-stack,"",@progbits` is ELF-only and the PE assembler
      rejects it outright ("junk at end of line").
 
 Rewriting here keeps both generators emitting one ELF-shaped output, so the
 Linux build is untouched and there is no second copy of the layout to drift.
 """
+import argparse
 import re
 import sys
 
@@ -28,10 +32,15 @@ RE_SET = re.compile(r'^(\s*\.set\s+)(' + IDENT + r')(\s*,\s*)(.*)$')
 RE_RHS = re.compile(r'^(' + IDENT + r')\b')
 
 
-def convert(text):
+def convert(text, arch='x86'):
+    if arch not in ('x86', 'x64'):
+        raise ValueError('unsupported PE architecture: ' + arch)
     out = []
     for line in text.splitlines():
         if '.note.GNU-stack' in line:
+            continue
+        if arch == 'x64':
+            out.append(line)
             continue
         m = RE_GLOBL.match(line)
         if m:
@@ -54,13 +63,15 @@ def convert(text):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.stderr.write('usage: pe_asm.py <in.s> <out.s>\n')
-        return 2
-    with open(sys.argv[1], 'r') as f:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--arch', choices=('x86', 'x64'), default='x86')
+    parser.add_argument('input')
+    parser.add_argument('output')
+    args = parser.parse_args()
+    with open(args.input, 'r') as f:
         text = f.read()
-    with open(sys.argv[2], 'w') as f:
-        f.write(convert(text))
+    with open(args.output, 'w') as f:
+        f.write(convert(text, args.arch))
     return 0
 
 

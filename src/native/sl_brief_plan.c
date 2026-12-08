@@ -65,12 +65,12 @@
 #include "front.h"
 #include "textrelated.h"
 
-extern Gfx  *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, s32 second_font_table, s32 first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga);
+extern Gfx  *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, SL_HOST_ADDR second_font_table, SL_HOST_ADDR first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga);
 /* The N64 include tree's <stdlib.h> has no getenv (sl_cheat.c's rule). */
 extern char *getenv(const char *);
 
-#define FONT_CHARS ((s32) ptrFontZurichBoldChars)
-#define FONT       ((s32) ptrFontZurichBold)
+#define FONT_CHARS ((SL_HOST_ADDR) ptrFontZurichBoldChars)
+#define FONT       ((SL_HOST_ADDR) ptrFontZurichBold)
 #define CONFIRM    (Z_TRIG | A_BUTTON)
 
 enum { SL_BRIEF_PLAN_NONE, SL_BRIEF_PLAN_HOVER, SL_BRIEF_PLAN_OPEN };

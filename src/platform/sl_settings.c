@@ -141,7 +141,24 @@ static const struct sl_setting_row s_rows[SL_SET_COUNT] = {
      * question while this store is inactive, so a replay, a headless run and
      * the matching build are unaffected by it. No version bump: an older file
      * lacks the key and reads 1, which is the row's default for a player. */
-    { "optimized_rendering", 1, 0, 1 }
+    { "optimized_rendering", 1, 0, 1 },
+    /* WEAPON WHEEL: 0 = off (the original path in every respect), 1 = on -
+     * the held middle button's class ring, its two tabs, Q double-tap return and
+     * the slow motion while it is held open. One row for the whole control;
+     * sl_settings.h states the boundary. No version bump: an older file
+     * lacks the key and reads 0. */
+    { "weapon_wheel",      0, 0, 1 },
+    /* 0 HOLD (the default), 1 TOGGLE - sl_settings.h states what each means.
+     * Inert while the row above is off. No version bump: an older file lacks
+     * the key and reads HOLD. */
+    { "weapon_wheel_mode", SL_ACTION_MODE_HOLD, 0, 1 },
+    /* The four assignable wheel slots: an item id each, 0 = never assigned.
+     * UI state only - sl_settings.h states the boundary. The upper bound is
+     * the id space the inventory can report, not a count of weapons. */
+    { "wheel_slot_1",      0, 0, 255 },
+    { "wheel_slot_2",      0, 0, 255 },
+    { "wheel_slot_3",      0, 0, 255 },
+    { "wheel_slot_4",      0, 0, 255 }
     /* RETIRED 2026-09-20 (#63): control_style, pad_button_mode and
      * controller_profile. A file still carrying them reads them as unknown
      * keys - ignored, and dropped on the next write-on-change. */

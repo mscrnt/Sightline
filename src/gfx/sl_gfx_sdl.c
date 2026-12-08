@@ -19,11 +19,14 @@
 #include "sl_gfx_skybatch.h"            /* v0.4: its buffers belong to the context below */
 #include "sl_gfx_profile.h"             /* SL_RENDER_PROFILE: opt-in, default off */
 #include "sl_gfx_gldebug.h"             /* SL_GL_DEBUG_DIAG: opt-in, default off */
+#include "sl_markpt.h"                  /* the F8 mark's point-inspection sidecar */
+#include "sl_wheel_objlayout.h"         /* the open wheel's objective list */
 #include <SDL2/SDL.h>
 #include <GL/gl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 static SDL_Window *win;
 static SDL_GLContext ctx;
@@ -909,7 +912,8 @@ static void sdl_begin(void)
  *
  * Off unless SL_SHOT names a path prefix, so the normal path pays nothing.
  * Output is ROM-derived pixels - it defaults under /tmp and must never be
- * committed (project rule 2).
+ * committed: no asset or anything derived from one belongs in this
+ * repository.
  */
 static void sdl_shot(void)
 {
@@ -1272,6 +1276,72 @@ static int sl_mark_centre_probe(char *out, int n)
     return at;
 }
 
+/* ---- LIVE BUG MARK: the WHOLE depth plane, for off-centre inspection -----
+ *
+ * The 5x5 above is bounded on purpose and that bound is exactly what a Dam
+ * mark with a blue hole AT THE GATE could not answer around: the centre landed
+ * on ordinary geometry, so every centre field was true and none of them was
+ * about the defect. One full-frame depth read-back makes the mark answerable at
+ * any pixel afterwards, with no live session and no reproduction
+ * (src/gfx/sl_markpt.h, tools/sightline/markpoint.py).
+ *
+ * OBSERVATIONAL, on the same terms as the centre probe: glReadPixels and
+ * glGetIntegerv read, this runs after the display-list walk has finished and
+ * before the swap, and GL_PACK_ALIGNMENT is a client-side read-back parameter.
+ * Nothing it does can reach the image it is reading.
+ *
+ * ARMED ONLY. The caller tests sl_mark_ready() first, so an unmarked frame
+ * costs one load of that flag and nothing else - no allocation, no read-back,
+ * no GL query. The marked frame pays one w*h*4-byte allocation (8.3 MB at
+ * 1920x1080) and one depth read-back, freed as soon as the sidecar is written.
+ *
+ * THE WINDOW SIZE, deliberately the same source the .bmp uses, so a .bmp pixel
+ * and a depth sample at the same index are the same pixel. If the bound
+ * framebuffer were ever a different size from the window, both would be
+ * misread identically and the correspondence between them would still hold -
+ * which is the property a reader depends on.
+ */
+static float *s_mark_depth;
+
+static void sl_mark_depth_capture(void)
+{
+    int w = 0, h = 0;
+    GLint zb = 0, sb = 0;
+    int ok = 0;
+
+    if (win == NULL || ctx == NULL) return;      /* no buffer to read */
+    SDL_GetWindowSize(win, &w, &h);
+    if (w <= 0 || h <= 0) return;
+
+    glGetIntegerv(GL_DEPTH_BITS, &zb);
+    glGetIntegerv(GL_STENCIL_BITS, &sb);
+
+    s_mark_depth = (float *) malloc((size_t) w * (size_t) h * sizeof(float));
+    if (s_mark_depth != NULL && zb > 0) {
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        while (glGetError() != GL_NO_ERROR) { }         /* start from clean */
+        glReadPixels(0, 0, w, h, GL_DEPTH_COMPONENT, GL_FLOAT, s_mark_depth);
+        ok = (glGetError() == GL_NO_ERROR);
+    }
+    /* A FAILED OR REFUSED READ IS RECORDED AS SUCH. Passing ok = 0 writes no
+     * depth chunk at all and flags the sidecar, rather than handing a reader a
+     * plane of whatever malloc returned. */
+    sl_markpt_set_depth(ok ? s_mark_depth : NULL, w, h,
+                        (int) zb, (int) sb, ok);
+    if (!ok)
+        fprintf(stderr, "sl_mark: full-frame depth read-back unavailable"
+                        " (depth bits %d, buffer %s)\n", (int) zb,
+                        s_mark_depth != NULL ? "allocated" : "NOT allocated");
+}
+
+static void sl_mark_depth_discard(void)
+{
+    if (s_mark_depth != NULL) {
+        free(s_mark_depth);
+        s_mark_depth = NULL;
+    }
+}
+
 /* sl_gfx_hold_present: the next sdl_end skips the colour blit and the swap. */
 static int s_hold_present;
 void sl_gfx_sdl_hold_present(void);
@@ -1397,6 +1467,588 @@ static void sdl_fps_draw(void)
 
 /* Every present: the counter drawn when the row is on, the swap, and the
  * swap's time noted. */
+/* The wheel uses a tiny built-in bitmap alphabet, authored here as 5x7 bit
+ * rows: A-Z, 0-9, then '(' ')' '/' '-' '.' '+', then the punctuation the
+ * mission objectives' text uses: ',' '\'' ':' '!' '?' '&' '"' ';', then the
+ * objective list's bullet (a centred 3x3 square, SL_WOL_BULLET). The
+ * GLYPHS are this file's own - no font or asset - but not every string drawn
+ * with them is: the objective list's text is the game's (the loaded
+ * mission's objective text, sl_wheel_objectives.c), shown as the overlay's
+ * glyphs. Which row draws which character is defined once, in
+ * sl_wheel_objlayout.c sl_wol_glyph, so the layout that replaces characters
+ * without a glyph by '?' and the drawing below cannot disagree. All drawing
+ * is isolated after the game frame is complete. Characters outside the set,
+ * including the space, leave their cell blank, so the advance is uniform and
+ * a label's pixel width is exactly its length times the cell. Lower case is
+ * drawn by the callers in upper case. */
+static const unsigned char s_wheel_letters[SL_WOL_GLYPHS][7] = {
+    {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30},
+    {14,17,16,16,16,17,14}, {30,17,17,17,17,17,30},
+    {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16},
+    {14,17,16,23,17,17,14}, {17,17,17,31,17,17,17},
+    {31,4,4,4,4,4,31},     {7,2,2,2,18,18,12},
+    {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
+    {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17},
+    {14,17,17,17,17,17,14}, {30,17,17,30,16,16,16},
+    {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17},
+    {15,16,16,14,1,1,30},  {31,4,4,4,4,4,4},
+    {17,17,17,17,17,17,14}, {17,17,17,17,17,10,4},
+    {17,17,17,21,21,21,10}, {17,17,10,4,10,17,17},
+    {17,17,10,4,4,4,4},    {31,1,2,4,8,16,31},
+    {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14},
+    {14,17,1,2,4,8,31},   {30,1,1,14,1,1,30},
+    {2,6,10,18,31,2,2},  {31,16,16,30,1,1,30},
+    {14,16,16,30,17,17,14}, {31,1,2,4,8,8,8},
+    {14,17,17,14,17,17,14}, {14,17,17,15,1,1,14},
+    {4,8,16,16,16,8,4},    {4,2,1,1,1,2,4},
+    {1,1,2,4,8,16,16},     {0,0,0,31,0,0,0},
+    {0,0,0,0,0,6,6},       {0,4,4,31,4,4,0},
+    {0,0,0,0,12,4,8},      {4,4,8,0,0,0,0},
+    {0,12,12,0,12,12,0},   {4,4,4,4,4,0,4},
+    {14,17,1,2,4,0,4},     {12,18,20,8,21,18,13},
+    {10,10,0,0,0,0,0},     {0,12,12,0,12,4,8},
+    {0,0,14,14,14,0,0}     /* the objective list's bullet, SL_WOL_BULLET */
+};
+
+/* Cell width and height in pixels at `scale`: the measure every placement
+ * below uses, so "does this label fit" is arithmetic rather than a guess. */
+#define SL_WHEEL_CELL_W 6
+#define SL_WHEEL_CELL_H 7
+static int sdl_wheel_text_w(const char *s, int scale)
+{
+    int n = 0;
+    while (s[n] != '\0') n++;
+    return n > 0 ? n * SL_WHEEL_CELL_W * scale - scale : 0;
+}
+
+static void sdl_wheel_text(float x, float y, const char *s, int scale)
+{
+    int i, r, c;
+    glBegin(GL_QUADS);
+    for (i = 0; s[i]; ++i) {
+        int g = sl_wol_glyph(s[i]);
+        if (g < 0 || g >= SL_WOL_GLYPHS) continue;
+        for (r = 0; r < 7; ++r)
+            for (c = 0; c < 5; ++c)
+                if (s_wheel_letters[g][r] & (16 >> c)) {
+                    float x0 = x + (float)(i*6 + c)*scale;
+                    float y0 = y + (float)r*scale;
+                    glVertex2f(x0, y0);
+                    glVertex2f(x0 + scale, y0);
+                    glVertex2f(x0 + scale, y0 + scale);
+                    glVertex2f(x0, y0 + scale);
+                }
+    }
+    glEnd();
+}
+
+/* The AKIMBO slots' paired-guns cue (sl_wheel_objlayout.h), its top-left at
+ * (x, y), one pixel per cell, in the current colour - the glyphs' own quads. */
+static void sdl_wheel_akimbo_icon(float x, float y)
+{
+    int r, c;
+    glBegin(GL_QUADS);
+    for (r = 0; r < SL_WHEEL_AKIMBO_ICON_H; ++r)
+        for (c = 0; c < SL_WHEEL_AKIMBO_ICON_W; ++c)
+            if (sl_wheel_akimbo_icon[r] & (1u << (SL_WHEEL_AKIMBO_ICON_W - 1 - c))) {
+                float x0 = x + (float) c, y0 = y + (float) r;
+                glVertex2f(x0, y0);
+                glVertex2f(x0 + 1.0f, y0);
+                glVertex2f(x0 + 1.0f, y0 + 1.0f);
+                glVertex2f(x0, y0 + 1.0f);
+            }
+    glEnd();
+}
+
+/* One label, centred on `cx`, drawn at the largest scale that fits `limit`
+ * pixels and clamped inside the window with a margin. CLIPPING IS DECIDED BY
+ * ARITHMETIC, not by eye: the glyph grid has a fixed cell, so a label's pixel
+ * width is exact and the fit test is exact with it. */
+static void sdl_wheel_label(float cx, float y, const char *s, int scale,
+                            int w, int limit)
+{
+    float tw, x;
+    if (s == NULL || s[0] == '\0') return;
+    while (scale > 1 && sdl_wheel_text_w(s, scale) > limit) scale--;
+    tw = (float) sdl_wheel_text_w(s, scale);
+    x = cx - tw * 0.5f;
+    if (x + tw > (float) w - 8.0f) x = (float) w - 8.0f - tw;
+    if (x < 8.0f) x = 8.0f;
+    sdl_wheel_text(x, y, s, scale);
+}
+
+/* THE ENTRY A SLOT DRAWS, defined once so the label pre-pass and the slice
+ * loop below cannot disagree about which name a slot shows. A LEFT-HAND slot
+ * draws its PARTNER rather than the weapon its right slot holds - the pair is
+ * "that gun, and this one in the other hand" - and is empty when the game
+ * offers no partner for what that right slot shows. */
+static const sl_weapon_wheel_item *sdl_wheel_slot_item(const sl_wheel_view *v,
+                                                       int slot)
+{
+    int entry = v->slot_entry[slot];
+    const sl_weapon_wheel_item *e = entry >= 0 && entry < v->items.count
+                                  ? &v->items.items[entry] : NULL;
+    if (v->slot_left[slot] >= 0 && v->slot_left[slot] < v->items.count)
+        e = &v->items.items[v->slot_left[slot]];
+    else if (sl_wheel_slot_hand_of[slot] >= 0)
+        e = NULL;
+    return e;
+}
+
+/* The ammo pair as the hub and the slices show it: magazine and reserve when
+ * the magazine is tracked (the right hand's), reserve alone otherwise, and
+ * nothing at all for items where a count is meaningless. The magazine is per
+ * HAND in the game's own state, so "reserve alone" is an honest gap rather
+ * than a zero. */
+static void sdl_wheel_ammo_text(char *out, int cap,
+                                const sl_weapon_wheel_item *e)
+{
+    out[0] = '\0';
+    if (e == NULL || (e->flags & SL_WHEEL_ITEM_NO_AMMO) != 0) return;
+    if (e->clip >= 0 && e->reserve >= 0)
+        snprintf(out, (size_t) cap, "%d/%d", (int) e->clip, (int) e->reserve);
+    else if (e->reserve >= 0)
+        snprintf(out, (size_t) cap, "%d", (int) e->reserve);
+}
+
+/* THE HEALTH AND ARMOUR GAUGES, the watch's own, replicated.
+ *
+ * WHERE THEY COME FROM. src/game/glass2.c hudMakeDamageSegments builds both,
+ * and is called with the player's apparent health and armour from
+ * src/game/bondview2.c:9336 / :9341 (the in-game gauge) and :3867 / :3870
+ * (the watch's, through buildGaugeBarDL). Its geometry, verbatim: 23 radial
+ * segments at (int)(142.5 - i * 5) degrees, each between the pairIndex 1 and
+ * 0 radii - 4 * 130 * 5 / 5 and 4 * 130 * 6 / 5, a ratio of 1.2 - with the x
+ * component NEGATED for one of the two so the pair faces opposite ways.
+ * Its colours, verbatim:
+ *
+ *     armour  r = 96 - cos(a) * 96,  g = 127 - cos(a) * 127, b = 255
+ *     health  r = 255,               g = 127 - cos(a) * 127, b = 32 - cos(a) * 32
+ *
+ * and its fill: the value times 8 is the segment measure, alpha 255 up to it
+ * and 48 beyond, with one part-filled segment between; segments 0..9 count
+ * double and 10..22 count quarter.
+ *
+ * WHY REPLICATED RATHER THAN CALLED. The builder emits an N64 display list
+ * through the game's own matrices into the player record's vertex buffers,
+ * and this overlay is plain GL drawn after the frame is finished - calling it
+ * would mean reusing those buffers mid-frame. The two INPUTS are the game's
+ * own, published in the snapshot, so the gauges here cannot show a different
+ * number from the watch's. */
+static void sdl_wheel_gauge(float cx, float cy, float r_in, float r_out,
+                            float value, int armour)
+{
+    float px[24], py[24], qx[24], qy[24], cr[24], cg[24], cb[24], ca[24];
+    int i, v8;
+    float v = value * 8.0f;
+    if (v < 0.0f) v = 0.0f;
+    v8 = (int) v;
+
+    for (i = 0; i < 23; ++i) {
+        float deg = (float) (int) (142.5f - (float) (i * 5));
+        float a = deg * 3.14159265f / 180.0f;
+        float s = sinf(a) * (armour ? 1.0f : -1.0f);
+        float c = cosf(a);
+        int alpha;
+        if (i < 10) {
+            if (i <= (v8 * 2) - 1) alpha = 255;
+            else if (i < (int) (v * 2.0f) && i > (v8 * 2) - 1)
+                alpha = (int) ((v - (float) v8) * 207.0f) + 48;
+            else alpha = 48;
+        } else {
+            if ((float) i <= 9.0f + (v - 5.0f) * 4.0f) alpha = 255;
+            else if (i <= (int) (((v - 5.0f) * 4.0f) + 0.5f) + 9
+                     && i > ((int) (v - 5.0f) * 2) + 8)
+                alpha = (int) ((v - (float) v8) * 207.0f) + 48;
+            else alpha = 48;
+        }
+        px[i] = cx + s * r_in;  py[i] = cy - c * r_in;
+        qx[i] = cx + s * r_out; qy[i] = cy - c * r_out;
+        cr[i] = armour ? (96.0f - c * 96.0f) / 255.0f : 1.0f;
+        cg[i] = (127.0f - c * 127.0f) / 255.0f;
+        cb[i] = armour ? 1.0f : (32.0f - c * 32.0f) / 255.0f;
+        ca[i] = (float) alpha / 255.0f;
+    }
+
+    glBegin(GL_QUADS);
+    for (i = 0; i < 22; ++i) {
+        glColor4f(cr[i], cg[i], cb[i], ca[i]);
+        glVertex2f(px[i], py[i]);
+        glVertex2f(qx[i], qy[i]);
+        glColor4f(cr[i + 1], cg[i + 1], cb[i + 1], ca[i + 1]);
+        glVertex2f(qx[i + 1], qy[i + 1]);
+        glVertex2f(px[i + 1], py[i + 1]);
+    }
+    glEnd();
+}
+
+/* THE RING.
+ *
+ * Seven FIXED slots, so the gesture for a class is always the same
+ * direction - the property that makes a radial menu faster than a list. The
+ * hub names what a release would equip and shows its ammo, and the two
+ * gauges above frame the whole thing: health on the left, armour on the
+ * right, exactly as the watch arranges them.
+ *
+ * An empty slot is drawn dark and cannot be selected (the input model hands
+ * out -1 for it, so this only has to look the part). A class holding more
+ * than its slots show carries "(n/total)", and the highlighted slot cycles
+ * through the rest - GoldenEye has no carry limit and nothing a player owns
+ * may become unreachable.
+ *
+ * All geometry here is plain arcs and circles and all text is drawn with the
+ * built-in glyph grid above, after the game frame is complete. The STRINGS
+ * are the snapshot's: weapon names and the objective list's text come from
+ * the game (sl_weapon_wheel.c, sl_wheel_objectives.c); no font, texture or
+ * other image is read for the overlay. */
+/* The row of control hints under the ring; named once because the objective
+ * list's keep-out is measured against it. */
+static const char s_wheel_hint[] = "WHEEL OR ARROWS CYCLE - ESC CANCELS";
+
+/* THE MISSION'S OBJECTIVES, while the ring is open: at the upper-left of the
+ * game image, one bulleted entry each in the game's order, the full text
+ * wrapped onto lines indented under it; white while pending, green with a
+ * check mark after the entry's final line when complete, red with a red X
+ * there when failed - no title, panel or border. Statuses are the game's own
+ * (the snapshot, sl_wheel_objectives.c); where the lines go and how the text
+ * wraps is sl_wheel_objlayout.c, which keeps every line clear of what the
+ * ring draws - the slices, the gauge arcs, the HEALTH and ARMOUR labels and
+ * the hint row - and inside the title-safe margin. The glyph scale is
+ * `name_scale`, the one the ring's slot names are drawn at, so the list is
+ * never larger than the names. Nothing is drawn with no objectives listed. */
+static void sdl_wheel_objectives_draw(const sl_wheel_view *v, int w, int h,
+                                      float cx, float cy, float radius,
+                                      int name_scale)
+{
+    static sl_wol_layout L;
+    sl_wol_ring ring;
+    int content[4], k, have_content;
+
+    have_content = sl_gfx_content_rect(h, &content[0], &content[1],
+                                       &content[2], &content[3]);
+    sl_wol_ring_from(cx, cy, radius, w, s_wheel_hint, &ring);
+    if (!sl_wol_layout_build(&v->items.objectives, w, h,
+                             have_content ? content : NULL, &ring, name_scale, &L))
+        return;
+
+    for (k = 0; k < L.nlines; k++) {
+        const sl_wol_line *r = &L.line[k];
+        float s = (float) L.scale;
+        if (r->status == SL_WHEEL_OBJ_DONE)        glColor4f(0.42f, 0.95f, 0.45f, 1.0f);
+        else if (r->status == SL_WHEEL_OBJ_FAILED) glColor4f(1.0f, 0.33f, 0.28f, 1.0f);
+        else if (r->status == SL_WHEEL_OBJ_PENDING) glColor4f(0.96f, 0.96f, 0.96f, 1.0f);
+        else                                      glColor4f(0.78f, 0.80f, 0.70f, 1.0f);
+        sdl_wheel_text((float) r->x, (float) r->y, r->text, L.scale);
+        if (!r->mark) continue;
+        {
+            /* The mark fills one glyph cell (5 x 7 at scale 1) one cell
+             * after the row's text: a check for done, an X for failed, in the
+             * row's own colour, drawn as strokes one scale unit wide. */
+            float x0 = (float) r->mark_x, y0 = (float) r->y;
+            float x1 = x0 + 5.0f * s, y1 = y0 + 7.0f * s;
+            glLineWidth(s < 1.5f ? 1.5f : s + 0.5f);
+            glBegin(GL_LINES);
+            if (r->status == SL_WHEEL_OBJ_DONE) {
+                glVertex2f(x0, y0 + 4.0f * s);         glVertex2f(x0 + 2.0f * s, y1);
+                glVertex2f(x0 + 2.0f * s, y1);         glVertex2f(x1, y0 + 1.0f * s);
+            } else {
+                glVertex2f(x0, y0 + 1.0f * s);         glVertex2f(x1, y1);
+                glVertex2f(x1, y0 + 1.0f * s);         glVertex2f(x0, y1);
+            }
+            glEnd();
+            glLineWidth(1.0f);
+        }
+    }
+}
+
+static void sdl_weapon_wheel_draw(void)
+{
+    static sl_wheel_view v;
+    int w, h, i, j, slot_limit, hub_limit, name_scale;
+    float cx, cy, radius;
+    const float tau = 6.283185307f;
+    char line[32];
+
+    if (!sl_input_weapon_wheel_get(&v))
+        return;
+    SDL_GL_GetDrawableSize(win, &w, &h);
+    if (w < 320 || h < 240) return;
+    cx = w * 0.5f; cy = h * 0.5f;
+    /* The gauges reach 1.27 radii and the hint row 1.31, so the radius is
+     * sized to leave both inside the window at every size the overlay draws
+     * at: 1.31 * 0.30 = 0.39 of the shorter side, from its centre. One
+     * definition (sl_wheel_objlayout.c), shared with the pointer and the
+     * objective list's keep-out. */
+    radius = sl_wheel_radius_px(w, h);
+    /* The chord between neighbouring slice centroids: the width a slice's
+     * text may take without reaching its neighbour's. */
+    slot_limit = sl_wheel_slot_limit_px(radius);
+    hub_limit  = (int) (radius * 0.52f);
+
+    /* ONE SCALE FOR EVERY SLOT NAME: the largest at which all seven fit their
+     * slice. Shrinking each label on its own made a short name ("KF7") twice
+     * the height of a long one in the ring beside it, which reads as emphasis
+     * the ring does not mean. The fit test is exact arithmetic over the glyph
+     * grid's fixed cell, so the chosen scale clips nothing - and because every
+     * label already fits at it, sdl_wheel_label's own shrink never fires. The
+     * objective list is drawn at this same scale (sl_wheel_objlayout.c). */
+    {
+        const char *names[SL_WHEEL_SLOTS];
+        for (i = 0; i < SL_WHEEL_SLOTS; ++i) {
+            const sl_weapon_wheel_item *e = sdl_wheel_slot_item(&v, i);
+            names[i] = e != NULL ? e->name : NULL;
+        }
+        name_scale = sl_wheel_name_scale(names, SL_WHEEL_SLOTS, slot_limit);
+    }
+
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    glOrtho(0.0, (double)w, (double)h, 0.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glViewport(0, 0, w, h);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.0f, 0.0f, 0.0f, 0.58f);
+    glBegin(GL_QUADS);
+    glVertex2f(0,0); glVertex2f((float)w,0);
+    glVertex2f((float)w,(float)h); glVertex2f(0,(float)h);
+    glEnd();
+
+    for (i = 0; i < SL_WHEEL_SLOTS; ++i) {
+        float angle = (float)i * tau/(float)SL_WHEEL_SLOTS;
+        int entry = v.slot_entry[i];
+        int picked = v.selected_slot == i;
+        /* What is in hand, decided by the input model (sl_input.c
+         * wheel_slot_held): a pair marks its AKIMBO slot, not its gun. */
+        int held = v.slot_held[i] != 0;
+        const sl_weapon_wheel_item *e = sdl_wheel_slot_item(&v, i);
+        float sx, sy;
+
+        /* ONLY THE POINTED-AT SLOT WEARS THE SELECTION COLOUR. What is already
+         * in hand used to be filled in a dark amber - the selection's own hue
+         * - so with the empty hands equipped the MELEE slice sat lit in the
+         * same colour as the pointer's and the ring appeared to have two
+         * selections at once. The cue it needs is "this is what you have",
+         * which is not a choice being offered, so it is a cool lift of the
+         * ordinary slice plus the thin outer rim below: readable at a glance,
+         * and nothing like the amber. */
+        if (e == NULL)        glColor4f(0.05f, 0.06f, 0.08f, 0.72f);
+        else if (picked)      glColor4f(0.92f, 0.63f, 0.11f, 0.94f);
+        else if (held)        glColor4f(0.16f, 0.20f, 0.27f, 0.93f);
+        else                  glColor4f(0.10f, 0.12f, 0.16f, 0.93f);
+        glBegin(GL_TRIANGLE_FAN);
+        glVertex2f(cx,cy);
+        for (j=0; j<=10; ++j) {
+            float span = tau/(float)SL_WHEEL_SLOTS;
+            float a = angle - span*0.5f + 0.012f
+                    + (float)j * (span - 0.024f)/10.0f;
+            glVertex2f(cx + sinf(a)*radius, cy - cosf(a)*radius);
+        }
+        glEnd();
+
+        /* The in-hand rim: a cue that is a SHAPE as well as a colour, so it
+         * cannot be mistaken for the selection however the two are rendered.
+         * Not drawn on the pointed-at slice, which already says more. */
+        if (e != NULL && held && !picked) {
+            glColor4f(0.42f, 0.52f, 0.66f, 0.85f);
+            glBegin(GL_QUADS);
+            for (j=0; j<10; ++j) {
+                float span = tau/(float)SL_WHEEL_SLOTS;
+                float a0 = angle - span*0.5f + 0.012f
+                         + (float)j * (span - 0.024f)/10.0f;
+                float a1 = angle - span*0.5f + 0.012f
+                         + (float)(j+1) * (span - 0.024f)/10.0f;
+                glVertex2f(cx + sinf(a0)*radius*0.935f, cy - cosf(a0)*radius*0.935f);
+                glVertex2f(cx + sinf(a0)*radius*0.975f, cy - cosf(a0)*radius*0.975f);
+                glVertex2f(cx + sinf(a1)*radius*0.975f, cy - cosf(a1)*radius*0.975f);
+                glVertex2f(cx + sinf(a1)*radius*0.935f, cy - cosf(a1)*radius*0.935f);
+            }
+            glEnd();
+        }
+
+        sx = cx + sinf(angle)*radius*0.70f;
+        sy = cy - cosf(angle)*radius*0.70f;
+
+        /* The slot's name. Dim, and dimmer still when the slot is empty - an
+         * empty slot is visible but plainly unselectable. */
+        if (e == NULL)   glColor4f(0.34f, 0.36f, 0.41f, 1.0f);
+        else if (picked) glColor4f(0.12f, 0.10f, 0.04f, 1.0f);
+        else             glColor4f(0.62f, 0.66f, 0.74f, 1.0f);
+        /* An AKIMBO slot carries the paired-guns cue left of its label when
+         * the two fit the slice chord together (sl_wheel_akimbo_layout, exact
+         * arithmetic: every size from 640 x 480 up); below that the word is
+         * drawn alone. The icon's six rows sit inside the label's seven. */
+        {
+            float label_cx = sx, icon_x;
+            if (sl_wheel_slot_hand_of[i] >= 0
+                && sl_wheel_akimbo_layout(sx, sl_wheel_slot_label[i], slot_limit,
+                                          &icon_x, &label_cx))
+                sdl_wheel_akimbo_icon(icon_x, sy - 23.0f);
+            sdl_wheel_label(label_cx, sy - 24.0f, sl_wheel_slot_label[i], 1,
+                            w, slot_limit);
+        }
+        if (e == NULL) {
+            /* An AKIMBO slot is empty when the game offers no partner for
+             * the gun beside it (or that slot shows none); say so in the
+             * name row rather than leaving a blank that reads as missing. */
+            if (sl_wheel_slot_hand_of[i] >= 0)
+                sdl_wheel_label(sx, sy - 12.0f, "NO PAIR", 1, w, slot_limit);
+            continue;
+        }
+
+        /* The three text rows of a slot never overlap: the glyph grid is
+         * SL_WHEEL_CELL_H tall times its scale, so a name at the largest scale
+         * the ring uses (2) occupies sy-12 .. sy+2 and the two scale-1 rows
+         * below start past it; a smaller common scale only widens the gap. */
+        glColor4f(picked ? 0.05f : 0.95f, picked ? 0.04f : 0.92f,
+                  picked ? 0.02f : 0.76f, 1.0f);
+        sdl_wheel_label(sx, sy - 12.0f, e->name, name_scale, w, slot_limit);
+
+        sdl_wheel_ammo_text(line, (int) sizeof line, e);
+        if (line[0] != '\0') {
+            glColor4f(picked ? 0.14f : 0.78f, picked ? 0.11f : 0.82f,
+                      picked ? 0.04f : 0.60f, 1.0f);
+            sdl_wheel_label(sx, sy + 5.0f, line, 1, w, slot_limit);
+        }
+        if (v.slot_total[i] > 1) {
+            snprintf(line, sizeof line, "(%d/%d)",
+                     (int) v.slot_pos[i], (int) v.slot_total[i]);
+            glColor4f(picked ? 0.14f : 0.66f, picked ? 0.11f : 0.70f,
+                      picked ? 0.04f : 0.80f, 1.0f);
+            sdl_wheel_label(sx, sy + 15.0f, line, 1, w, slot_limit);
+        }
+
+    }
+
+    /* The hub: it keeps the pointer clear of the slices and carries the one
+     * description of what a release would do. */
+    glColor4f(0.02f, 0.03f, 0.05f, 0.98f);
+    glBegin(GL_TRIANGLE_FAN);
+    glVertex2f(cx,cy);
+    for (j=0; j<=32; ++j) {
+        float a = (float)j*tau/32.0f;
+        glVertex2f(cx + sinf(a)*radius*0.30f,
+                   cy - cosf(a)*radius*0.30f);
+    }
+    glEnd();
+    {
+        const sl_weapon_wheel_item *e =
+            v.highlight_entry >= 0 && v.highlight_entry < v.items.count
+          ? &v.items.items[v.highlight_entry] : NULL;
+        const sl_weapon_wheel_item *l = NULL;
+        int equips = v.selected_slot >= 0
+                  && v.slot_entry[v.selected_slot] >= 0;
+        char pair[SL_WHEEL_NAME_BYTES * 2 + 4];
+        if (v.selected_slot >= 0 && v.slot_left[v.selected_slot] >= 0
+            && v.slot_left[v.selected_slot] < v.items.count)
+            l = &v.items.items[v.slot_left[v.selected_slot]];
+        else if (v.selected_slot < 0 && v.items.current_left != 0) {
+            /* In the hub the description is what is in hand, so a pair in
+             * hand reads as the pair. */
+            for (j = 0; j < v.items.count; ++j)
+                if (v.items.items[j].item == v.items.current_left) {
+                    l = &v.items.items[j];
+                    break;
+                }
+        }
+        glColor4f(1.0f, 0.91f, 0.60f, 1.0f);
+        if (e != NULL && l != NULL) {
+            /* A pair reads as one selection: both names, then both counts. */
+            snprintf(pair, sizeof pair, "%s + %s", e->name, l->name);
+            /* Two names do not fit the hub, so the pair is allowed the width
+             * of the ring; it is drawn over the hub's own disc, which is
+             * empty, and the fit test still keeps it inside the window. */
+            sdl_wheel_label(cx, cy - 14.0f, pair, 2, w, (int) (radius * 1.7f));
+        } else {
+            sdl_wheel_label(cx, cy - 14.0f, e != NULL ? e->name : "EMPTY",
+                            2, w, hub_limit);
+        }
+        sdl_wheel_ammo_text(line, (int) sizeof line, e);
+        if (l != NULL) {
+            char second[32];
+            sdl_wheel_ammo_text(second, (int) sizeof second, l);
+            if (line[0] != '\0' && second[0] != '\0') {
+                size_t at = strlen(line);
+                snprintf(line + at, sizeof line - at, " + %s", second);
+            } else if (line[0] == '\0') {
+                snprintf(line, sizeof line, "%s", second);
+            }
+        }
+        if (line[0] != '\0') {
+            glColor4f(0.86f, 0.90f, 0.70f, 1.0f);
+            sdl_wheel_label(cx, cy + 2.0f, line, 2, w, hub_limit);
+        }
+        glColor4f(1.0f, 0.82f, 0.27f, 1.0f);
+        {
+            /* A pair says so in words too, when the hub has the width for
+             * it (exact arithmetic over the glyph cell). */
+            const char *verb = equips ? "EQUIP" : "KEEP";
+            if (equips && l != NULL
+                && sdl_wheel_text_w("EQUIP AKIMBO", 1) <= hub_limit)
+                verb = "EQUIP AKIMBO";
+            sdl_wheel_label(cx, cy + 18.0f, verb, 1, w, hub_limit);
+        }
+
+        /* WHAT A STEP WOULD REACH, faintly, under the hub - so a long cycle
+         * (every gun a player owns, which under All Guns is twenty-two of
+         * them) reads as a list being walked rather than a name that
+         * changes. In the hub rather than beside the slice, because a slice
+         * already carries four rows and a fifth would land on its
+         * neighbour's. */
+        glColor4f(0.66f, 0.68f, 0.60f, 0.85f);
+        if (v.prev_entry >= 0 && v.prev_entry < v.items.count) {
+            snprintf(line, sizeof line, "PREV %s",
+                     v.items.items[v.prev_entry].name);
+            sdl_wheel_label(cx, cy + 31.0f, line, 1, w, (int) (radius * 0.72f));
+        }
+        if (v.next_entry >= 0 && v.next_entry < v.items.count) {
+            snprintf(line, sizeof line, "NEXT %s",
+                     v.items.items[v.next_entry].name);
+            sdl_wheel_label(cx, cy + 43.0f, line, 1, w, (int) (radius * 0.72f));
+        }
+    }
+
+    /* THE GAUGES, framing the ring: health on the left, armour on the right,
+     * the side each takes on the watch. Outside every slice and inside the
+     * hint row below, so neither a slot label nor the hub is touched. */
+    sdl_wheel_gauge(cx, cy, radius * 1.06f, radius * 1.27f, v.items.health, 0);
+    sdl_wheel_gauge(cx, cy, radius * 1.06f, radius * 1.27f, v.items.armour, 1);
+    glColor4f(0.74f, 0.30f, 0.26f, 1.0f);
+    sdl_wheel_label(cx - radius * 1.17f, cy + radius * 0.98f, "HEALTH", 1,
+                    w, (int) (radius * 0.6f));
+    glColor4f(0.40f, 0.52f, 0.90f, 1.0f);
+    sdl_wheel_label(cx + radius * 1.17f, cy + radius * 0.98f, "ARMOUR", 1,
+                    w, (int) (radius * 0.6f));
+
+    glColor4f(0.60f, 0.64f, 0.72f, 1.0f);
+    sdl_wheel_label(cx, cy + radius * 1.31f + 6.0f, s_wheel_hint,
+                    1, w, w - 24);
+
+    sdl_wheel_objectives_draw(&v, w, h, cx, cy, radius, name_scale);
+
+    /* The pointer itself, last, so nothing covers it. Its units are scaled to
+     * the ring (sl_wheel_pointer_px): the rim the input clamps to lands at
+     * 0.95 of the radius, on the outer part of every slice. */
+    {
+        float px, py;
+        sl_wheel_pointer_px(v.x, v.y, radius, &px, &py);
+        glColor4f(1.0f,0.25f,0.18f,1.0f);
+        glBegin(GL_TRIANGLE_FAN);
+        glVertex2f(cx + px, cy + py);
+        for (j=0; j<=16; ++j) {
+            float a=(float)j*tau/16.0f;
+            glVertex2f(cx + px + 4.0f*sinf(a), cy + py + 4.0f*cosf(a));
+        }
+        glEnd();
+    }
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glPopAttrib();
+}
+
 static void sdl_swap(void)
 {
     static int log = -1;
@@ -1418,6 +2070,7 @@ static void sdl_swap(void)
             if (d > draw_max) draw_max = d;
         }
     }
+    sdl_weapon_wheel_draw();
     SDL_GL_SwapWindow(win);
     if (on && sl_fps_meter_note(&s_fps, (double) SDL_GetPerformanceCounter()
                                         / (double) SDL_GetPerformanceFrequency())) {
@@ -1442,7 +2095,13 @@ static void sdl_end(void)
     {
         extern void sl_run_mark_full(int (*shoot)(const char *path),
                                      int (*probe)(char *out, int n));
+        extern int  sl_mark_ready(void);
+        /* The full depth plane goes in BEFORE the writer runs, because the
+         * sidecar is written inside it; the buffer is borrowed for exactly
+         * that call and released on the line after. */
+        if (sl_mark_ready()) sl_mark_depth_capture();
         sl_run_mark_full(sl_mark_shot_bmp, sl_mark_centre_probe);
+        sl_mark_depth_discard();
     }
     sdl_shot();                       /* before the swap: back buffer is live */
     if (hold) {                       /* a cap below the VI rate: not shown */

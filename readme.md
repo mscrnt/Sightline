@@ -12,9 +12,9 @@ Sightline does **not** include the GoldenEye 007 ROM or optional artwork packs. 
 
 ## Start playing
 
-The latest release is **v0.5.0** for Windows.
+The latest release is **v0.6.0** for 64-bit Windows 10 and 11.
 
-1. Download **Sightline-v0.5.0-setup.exe** from the [v0.5.0 release page](https://github.com/mscrnt/Sightline/releases/tag/v0.5.0) and run it.
+1. Download **Sightline-v0.6.0-setup.exe** from the [v0.6.0 release page](https://github.com/mscrnt/Sightline/releases/tag/v0.6.0) and run it. The setup also upgrades an installed v0.5.0 copy.
 2. Choose your compatible game file. Keep it where it is, or let setup copy or move it into Sightline. You can also choose optional artwork during setup.
 3. Start **Sightline** from its shortcut. The launcher lets you choose your display and play options before you start the game.
 
@@ -48,6 +48,7 @@ The game skips visual styles whose required artwork is not installed. The instal
 
 | Version | What changed |
 | --- | --- |
+| [v0.6.0](https://github.com/mscrnt/Sightline/releases/tag/v0.6.0) | Native 64-bit Windows game and launcher, weapon wheel and weapon-class keys, launcher presets, and installation and artwork improvements. |
 | [v0.5.0](https://github.com/mscrnt/Sightline/releases/tag/v0.5.0) | Added a guided installer, Sightline Launcher, portable ZIP, optional artwork setup, and signed update checks. |
 | [v0.4.1](https://github.com/mscrnt/Sightline/releases/tag/v0.4.1) | Saves persist across restarts; unavailable visual styles are skipped; save-file labels are centered. |
 | [v0.4.0](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) | Added an optional Optimized Rendering setting. |
@@ -55,11 +56,11 @@ The game skips visual styles whose required artwork is not installed. The instal
 | [v0.2.0](https://github.com/mscrnt/Sightline/releases/tag/v0.2.0) | First downloadable Windows version, with modern controls and display settings. |
 | [v0.1.0](https://github.com/mscrnt/Sightline/releases/tag/v0.1.0) | Historical source-only checkpoint; no Windows download. |
 
-An intermittent startup crash inside the NVIDIA OpenGL driver remains under investigation. See the [v0.4.0 notes](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) for the known limit.
+An intermittent NVIDIA OpenGL startup crash was reported on earlier 32-bit builds. Its status on v0.6.0 has not been confirmed. See the [v0.4.0 notes](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) for the original report.
 
 ## What's next
 
-Online multiplayer is the next area we are planning. See the [player roadmap](https://github.com/users/mscrnt/projects/9) for what is being considered and what has actually shipped. No date has been announced for the next release.
+Next, we're working toward online multiplayer. See the [player roadmap](https://github.com/users/mscrnt/projects/9) for current plans and progress. No date has been announced for the next release.
 
 ## Help, credits, and source
 

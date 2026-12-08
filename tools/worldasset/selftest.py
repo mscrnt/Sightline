@@ -3045,6 +3045,70 @@ def layertests():
        '#85 a layout\'s scale is the one every validated pool of its stride agrees on, else none')
 
 
+# ---- r227 THE LAYOUT'S SCALE AS ITS OWN VERTEX PROGRAMS APPLY IT -------------
+#
+# A synthetic 32-byte vertex program: its literal bank, then an exec whose
+# first slot is a FULL fetch of the record's position (+0, stride 8 words) and
+# mini fetches of the two coordinate words (+16 into r4, +20 into r3), then
+# exports o1 = r4 x c255.lane and o2 = r3 x c255.lane - the shape Bunker 1's
+# three programs evaluate to.
+
+def _vfetch(dst, off_words, full=False, fmt=25, swz=0 | (1 << 3) | (4 << 6) | (5 << 9)):
+    return ((dst << 12) | ((1 << 19) if full else 0),
+            swz | (1 << 12) | (1 << 13) | (fmt << 16) | (0 if full else 1 << 30),
+            (off_words << 8) | (8 if full else 0))
+
+
+def _vprogram(bank, lane=0, reg=255, base_out=True, swz=None, stride_words=8, mixed=False):
+    fetches = [_vfetch(1, 0, full=True, fmt=57), _vfetch(4, 4, swz=swz or 0 | (1 << 3) | (4 << 6) | (5 << 9)),
+               _vfetch(3, 5)]
+    if stride_words != 8:
+        fetches[0] = (fetches[0][0], fetches[0][1], stride_words)
+    X, Y = 0, 1
+
+    def mul(dst, ln, src, comp):
+        ins = _mul(dst, ln, src, comp, None, lane, export=True)
+        return (ins[0], ins[1], (ins[2] & ~0xff00) | (reg << 8))
+    alus = [mul(1, X, 4, X), mul(1, Y, 4, X if mixed else Y)]
+    if base_out:
+        alus += [mul(2, X, 3, X), mul(2, Y, 3, Y)]
+    return struct.pack('>ffff', *bank) + _program(fetches, alus)
+
+
+def programscaletests():
+    pad = b'\0' * 16
+    good = _vprogram((1 / 256.0, 0.0, 0.0, 0.0))
+    ylane = _vprogram((1.0, 1 / 256.0, 0.0, 0.0), lane=1)
+    ck(xblaworld.fetch_programs(pad + good, 8) == [(32, (1 / 256.0, 0.0, 0.0, 0.0))],
+       'r227 a program is found from its full fetch through its exec address, with its bank')
+    ck(xblaworld.layout_program_scale(pad + good, 32) == 256.0,
+       'r227 a program exporting both coordinates times c255.x = 1/256 applies divisor 256')
+    ck(xblaworld.layout_program_scale(pad + good + pad + ylane, 32) == 256.0,
+       'r227 a program reading the scale from another lane of its bank agrees with one reading x')
+    swapped = _vprogram((1 / 256.0, 0.0, 0.0, 0.0), swz=1 | (0 << 3) | (4 << 6) | (5 << 9))
+    ck(xblaworld.layout_program_scale(pad + swapped, 32) == 256.0,
+       'r227 a coordinate fetched in .yx order is still the pair times the scale')
+    ck(xblaworld.layout_program_scale(pad + good + pad + _vprogram((1 / 128.0, 0.0, 0.0, 0.0)), 32) is None,
+       'r227 programs applying different scales give none')
+    ck(xblaworld.layout_program_scale(pad + _vprogram((1 / 256.0, 0.0, 0.0, 0.0), reg=13), 32) is None,
+       'r227 a coordinate scaled by a constant other than the bank gives none')
+    ck(xblaworld.layout_program_scale(pad + _vprogram((1 / 256.0, 0.0, 0.0, 0.0), base_out=False), 32) is None,
+       'r227 a program not exporting the base coordinate gives none')
+    ck(xblaworld.layout_program_scale(pad + _vprogram((1 / 256.0, 0.0, 0.0, 0.0), mixed=True), 32) is None,
+       'r227 an export that is not the fetched pair gives none')
+    ck(xblaworld.layout_program_scale(pad + _vprogram((1 / 300.0, 0.0, 0.0, 0.0)), 32) is None,
+       'r227 a scale that is no coordinate divisor gives none')
+    ck(xblaworld.layout_program_scale(pad + _vprogram((1 / 256.0, 0.0, 0.0, 0.0), stride_words=6), 32) is None,
+       'r227 an item with no program fetching the layout\'s stride gives none')
+    ck(xblaworld.layout_program_scale(pad + good, 24) is None,
+       'r227 a stride that is not a two-layer layout is not asked')
+    out = xblaworld.run_vertex_program(good[16:], lambda w: {4: (3.0, 5.0, 0.0, 1.0),
+                                                             5: (7.0, 11.0, 0.0, 1.0)}.get(w, (0.0,) * 4),
+                                       lambda r: (0.5, 0.0, 0.0, 0.0) if r == 255 else (0.0,) * 4)
+    ck(out is not None and out[1][:2] == (1.5, 2.5) and out[2][:2] == (3.5, 5.5),
+       'r227 the vertex program evaluates its fetches and exports: %r' % (out,))
+
+
 # ---- #86 THE IMAGE'S OWN REPEAT, and a position inside the item's own box ----
 #
 # Two 24-byte pools, each one 100 x 100 quad drawing image 3: the reference
@@ -3921,13 +3985,14 @@ def bandfadetests():
     ck(rep == [] and ly['layer'][2] == layer, 'D-042 a layer whose image has no alpha is left as it was')
     _p, rep, ly, layer, _b = _band(one_draw=True)
     ck(rep == [] and ly['layer'][2] == layer, 'D-042 with no other draw of the base image nothing fades')
-    ck(prepare.divergence_applies('D-042', 'bunker2')
+    ck(prepare.divergence_applies('D-042', 'bunker2') and prepare.divergence_applies('D-042', 'bunker')
        and not any(prepare.divergence_applies('D-042', s)
-                   for s in ('bunker', 'dam', 'facility', 'runway', 'surface', 'silo', 'frigate')),
-       'D-042 is written for Bunker 2\'s background alone')
+                   for s in ('dam', 'facility', 'runway', 'surface', 'silo', 'frigate', 'streets', 'cradle')),
+       'D-042 is written for the two Bunker backgrounds alone (Streets and Cradle, where the rule '
+       'also qualifies when forced on, are not named)')
     os.environ['SL_WA_AS_AUTHORED'] = 'd-037, D-042'
-    ck(not prepare.divergence_applies('D-042', 'bunker2'),
-       'SL_WA_AS_AUTHORED=D-042 prepares Bunker 2\'s background as authored')
+    ck(not prepare.divergence_applies('D-042', 'bunker2') and not prepare.divergence_applies('D-042', 'bunker'),
+       'SL_WA_AS_AUTHORED=D-042 prepares both Bunker backgrounds as authored')
     del os.environ['SL_WA_AS_AUTHORED']
     ck(prepare.describe_band_fade([])[0].startswith('D-042: no shaped layer'),
        'D-042 says so when nothing fades')
@@ -5624,6 +5689,7 @@ def main():
     proptests(tmp)
     coveragetests()
     layertests()
+    programscaletests()
     twolayertests()
     repeattests()
     bandfadetests()

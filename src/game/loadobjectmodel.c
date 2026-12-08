@@ -7,6 +7,61 @@
 #include "stan.h"
 #include "model.h"
 
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+#include "../native/sl_setup_prop_sequence.h"
+#include "../native/sl_setup_decode_intro.h"
+static SlSetupPropSequence sl_current_prop_sequence;
+static SlSetupIntroSequence sl_current_intro_sequence;
+static void *sl_current_intro_credits;
+
+void setupPropBindSequence(const SlSetupPropSequence *sequence)
+{
+    if (sequence) {
+        sl_current_prop_sequence = *sequence;
+    } else {
+        sl_current_prop_sequence.records = NULL;
+        sl_current_prop_sequence.stride = 0;
+        sl_current_prop_sequence.count = 0;
+    }
+}
+
+void setupIntroBindSequence(const SlSetupIntroSequence *sequence, void *credits)
+{
+    if (sequence) {
+        sl_current_intro_sequence = *sequence;
+    } else {
+        sl_current_intro_sequence.records = NULL;
+        sl_current_intro_sequence.stride = 0;
+        sl_current_intro_sequence.count = 0;
+    }
+    sl_current_intro_credits = credits;
+}
+
+struct SetupIntroEmpty *setupIntroNext(struct SetupIntroEmpty *record)
+{
+    return sl_setup_intro_sequence_next(&sl_current_intro_sequence, record);
+}
+
+void *setupIntroRelative(const void *record, s32 delta)
+{
+    return sl_setup_intro_sequence_relative(&sl_current_intro_sequence, record, delta);
+}
+
+void *setupIntroCredits(void)
+{
+    return sl_current_intro_credits;
+}
+#endif
+
+PropDefHeaderRecord *setupPropNext(PropDefHeaderRecord *pdef)
+{
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+    return sl_setup_prop_sequence_next(&sl_current_prop_sequence, pdef);
+#else
+    return (PropDefHeaderRecord *) ((u32 *) pdef + sizepropdef(pdef));
+#endif
+}
+
 /**
  * Address 0x7F056850.
  * @brief getposstan
@@ -38,6 +93,12 @@ s32 getposstan(struct coord3d *pos, StandTile *stan, f32 radius, struct coord3d 
     return 1;
 }
 
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+#include "../native/sl_setup_wire.h"
+typedef char sl_propdef_wire_count_matches_enum[
+    SL_SETUP_WIRE_END_TYPE == PROPDEF_END ? 1 : -1];
+#endif
+
 //Todo: finish this func
 /**
  * Get Size of Prop Definition
@@ -46,6 +107,9 @@ s32 getposstan(struct coord3d *pos, StandTile *stan, f32 radius, struct coord3d 
 */
 s32 sizepropdef(PropDefHeaderRecord *pdef)
 {
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+    return sl_setup_wire_record_words(pdef->type);
+#else
     #if 1
     switch (pdef->type)
     {
@@ -241,6 +305,7 @@ s32 sizepropdef(PropDefHeaderRecord *pdef)
             return sizeof(PropDefHeaderRecord) / 4;
     }
     #endif
+#endif
 }
 
 
@@ -264,7 +329,7 @@ ObjectRecord *setupGetPtrToCommandByIndex(s32 index) //#MATCH
                 return object;
             }
 
-            object = sizepropdef(object) + object; //This is correct order, using += swaps t7/s1
+            object = setupPropNext(object);
         }
     }
 
@@ -293,7 +358,7 @@ s32 tagGetCommandIndex(struct ObjectRecord *tag)
                 return i;
             }
 
-            object = sizepropdef(object) + object;
+            object = setupPropNext(object);
         }
     }
 
@@ -321,7 +386,7 @@ s32 setupGetCommandIndexByProp(struct PropRecord *prop)
                 return i;
             }
 
-            object = sizepropdef(object) + object;
+            object = setupPropNext(object);
         }
     }
 
@@ -536,7 +601,7 @@ ObjectRecord *setupFindObjForReuse(s32 wanttype, ObjectRecord **offscreenobjptr,
                 }
             }
 
-            cmd = cmd + sizepropdef(cmd);
+            cmd = (u32 *) setupPropNext((PropDefHeaderRecord *) cmd);
         }
     }
 

@@ -145,8 +145,8 @@
  * version-2 file would be by an older build.
  *
  * WHY REFERENCES EXIST. A model whose textures came out of the game cannot be
- * distributed with those pixels baked in - project rule 2, no ROM-derived
- * assets in the repository, ever. Geometry and materials are the author's own
+ * distributed with those pixels baked in - no ROM-derived assets in the
+ * repository, ever. Geometry and materials are the author's own
  * work and travel fine; the pixels do not. A reference slot carries the
  * IDENTIFIER of a game texture instead, and the runtime resolves it from data
  * the player already has. The shipped file therefore contains no game pixels

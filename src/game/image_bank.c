@@ -13,7 +13,7 @@ s32 img_bitcount;
 //8008D0AC
 s32 dword_CODE_bss_8008D0AC;
 //8008D0B0;
-s32 globalbank_rdram_offset;
+SL_HOST_ADDR globalbank_rdram_offset;   /* host address: image_bank.h */
 //8008D0B4;
 s32 *pGlobalimagetable;
 //8008D0B8;
@@ -85,7 +85,11 @@ struct sImageTableEntry *mpstageselimages;
 extern u8* _GlobalimagetableSegmentRomStart;
 
 
+#ifdef _WIN64
+void texSetBitstring(u8 *pos) {
+#else
 void texSetBitstring(s32 pos) {
+#endif
     img_curpos = pos;
     img_curdatatable = 0;
     img_bitcount = 0;
@@ -171,7 +175,12 @@ void texReset(void)
 
     size = (u32)&_GlobalimagetableSegmentEnd - (u32)&_GlobalimagetableSegmentStart;
     pGlobalimagetable = mempAllocBytesInBank(size + 0x1000, MEMPOOL_STAGE);
+#ifdef __sgi
     pGlobalimagetable = ((u32)pGlobalimagetable + 0xFFFU) & 0xFFFFF000;
+#else
+    /* the next 4 KB boundary of the whole host address */
+    pGlobalimagetable = (s32 *)(((uintptr_t)pGlobalimagetable + 0xFFFU) & ~(uintptr_t)0xFFFU);
+#endif
 
     romCopy(pGlobalimagetable, &_GlobalimagetableSegmentRomStart, size);
 #ifndef __sgi
@@ -218,7 +227,16 @@ void texReset(void)
     }
 #endif
 
+#ifdef __sgi
     globalbank_rdram_offset = (u32)pGlobalimagetable + 0xFE000000;
+#else
+    /* "load global image bank.txt": a segment-2 address converts to the
+     * bank's rdram address as base + 0xFE000000, i.e. base - 0x02000000 in
+     * 32-bit arithmetic. Natively the subtraction is done at the width of the
+     * host address, so adding a segment-2 symbol below (0x02xxxxxx) lands
+     * inside the bank wherever it lives; on Win32 the value is unchanged. */
+    globalbank_rdram_offset = (SL_HOST_ADDR)pGlobalimagetable - 0x02000000;
+#endif
     genericimage = (void *) (globalbank_rdram_offset + (u32)&s_genericimage);
     impactimages = (void *) (globalbank_rdram_offset + (u32)&s_impactimages);
     explosion_smokeimages = (void *) (globalbank_rdram_offset + (u32)&s_explosion_smokeimages);

@@ -258,8 +258,8 @@
 /* front.c helpers with no header prototype - all non-static there; declared
  * here rather than in a decomp header this file has no business editing
  * (the sl_menu_pointer.c / sl_watch_pointer.c rule). Signatures copied from
- * front.c; frontPrintText takes its two font tables as s32 there. */
-extern Gfx  *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, s32 second_font_table, s32 first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga);
+ * front.c; frontPrintText takes its two font tables as SL_HOST_ADDR there. */
+extern Gfx  *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, SL_HOST_ADDR second_font_table, SL_HOST_ADDR first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga);
 extern Gfx  *frontSetupMenuBackground(Gfx *DL);
 extern Gfx  *frontAddPreviousTabText(Gfx *DL);
 extern Gfx  *frontDrawCursor(Gfx *DL);
@@ -308,6 +308,10 @@ extern const char *sl_input_pad_family_name(int family);
  * watch's SIGHTLINE page makes, so the two views share one state. */
 extern int   sl_sprint_enabled(void);
 extern void  sl_sprint_enabled_set(int on);
+extern int   sl_weapon_wheel_enabled(void);
+extern void  sl_weapon_wheel_enabled_set(int on);
+extern int   sl_weapon_wheel_mode(void);
+extern void  sl_weapon_wheel_mode_set(int toggle);
 /* The two action modes (sl_settings_apply.c, #56): which 0 = CROUCH, 1 =
  * SPRINT; 0 HOLD / 1 TOGGLE. The same two calls the watch's GAMEPLAY child
  * makes. */
@@ -327,8 +331,8 @@ extern void        sl_presentation_step(int dir);
 /* The N64 include tree's <stdlib.h> has no getenv (sl_cheat.c's rule). */
 extern char *getenv(const char *);
 
-#define FONT_CHARS ((s32) ptrFontZurichBoldChars)
-#define FONT       ((s32) ptrFontZurichBold)
+#define FONT_CHARS ((SL_HOST_ADDR) ptrFontZurichBoldChars)
+#define FONT       ((SL_HOST_ADDR) ptrFontZurichBold)
 #define CONFIRM    (START_BUTTON | Z_TRIG | A_BUTTON)
 #define SHADE_DIM  0x70          /* the front end's "not available" shade */
 #define SHADE_ON   0xA00000FF    /* the cheat menu's ON colour */
@@ -621,7 +625,12 @@ enum { SR_NONE = 0, SR_LOOK, SR_AIM, SR_MINV, SR_SPRINT, SR_BINDINGS, SR_ASPECT,
        SR_PRESENTATION, /* #68: PRESENTATION - one value cell, advancing (ORIGINAL / COMMUNITY HD / XBLA) */
        SR_FPS,          /* #87: FRAME RATE - `-` <rate> `+` (ORIGINAL / 30 .. 240 / UNLIMITED, wrapping) */
        SR_SHOWFPS,      /* #87: SHOW FPS - OFF / ON, a two-value row (sl_show_fps) */
-       SR_PERFOPT };    /* OPTIMIZED RENDERING - OFF / ON in the short-value columns (sl_perf_opt) */
+       SR_PERFOPT,      /* OPTIMIZED RENDERING - OFF / ON in the short-value columns (sl_perf_opt) */
+       SR_WHEEL,        /* WEAPON WHEEL - OFF / ON, a two-value row; one setting for the
+                         * whole optional control (the held control's class ring, the
+                         * Q double-tap return and the slow motion while it is open).
+                         * Ships OFF */
+       SR_WHEELMODE };  /* WHEEL MODE - HOLD / TOGGLE, the SPRINT MODE row's two values */
 
 /* THE TAB LIST. Adding a tab = one entry: its label and its content rows in
  * slot order (BACK takes the slot after the last row, SET_ROW_BACK_MIN at
@@ -635,7 +644,10 @@ static const struct sl_settings_tab s_tabs[] = {
     { "CONTROL\n",  { SR_LOOK, SR_AIM, SR_MINV, SR_MSENS, SR_SSENS, SR_BINDINGS, SR_NONE } },   /* #41, #50, #46; CONTROL STYLE gone (#63) */
     /* #56 (2026-09-20): the two HOLD / TOGGLE rows after SPRINT - three
      * rows, so BACK stays in its accepted slot (SET_ROW_BACK_MIN). */
-    { "GAMEPLAY\n", { SR_SPRINT, SR_SMODE, SR_CMODE, SR_NONE, SR_NONE, SR_NONE, SR_NONE } },     /* #42, #56 */
+    /* WEAPON WHEEL and its mode after the two other mode rows: five rows, so
+     * BACK takes slot 5 (the DISPLAY tab already carries eight rows with its
+     * BACK below them). */
+    { "GAMEPLAY\n", { SR_SPRINT, SR_SMODE, SR_CMODE, SR_WHEEL, SR_WHEELMODE, SR_NONE, SR_NONE } },     /* #42, #56 */
     /* #52 (2026-09-20): the three output rows BEFORE the two content rows
      * (the window first, then what is drawn in it) - five rows, so BACK
      * stayed in its accepted slot (SET_ROW_BACK_MIN). #43 (2026-09-21): the
@@ -1057,6 +1069,16 @@ static void set_activate(s32 row, s32 col)
             break;
         case SR_SPRINT:
             sl_sprint_enabled_set(col < 0 ? !sl_sprint_enabled() : col);
+            break;
+        case SR_WHEEL:
+            /* The SPRINT row's rule exactly: a value cell sets OFF (0) or ON
+             * (1), the label flips. The input model and the pacer read the
+             * store every poll, so the change is live with no restart. */
+            sl_weapon_wheel_enabled_set(col < 0 ? !sl_weapon_wheel_enabled() : col);
+            break;
+        case SR_WHEELMODE:
+            /* The SPRINT MODE rule: a value cell sets HOLD (0) or TOGGLE (1). */
+            sl_weapon_wheel_mode_set(col < 0 ? !sl_weapon_wheel_mode() : col);
             break;
         case SR_SMODE:
         case SR_CMODE:
@@ -1512,6 +1534,8 @@ Gfx *sl_constructor_menu_settings(Gfx *DL)
     static char l_aim[]   = "AIM CONTROL\n";
     static char l_minv[]  = "INVERT MOUSE Y\n";
     static char l_sprint[] = "SPRINT\n";
+    static char l_wheel[] = "WEAPON WHEEL\n";
+    static char l_whmode[] = "WHEEL MODE\n";
     static char l_smode[] = "SPRINT MODE\n";     /* #56 */
     static char l_cmode[] = "CROUCH MODE\n";
     static char l_bindings[] = "BINDINGS\n";
@@ -1602,6 +1626,12 @@ Gfx *sl_constructor_menu_settings(Gfx *DL)
             break;
         case SR_SPRINT:
             DL = set_two_value_row(DL, i, l_sprint, v_off, v_on, sl_sprint_enabled() ? 1 : 0);
+            break;
+        case SR_WHEEL:
+            DL = set_two_value_row(DL, i, l_wheel, v_off, v_on, sl_weapon_wheel_enabled() ? 1 : 0);
+            break;
+        case SR_WHEELMODE:
+            DL = set_two_value_row(DL, i, l_whmode, v_hold, v_toggle, sl_weapon_wheel_mode() ? 1 : 0);
             break;
         case SR_SMODE:
             /* #56: HOLD / TOGGLE, the AIM CONTROL row's two values. */

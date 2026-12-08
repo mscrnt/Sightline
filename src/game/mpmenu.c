@@ -7,6 +7,7 @@
 #include <joy.h>
 #include <random.h>
 #include "textrelated.h"
+#include "bg.h"
 #include "frametiming.h"
 #include "player.h"
 #include "mpmenu.h"
@@ -1060,7 +1061,7 @@ Gfx *mp_watch_menu_display(Gfx *gdl)
     s32 textheight;
     s32 m;
     s32 h1;
-    s32 h2;
+    SL_HOST_ADDR h2;
     char rankbuffer[4];
     s32 two_player_x_offset;
     char *text;
@@ -1083,7 +1084,7 @@ Gfx *mp_watch_menu_display(Gfx *gdl)
     s16 x2;
     s16 viewleft;
     s32 colour;
-    s32 q;
+    SL_HOST_ADDR q;
  
     curplayernum = get_cur_playernum();
     player_count = getPlayerCount();
@@ -1403,10 +1404,10 @@ Gfx *mp_watch_menu_display(Gfx *gdl)
                 gdl = textRender(gdl, &x, &y, rankbuffer, ptrFontBankGothicChars, ptrFontBankGothic, 0x00ff00b0, viewleft, h1, 0, 0);
             }
  
-            q = (s32) langGet(getStringID(LMPMENU, MPMENU_STR_1C_P)); /* P */
+            q = (SL_HOST_ADDR) langGet(getStringID(LMPMENU, MPMENU_STR_1C_P)); /* P */
  
             // Must remain a comma expression for matching
-            h2 = (s32) langGet(getStringID(LMPMENU, MPMENU_STR_1D_KILLS)), /* KILLS */
+            h2 = (SL_HOST_ADDR) langGet(getStringID(LMPMENU, MPMENU_STR_1D_KILLS)), /* KILLS */
                 sprintf(rankbuffer, ascii_pnum_KILLS, (char *) q, curplayernum + 1, (char *) h2); /* -> "P<n> KILLS" */
  
             textMeasure(&textheight, &textwidth, rankbuffer, ptrFontBankGothicChars, ptrFontBankGothic, 0);
@@ -1473,10 +1474,10 @@ Gfx *mp_watch_menu_display(Gfx *gdl)
                 gdl = textRender(gdl, &x, &y, rankbuffer, ptrFontBankGothicChars, ptrFontBankGothic, 0x00ff00b0, viewleft, h1, 0, 0);
             }
  
-            q = (s32) langGet(getStringID(LMPMENU, MPMENU_STR_1C_P)); /* P */
+            q = (SL_HOST_ADDR) langGet(getStringID(LMPMENU, MPMENU_STR_1C_P)); /* P */
  
             // Must remain a comma expression for matching.
-            h2 = (s32) langGet(getStringID(LMPMENU, MPMENU_STR_1E_LOSSES)), /* LOSSES */
+            h2 = (SL_HOST_ADDR) langGet(getStringID(LMPMENU, MPMENU_STR_1E_LOSSES)), /* LOSSES */
                 sprintf(rankbuffer, ascii_pnum_LOSSES, (char *) q, curplayernum + 1, (char *) h2); /* -> "P<n> LOSSES" */
  
             textMeasure(&textheight, &textwidth, rankbuffer, ptrFontBankGothicChars, ptrFontBankGothic, 0);

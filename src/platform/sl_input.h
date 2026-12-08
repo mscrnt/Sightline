@@ -27,6 +27,8 @@
 #ifndef SL_INPUT_H
 #define SL_INPUT_H
 
+#include "../native/sl_weapon_wheel.h"
+
 #ifdef __sgi
 #error "sl_input.h is native-only"
 #endif
@@ -34,6 +36,37 @@
 /* Sample every attached device into a latched pad state. Called once per
  * frame from the SDL backend's poll, after events have been drained. */
 void sl_input_live_poll(void);
+
+/* THE WHEEL'S PREPARED VIEW. The input model decides what every slot holds,
+ * which one is highlighted and which entry the hub describes; the renderer
+ * draws exactly that and classifies nothing. One call, one consistent frame
+ * of state - the alternative, several getters, can hand the renderer a slot
+ * list from one poll and a selection from the next.
+ *
+ * Returns 0 - and touches nothing - while the wheel is not open, which is
+ * also the case when the WEAPON WHEEL setting is off, in a menu, during a
+ * recorded stream and in a headless run. */
+typedef struct sl_wheel_view {
+    int   slot_entry[SL_WHEEL_SLOTS];           /* items[] index, or -1 empty */
+    int   slot_left[SL_WHEEL_SLOTS];            /* a left slot's PARTNER entry,
+                                                 * items[] index, or -1 */
+    short slot_pos[SL_WHEEL_SLOTS];             /* 1-based place in its class */
+    short slot_total[SL_WHEEL_SLOTS];           /* entries that class holds */
+    unsigned char slot_held[SL_WHEEL_SLOTS];    /* 1: what this slot shows is
+                                                 * what is in hand (the pair,
+                                                 * for an AKIMBO slot) */
+    int   selected_slot;                        /* highlighted slot, or -1 */
+    int   highlight_entry;                      /* what the hub describes, -1 */
+    int   prev_entry, next_entry;               /* one step either way, or -1 */
+    int   x, y;                                 /* pointer offset from the hub */
+    sl_weapon_wheel_snapshot items;
+} sl_wheel_view;
+
+int sl_input_weapon_wheel_get(sl_wheel_view *out);
+
+/* Is the ring held open right now? The frame pacer asks, because the slow
+ * motion while it is open is a stretch of the VI period and nothing else. */
+int sl_input_weapon_wheel_open(void);
 
 /* Latest latched pad state. Returns 0 if live input is not available (poll
  * has never run, i.e. no window), leaving the outputs untouched. */

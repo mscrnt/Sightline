@@ -83,8 +83,17 @@
  * two command words as VALUES and take fields by shifts - bit-for-bit what
  * the cartridge expressions compute from big-endian memory - and each use
  * below keeps the original under #ifdef __sgi. */
-#define SL_GW0(g) (((const u32 *)(const void *)(g))[0])
-#define SL_GW1(g) (((const u32 *)(const void *)(g))[1])
+/* B-115 (64-bit). The two words are read THROUGH THE Gfx UNION, not by
+ * indexing u32 over the packet. Gwords is a pair of uintptr_t (gbi.h:1728),
+ * so a host packet is 8 bytes where a pointer is 4 and 16 bytes where it is
+ * 8, while a wire command is always two 32-bit words widened into those two
+ * fields (sl_gfx_wire_expand, src/native/sl_gfx_wire.c). Indexing u32[1]
+ * therefore reads w1 on a 32-bit host but the UPPER HALF OF w0 on a 64-bit
+ * one - zero for every wire command, because the widening zero-extends. The
+ * two forms are identical wherever sizeof(uintptr_t) == 4, so the 32-bit
+ * native build is unchanged; the union read is correct at both widths. */
+#define SL_GW0(g) ((u32) (((const Gfx *)(const void *)(g))->words.w0))
+#define SL_GW1(g) ((u32) (((const Gfx *)(const void *)(g))->words.w1))
 #define SL_GOP(g) (SL_GW0(g) >> 24)
 /* The gbi immediate opcodes are NEGATIVE ints (G_TRI1 = -65, G_TRI4 = -79);
  * the cartridge compares them against a SIGNED 8-bit bitfield. Against the
@@ -199,6 +208,9 @@ bool check_if_imageID_is_light(s32 imageID)
 Vtx *lightFindVertexBaseForTri(Gfx *gfx, s32 room_index)
 {
     Vtx * ret;
+#ifndef __sgi
+    u32 operand;
+#endif
 
 #ifdef __sgi
     while (gfx->dma.cmd != G_VTX )
@@ -207,21 +219,46 @@ Vtx *lightFindVertexBaseForTri(Gfx *gfx, s32 room_index)
     }
 
     ret = gfx->dma.addr;
+
+    if (((s32) ret & 0xFF000000) == 0x0E000000)
+    {
+        ret = (s32)g_BgRoomInfo[room_index].vertices + ((s32) ret & 0xFFFFFF);
+    }
 #else
     /* B-115: opcode is the top byte of the native-order word; the operand is
-     * the second word's value. */
+     * the second word's value.
+     *
+     * The operand is a 32-BIT WIRE VALUE, carried in a pointer-width field.
+     * ucode05.txt ("Display Lists and Object Generation/ucode05.txt", the
+     * "04 rsp_uc05_vertex" entry, --RARE vtx--) gives the lower word as
+     * 0f000000 segment / 00ffffff offset in point table, so the operand is
+     * resolved ARITHMETICALLY against the room's vertex base and never cast
+     * through a host pointer: the cartridge's `(s32)vertices + offset`
+     * truncates a host pointer on a 64-bit build, which is a wrong base
+     * wherever the heap sits above 2GB. Keeping the offset in u32 and adding
+     * it to the real pointer is the same address at every host width.
+     *
+     * The non-segment arm returns the operand as the original does - a bare
+     * address the list carried itself. Nothing in a room list takes it:
+     * measured on the Bunker 2 room-13 fixture list, the vertex command
+     * carries 0e0006d0. */
     while (!SL_GOPIS(gfx, G_VTX))
     {
         gfx--;
     }
 
-    ret = (Vtx *) SL_GW1(gfx);
-#endif
+    operand = SL_GW1(gfx);
 
-    if (((s32) ret & 0xFF000000) == 0x0E000000) 
+    if ((operand & 0xFF000000u) == 0x0E000000u)
     {
-        ret = (s32)g_BgRoomInfo[room_index].vertices + ((s32) ret & 0xFFFFFF);
+        ret = (Vtx *) ((u8 *) g_BgRoomInfo[room_index].vertices
+                       + (operand & 0x00FFFFFFu));
     }
+    else
+    {
+        ret = (Vtx *) (uintptr_t) operand;
+    }
+#endif
 
     return ret;
 }

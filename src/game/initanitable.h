@@ -2,6 +2,9 @@
 #define _INITANITABLE_H_
 #include <ultra64.h>
 #include <assets/animationtable_data.h>
+#if defined(_WIN64)
+#include <stdint.h>
+#endif
 
 
 
@@ -28,7 +31,13 @@ extern struct animation_table_data* ptr_animation_table;
  * The index of each value corresponds to `enum ANIMATION`.
  * The value corresponds to (e.g. index=0) PTR_ANIM_idle (same as ANIM_DATA_idle)
 */
+#if defined(_WIN64)
+extern uintptr_t animation_table_ptrs1[];
+struct ModelAnimation *sl_anim_from_offset(uintptr_t offset);
+struct ModelAnimation *sl_anim_resolve(const void *pointer);
+#else
 extern s32 animation_table_ptrs1[];
+#endif
 
 /**
  * Contains offsets into ptr_animation_table for object/vehicle animations.

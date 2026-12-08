@@ -23,6 +23,7 @@
 #include <bondgame.h>
 #include "bondview.h"
 #include "player.h"
+#include "model.h"
 
 /* shim side */
 extern void sl_sha1(const void *data, unsigned n, unsigned char out[20]);
@@ -69,7 +70,7 @@ static void pk64(u64 v) { pk32((u32) (v >> 32)); pk32((u32) v); }
 static void pkf(f32 v)  { union { f32 f; u32 u; } c; c.f = v; pk32(c.u); }
 
 static int sl_finite(f32 v) { union { f32 f; u32 u; } c; c.f = v; return (c.u & 0x7F800000u) != 0x7F800000u; }
-static int sl_ptr_ok(const void *p) { return p != NULL && (u32) p >= 0x10000u; }
+static int sl_ptr_ok(const void *p) { return p != NULL && (uintptr_t) p >= 0x10000u; }
 
 /* ---- globals hash: pack(">QiiiI") --------------------------------------- */
 static void sl_globals_hash(unsigned char out8[8])
@@ -177,6 +178,136 @@ static u32 sl_weapon_identity(PropRecord *w)
 }
 
 /* ---- one chr slot: _ENTITY_FIELDS order then the three coord3ds --------- */
+/* Opt-in copy of the bytes below, for a bounded tick interval and chr set
+ * (src/platform/sl_trace_chr.c, SL_TRACE_CHR*). The buffer is handed over
+ * read-only after packing and before hashing, so the hash is unchanged; with
+ * the capture off the call is one static test. sl_trace_chr_tick is the tick
+ * sl_state_capture is building. */
+extern int sl_trace_chr_wanted(unsigned long tick, unsigned chrnum);
+extern void sl_trace_chr_blob(unsigned long tick, unsigned long fc, unsigned chrnum,
+                              unsigned slot, const unsigned char *blob, unsigned n);
+static u32 sl_trace_chr_tick;
+
+/* ---- first-difference probe (SL_TRACE_CHR_PROBE), read-only -------------
+ * Packed into its own buffer, never sl_blob, so the hashed bytes cannot be
+ * touched; called after the hash is taken. Every value is a raw big-endian
+ * word; layouts are named in tools/windows/chrprobe.py (PLAYER1, CHR1) and
+ * any change here must change that table and the lengths in sl_trace_chr.c. */
+extern int sl_trace_chr_probe_tick(unsigned long tick);
+extern int sl_trace_chr_probe_wanted(unsigned long tick, unsigned chrnum);
+extern void sl_trace_chr_probe(unsigned long tick, unsigned long fc, unsigned id,
+                               unsigned slot, const unsigned char *payload, unsigned n);
+extern void sl_mouse_look_peek(int *active, float *yaw_deg, float *pitch_deg);
+
+static void sl_pr_w32(unsigned char *b, unsigned *n, u32 v)
+{
+    b[(*n)++] = (unsigned char) (v >> 24); b[(*n)++] = (unsigned char) (v >> 16);
+    b[(*n)++] = (unsigned char) (v >> 8);  b[(*n)++] = (unsigned char) v;
+}
+static void sl_pr_wf(unsigned char *b, unsigned *n, f32 v)
+{
+    union { f32 f; u32 u; } c;
+    c.f = v;
+    sl_pr_w32(b, n, c.u);
+}
+
+/* PLAYER1, 15 words: the applied view angles and their derived values as the
+ * player struct holds them at the end of the tick, Bond's position, and the
+ * linear mouse-look channel AS PUBLISHED at capture time (sl_move_channels.c
+ * sl_mouse_look_peek: the most recent poll's value, which live may be newer
+ * than the one this tick consumed; replay sets it from the .move record). */
+static void sl_probe_player(u32 tick)
+{
+    struct player *p = g_CurrentPlayer;
+    unsigned char b[64];
+    unsigned n = 0;
+    int ml_on = 0;
+    float ml_yaw = 0.0f, ml_pitch = 0.0f;
+
+    if (!sl_trace_chr_probe_tick((unsigned long) tick) || !sl_ptr_ok(p))
+        return;
+    sl_pr_wf(b, &n, p->vv_theta);
+    sl_pr_wf(b, &n, p->speedtheta);
+    sl_pr_wf(b, &n, p->vv_costheta);
+    sl_pr_wf(b, &n, p->vv_sintheta);
+    sl_pr_wf(b, &n, p->vv_verta);
+    sl_pr_wf(b, &n, p->vv_verta360);
+    sl_pr_wf(b, &n, p->speedverta);
+    sl_pr_wf(b, &n, p->vv_cosverta);
+    sl_pr_wf(b, &n, p->vv_sinverta);
+    sl_pr_wf(b, &n, p->pos.f[0]);
+    sl_pr_wf(b, &n, p->pos.f[1]);
+    sl_pr_wf(b, &n, p->pos.f[2]);
+    sl_mouse_look_peek(&ml_on, &ml_yaw, &ml_pitch);
+    sl_pr_w32(b, &n, (u32) (ml_on != 0));
+    sl_pr_wf(b, &n, ml_yaw);
+    sl_pr_wf(b, &n, ml_pitch);
+    sl_trace_chr_probe((unsigned long) tick, (unsigned long) (u32) currentFrameCounter,
+                       0xFFFFu, 0xFFFFu, b, n);
+}
+
+/* CHR1, 30 words: the prop position (what getsuboffset wrote at the end of the
+ * chr's update, and what the next chrUpdateAnim copies into prevpos), a flags
+ * word (bit 0: the root runtime data below was readable; bits 4-7: the four
+ * weapon sound slots field_160[0..1].ptr_SEbuffer1/2 are occupied - occupancy
+ * only, never the pointer), the model root's runtime data (struct
+ * modeldata_root, bondtypes.h: unk00/unk02 in one word, then ground, pos,
+ * subroty, unk18, unk1c, unk20, unk24, unk30, unk34, unk40, unk4c, unk58,
+ * unk5c; zero when bit 0 is clear), and field_178[0..1], the next shot-sound
+ * times. */
+static void sl_probe_chr(ChrRecord *c, u32 tick)
+{
+    unsigned char b[128];
+    unsigned n = 0;
+    struct modeldata_root *r = NULL;
+    Model *m = c->model;
+    PropRecord *pr = c->prop;
+    u32 flags = 0;
+    int i;
+
+    if (!sl_trace_chr_probe_wanted((unsigned long) tick, (unsigned) (u16) c->chrnum))
+        return;
+    if (sl_ptr_ok(m) && sl_ptr_ok(m->obj) && sl_ptr_ok(m->obj->RootNode)
+        && sl_ptr_ok(m->datas)
+        && (m->obj->RootNode->Opcode & 0xFF) == MODELNODE_OPCODE_HEADER) {
+        r = (struct modeldata_root *) modelGetNodeRwData(m, m->obj->RootNode);
+        if (!sl_ptr_ok(r))
+            r = NULL;
+    }
+    if (r != NULL) flags |= 1u;
+    for (i = 0; i < 2; i++) {
+        if (c->field_160[i].ptr_SEbuffer1 != NULL) flags |= 1u << (4 + 2 * i);
+        if (c->field_160[i].ptr_SEbuffer2 != NULL) flags |= 1u << (5 + 2 * i);
+    }
+    sl_pr_wf(b, &n, sl_ptr_ok(pr) ? pr->pos.f[0] : 0.0f);
+    sl_pr_wf(b, &n, sl_ptr_ok(pr) ? pr->pos.f[1] : 0.0f);
+    sl_pr_wf(b, &n, sl_ptr_ok(pr) ? pr->pos.f[2] : 0.0f);
+    sl_pr_w32(b, &n, flags);
+    if (r != NULL) {
+        sl_pr_w32(b, &n, ((u32) r->unk00 << 16) | ((u32) r->unk02 << 8));
+        sl_pr_wf(b, &n, r->ground);
+        sl_pr_wf(b, &n, r->pos.x); sl_pr_wf(b, &n, r->pos.y); sl_pr_wf(b, &n, r->pos.z);
+        sl_pr_wf(b, &n, r->subroty);
+        sl_pr_wf(b, &n, r->unk18);
+        sl_pr_w32(b, &n, r->unk1c);
+        sl_pr_wf(b, &n, r->unk20);
+        sl_pr_wf(b, &n, r->unk24.x); sl_pr_wf(b, &n, r->unk24.y); sl_pr_wf(b, &n, r->unk24.z);
+        sl_pr_wf(b, &n, r->unk30);
+        sl_pr_wf(b, &n, r->unk34.x); sl_pr_wf(b, &n, r->unk34.y); sl_pr_wf(b, &n, r->unk34.z);
+        sl_pr_wf(b, &n, r->unk40.x); sl_pr_wf(b, &n, r->unk40.y); sl_pr_wf(b, &n, r->unk40.z);
+        sl_pr_wf(b, &n, r->unk4c.x); sl_pr_wf(b, &n, r->unk4c.y); sl_pr_wf(b, &n, r->unk4c.z);
+        sl_pr_wf(b, &n, r->unk58);
+        sl_pr_wf(b, &n, r->unk5c);
+    } else {
+        for (i = 0; i < 24; i++)
+            sl_pr_w32(b, &n, 0u);
+    }
+    sl_pr_w32(b, &n, (u32) c->field_178[0]);
+    sl_pr_w32(b, &n, (u32) c->field_178[1]);
+    sl_trace_chr_probe((unsigned long) tick, (unsigned long) (u32) currentFrameCounter,
+                       (unsigned) (u16) c->chrnum, (unsigned) (c - g_ChrSlots), b, n);
+}
+
 static void sl_entity_hash(ChrRecord *c, unsigned char out8[8])
 {
     unsigned char d[20];
@@ -228,8 +359,14 @@ static void sl_entity_hash(ChrRecord *c, unsigned char out8[8])
     pkf(c->fallspeed.f[0]); pkf(c->fallspeed.f[1]); pkf(c->fallspeed.f[2]);
     pkf(c->lastknowntargetpos.f[0]); pkf(c->lastknowntargetpos.f[1]);
     pkf(c->lastknowntargetpos.f[2]);
+    if (sl_trace_chr_wanted((unsigned long) sl_trace_chr_tick, (unsigned) (u16) c->chrnum))
+        sl_trace_chr_blob((unsigned long) sl_trace_chr_tick,
+                          (unsigned long) (u32) currentFrameCounter,
+                          (unsigned) (u16) c->chrnum, (unsigned) (c - g_ChrSlots),
+                          sl_blob, sl_blob_n);
     sl_sha1(sl_blob, sl_blob_n, d);
     memcpy(out8, d, 8);
+    sl_probe_chr(c, sl_trace_chr_tick);
 }
 
 /* ---- world props digest: tail-to-head, exactly the schema's walk -------- */
@@ -368,6 +505,7 @@ void sl_state_capture(u32 tick)
     int n = 0, i, j;
     s32 slot;
 
+    sl_trace_chr_tick = tick;
     sl_detail_active = (sl_env_s32("SL_TRACE_DETAIL", -1) == (long) tick);
     /* SL_TRACE_DETAIL=-4: the controller sample the game consumed this frame.
      * g_ContData (src/joy.c) has no header; the layout is samples[20] of 24
@@ -402,6 +540,7 @@ void sl_state_capture(u32 tick)
 
     sl_globals_hash(gh);
     sl_player_hash(ph);
+    sl_probe_player(tick);
 
     if (sl_ptr_ok(g_ChrSlots) && g_NumChrSlots > 0 && g_NumChrSlots <= 256) {
         for (slot = 0; slot < g_NumChrSlots && n < SL_MAX_ENTS - 2; slot++) {

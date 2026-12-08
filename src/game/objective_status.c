@@ -7,6 +7,7 @@
 #include "PR/os.h"
 #include "str.h"
 #include "bondview.h"
+#include "loadobjectmodel.h"
 
 //Public variables - move to header
 // bss
@@ -176,7 +177,7 @@ OBJECTIVESTATUS get_status_of_objective(s32 objectiveNum) //#MATCH
         else
         {
             // for each objective in objectives
-            for (objective = &objective_ptrs[objectiveNum]->id; objective->type != PROPDEF_OBJECTIVE_END; objective = sizepropdef(objective) + (PropDefHeaderRecord *)objective)
+            for (objective = &objective_ptrs[objectiveNum]->id; objective->type != PROPDEF_OBJECTIVE_END; objective = (MissionObjectiveRecord *) setupPropNext((PropDefHeaderRecord *) objective))
             {
                 {
                     currentstatus = OBJECTIVESTATUS_COMPLETE;

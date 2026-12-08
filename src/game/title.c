@@ -13,6 +13,7 @@
 #include "chr.h"
 #include "chr_b.h"
 #include "chrobjdata.h"
+#include "dyn.h"
 #include "image.h"
 #include "initanitable.h"
 #include "math.h"
@@ -35,7 +36,7 @@ extern signed short sins(unsigned short x);
 
 // bss
 //CODE.bss:80069550
-s32 barrelDisplayListPtr;
+SL_HOST_ADDR barrelDisplayListPtr;
 //CODE.bss:80069554
 Gfx *gunbarrelgfxListPointer;
 //CODE.bss:80069558
@@ -63,11 +64,11 @@ f32 titleTransitionY;
 //CODE.bss:80069584
 s16 word_CODE_bss_80069584;
 //CODE.bss:80069588
-s32 dword_CODE_bss_80069588;
+SL_HOST_ADDR dword_CODE_bss_80069588;
 //CODE.bss:8006958C
-s32 dword_CODE_bss_8006958C;
+SL_HOST_ADDR dword_CODE_bss_8006958C;
 //CODE.bss:80069590
-s32 virtualaddress;
+SL_HOST_ADDR virtualaddress;
 
 /**
  * Address 80069594
@@ -220,7 +221,13 @@ Gfx *sub_GAME_7F007F30(Gfx *gdl, s32 count, Mtxf *matrix)
 
             if (gunbarrelTimer == BOND_EYE_ANIM_START)
             {
+#ifdef __sgi
                 modelSetAnimation(chrModelInstance, (struct ModelAnimation *) ((s32) &ANIM_DATA_bond_eye_fire + (s32) &ptr_animation_table->data), 0, 2.0f, 0.910000026f, 16.0f);
+#else
+                /* ANIM_DATA_bond_eye_fire is an absolute offset into the
+                 * table; the table itself is a heap address of any width */
+                modelSetAnimation(chrModelInstance, (struct ModelAnimation *) &ptr_animation_table->data[(uintptr_t) &ANIM_DATA_bond_eye_fire], 0, 2.0f, 0.910000026f, 16.0f);
+#endif
             }
 
             if (gunbarrelTimer == BOND_EYE_ANIM_SPEEDUP)
@@ -407,7 +414,7 @@ Gfx *load_display_rare_logo(Gfx *gdl, s32 arg1, s32 arg2, s32 arg3, s32 arg4) {
 extern void *_rarewarelogoSegmentRomStart;
 extern void *_rarewarelogoSegmentStart;
 extern void *_rarewarelogoSegmentEnd; 
-void setupRarewareLogoData(s32 address, s32 size) {
+void setupRarewareLogoData(SL_HOST_ADDR address, s32 size) {
     gunbarrel_mode = 0;
     g_TitleX = 880.0f;
     D_8002A89C = -40.0f;
@@ -489,6 +496,9 @@ void initializeGunBarrelIntro(u8 *gfxBuffer, s32 bufferSize)
     struct texpool texturePool;
     s32 temp_t9;
     s32 startframe;
+    /* sub_GAME_7F01BFF8 emits 31 commands for 30 vertices. Reserve 32
+     * complete Gfx slots: host commands occupy 16 bytes on Win64. */
+    const s32 gunbarrelGdlBytes = 32 * sizeof(Gfx);
     
     gunbarrel_mode = 2;
     
@@ -506,8 +516,8 @@ void initializeGunBarrelIntro(u8 *gfxBuffer, s32 bufferSize)
     createGunbarrelRenderHole(barrelDisplayListPtr, 0x1E);
     
     gunbarrelgfxListPointer = (Gfx*)gfxBuffer;
-    bufferSize -= 0x100;
-    gfxBuffer += 0x100;
+    bufferSize -= gunbarrelGdlBytes;
+    gfxBuffer += gunbarrelGdlBytes;
     
 #ifdef __sgi
     sub_GAME_7F01BFF8(gunbarrelgfxListPointer, barrelDisplayListPtr + 0x80000000, 0x1E);
@@ -583,7 +593,17 @@ void initializeGunBarrelIntro(u8 *gfxBuffer, s32 bufferSize)
     modelSetAnimPlaySpeed(chrModelInstance, S_7F008E80_ANIM_SPEED, 0.0f);
 #undef S_7F008E80_ANIM_SPEED
     
+#ifdef __sgi
     animation = (struct ModelAnimation*)((s32)ptr_animation_table + (s32)&ANIM_DATA_bond_eye_walk);
+#elif defined(_WIN64)
+    /* unk04 is read here, before modelSetAnimation. The Win64 table keeps its
+     * big-endian 20-byte headers (initanitable.c), so the frame count comes
+     * from the decoded record, as chraction.c's unk04 reads do; the raw
+     * header would give it byte-reversed. */
+    animation = sl_anim_from_offset((uintptr_t) &ANIM_DATA_bond_eye_walk);
+#else
+    animation = (struct ModelAnimation *) &ptr_animation_table->data[(uintptr_t) &ANIM_DATA_bond_eye_walk];
+#endif
     startframe = animation->unk04 - 0x44;
     while (startframe < 0)
     {

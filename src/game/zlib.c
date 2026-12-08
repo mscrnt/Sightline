@@ -2,6 +2,9 @@
 #include "zlib.h"
 #include "include/string.h"
 #include "include/bstring.h"
+#ifdef _WIN64
+#include <stdint.h>
+#endif
 
 /* this file comes from gzip (1.2.4, 1993-08-20 release), but 
  * inflate.c placed in public domain by Mark Adler */
@@ -33,6 +36,18 @@ u32 rz_bb;
 u32 rz_bk;
 //bss:8008D36C
 u32 rz_hufts;
+
+#ifdef _WIN64
+/* The source stream may share a decompression arena with the output.  The
+ * unread-input guard must compare full host addresses: narrowing either
+ * pointer to s32 makes unrelated Win64 buffers appear to overlap. */
+static s32 sl_zlib_overlaps_unread_input(const u8 *dst)
+{
+    uintptr_t output = (uintptr_t)dst;
+    uintptr_t unread = (uintptr_t)&rz_inbuf[rz_inptr];
+    return output >= unread && output - unread < WSIZE;
+}
+#endif
 
 
 //.data
@@ -207,6 +222,11 @@ s32 zlib_huft_build(u32 *b, u32 n, u32 s, u16 *d, u8 *e, struct huft **t, s32 *m
 				z = 1 << j;             /* table entries for j-bit table */
 
 				/* allocate and link in new table */
+#ifndef __sgi
+				if (rz_hufts > SL_RZIP_HUFT_ENTRIES ||
+				    z + 1 > SL_RZIP_HUFT_ENTRIES - rz_hufts)
+					return 3;
+#endif
 				q = &rz_hlist[rz_hufts];
 
 				rz_hufts += z + 1;         /* track memory usage */
@@ -309,6 +329,10 @@ s32 zlib_inflate_codes(struct huft *tl, struct huft *td, s32 bl, s32 bd)
 
         if (e == 16)                /* then it's a literal */
         {
+#ifdef _WIN64
+            if (sl_zlib_overlaps_unread_input(&rz_outbuf[w]))
+                while (1) {}
+#else
             if ((u32)(s32)&rz_outbuf[w] >= (u32)(s32)&rz_inbuf[rz_inptr])
             {
                 if ((u32)((s32)&rz_outbuf[w] - (s32)&rz_inbuf[rz_inptr]) < WSIZE)
@@ -316,6 +340,7 @@ s32 zlib_inflate_codes(struct huft *tl, struct huft *td, s32 bl, s32 bd)
                     while(1){}              
                 }
             }
+#endif
             
             rz_outbuf[w++] = (u8)t->v.n;
         }
@@ -359,6 +384,10 @@ s32 zlib_inflate_codes(struct huft *tl, struct huft *td, s32 bl, s32 bd)
                 
                 if (w - d >= e)         /* (this test assumes unsigned comparison) */
                 {
+#ifdef _WIN64
+                    if (sl_zlib_overlaps_unread_input(&rz_outbuf[w+e-1]))
+                        while (1) {}
+#else
                     if ((u32)(s32)&rz_outbuf[w+e-1] >= (u32)(s32)&rz_inbuf[rz_inptr])
                     {
                         if ((u32)((s32)&rz_outbuf[w+e-1] - (s32)&rz_inbuf[rz_inptr]) < WSIZE)
@@ -366,6 +395,7 @@ s32 zlib_inflate_codes(struct huft *tl, struct huft *td, s32 bl, s32 bd)
                             while(1){}              
                         }
                     }
+#endif
 
                     memcpy(&rz_outbuf[w], &rz_outbuf[d], e);
                     w += e;
@@ -375,6 +405,10 @@ s32 zlib_inflate_codes(struct huft *tl, struct huft *td, s32 bl, s32 bd)
                 {
                     do
                     {
+#ifdef _WIN64
+                        if (sl_zlib_overlaps_unread_input(&rz_outbuf[w]))
+                            while (1) {}
+#else
                         if ((u32)(s32)&rz_outbuf[w] >= (u32)(s32)&rz_inbuf[rz_inptr])
                         {
                             if ((u32)((s32)&rz_outbuf[w] - (s32)&rz_inbuf[rz_inptr]) < WSIZE)
@@ -382,6 +416,7 @@ s32 zlib_inflate_codes(struct huft *tl, struct huft *td, s32 bl, s32 bd)
                                 while(1){}              
                             }
                         }
+#endif
 
                         rz_outbuf[w++] = rz_outbuf[d++];
                     } while (--e);
@@ -435,7 +470,10 @@ s32 zlib_inflate_stored(void)
 	while (n--)
     {
 		NEEDBITS(8)
-        
+#ifdef _WIN64
+        if (sl_zlib_overlaps_unread_input(&rz_outbuf[w]))
+            while (1) {}
+#else
         if ((u32)(s32)&rz_outbuf[w] >= (u32)(s32)&rz_inbuf[rz_inptr])
         {
             if ((u32)((s32)&rz_outbuf[w] - (s32)&rz_inbuf[rz_inptr]) < WSIZE)
@@ -443,7 +481,7 @@ s32 zlib_inflate_stored(void)
                 while(1){}              
             }
         }
-        
+#endif
         rz_outbuf[w++] = (u8)b;
         
         DUMPBITS(8)
@@ -485,7 +523,8 @@ s32 zlib_inflate_fixed(void)
 
 	bl = 7;
 
-	zlib_huft_build(l, 288, 257, rz_cplens, rz_cplext, &tl, &bl);
+	if (zlib_huft_build(l, 288, 257, rz_cplens, rz_cplext, &tl, &bl) == 3)
+		return 3;
 
 	/* set up distance table */
 	for (i = 0; i < 30; i++) {
@@ -495,7 +534,8 @@ s32 zlib_inflate_fixed(void)
 	bd = 5;
 
 	/* decompress until an end-of-block code */
-	zlib_huft_build(l, 30, 0, rz_cpdist, rz_cpdext, &td, &bd);
+	if (zlib_huft_build(l, 30, 0, rz_cpdist, rz_cpdext, &td, &bd) == 3)
+		return 3;
 
 	zlib_inflate_codes(tl, td, bl, bd);
 
@@ -552,7 +592,8 @@ s32 zlib_inflate_dynamic(void)
 	/* build decoding table for trees--single level, 7 bit lookup */
 	bl = 7;
 
-	zlib_huft_build(ll, 19, 19, NULL, NULL, &tl, &bl);
+	if (zlib_huft_build(ll, 19, 19, NULL, NULL, &tl, &bl) == 3)
+		return 3;
 
 	/* read in literal and distance code lengths */
 	n = nl + nd;
@@ -606,11 +647,13 @@ s32 zlib_inflate_dynamic(void)
 	/* build the decoding tables for literal/length and distance codes */
 	bl = rz_lbits;
 
-	zlib_huft_build(ll, nl, 257, rz_cplens, rz_cplext, &tl, &bl);
+	if (zlib_huft_build(ll, nl, 257, rz_cplens, rz_cplext, &tl, &bl) == 3)
+		return 3;
 
 	bd = rz_dbits;
 
-	zlib_huft_build(ll + nl, nd, 0, rz_cpdist, rz_cpdext, &td, &bd);
+	if (zlib_huft_build(ll + nl, nd, 0, rz_cpdist, rz_cpdext, &td, &bd) == 3)
+		return 3;
 
 	/* decompress until an end-of-block code */
 	zlib_inflate_codes(tl, td, bl, bd);

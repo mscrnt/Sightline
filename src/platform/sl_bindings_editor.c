@@ -20,13 +20,22 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Editor order: what a player expects to read top to bottom. */
+/* Editor order: what a player expects to read top to bottom.
+ *
+ * WEAPON WHEEL is listed with the other weapon rows and is listed
+ * UNCONDITIONALLY, not only while the WEAPON WHEEL setting is on. A row that
+ * appears and disappears with a setting would move every row below it and
+ * change the list length under both shells' cursors and scroll windows, and
+ * a player cannot rebind a control they cannot see - including to find out
+ * which control the feature would take. With the setting off the row is
+ * still honest: it says what opens the ring, and nothing consumes it. */
 static const unsigned char g_order[] = {
     SL_ACT_MOVE_FORWARD, SL_ACT_MOVE_BACK, SL_ACT_STRAFE_LEFT, SL_ACT_STRAFE_RIGHT,
     SL_ACT_FIRE, SL_ACT_AIM,
     SL_ACT_INTERACT, SL_ACT_RELOAD, SL_ACT_CROUCH, SL_ACT_SPRINT,
     SL_ACT_WEAPON_PREVIOUS, SL_ACT_WEAPON_NEXT,
     SL_ACT_ZOOM_IN, SL_ACT_ZOOM_OUT,
+    SL_ACT_WEAPON_WHEEL,
     SL_ACT_PRESENTATION_CYCLE            /* #47: last, below the gameplay rows */
 };
 #define N_ORDER ((int) (sizeof g_order / sizeof g_order[0]))

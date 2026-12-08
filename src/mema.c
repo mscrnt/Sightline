@@ -36,10 +36,32 @@
 #define ALLOCATIONS_LENGTH 509
 #endif
 
+#ifndef __sgi
+/* Prints and ends the process (src/platform/sl_ultra_shim.c). */
+extern void sl_fatalf(const char *fmt, unsigned v);
+#endif
+
+/* NATIVE ADDRESS WIDTH. On the cartridge a free space's address is a 32-bit
+ * KSEG0 address held in an s32, and mema orders addresses as unsigned (the
+ * u32 locals and casts below): the end markers' 0xffffffff sorts after every
+ * real address, and 0 marks an empty slot. Natively the address is a host
+ * pointer, so it is held as uintptr_t: the same unsigned order at the
+ * pointer's width, with the end markers all ones (MEMA_END), which `== -1`
+ * still matches. Sizes stay 32-bit. Through 32 bits a heap above 4 GB lost
+ * its upper half here: a region at 0x200000000 became 0, the empty-slot
+ * value, and every memaAlloc failed. */
+#ifdef __sgi
 typedef struct memaspace {
     s32 addr;
     u32 size;
 } memaspace;
+#else
+#define MEMA_END (~(uintptr_t) 0)
+typedef struct memaspace {
+    uintptr_t addr;
+    u32 size;
+} memaspace;
+#endif
 
 /**
  * This structure contains dummy entries before and after the spaces array.
@@ -57,14 +79,22 @@ struct memaheap {
 	struct memaspace end2;
 };
 
+#ifdef __sgi
 s32 g_MemaHeapStart;
+#else
+uintptr_t g_MemaHeapStart;
+#endif
 s32 g_MemaHeapSize;
 struct memaheap g_MemoryAllocations;
 void *g_MemoryAllocationDebugData = NULL;
 
 // Swap two allocations.
 void memaSwap(memaspace *a, memaspace *b) {
+#ifdef __sgi
     u32 tempaddr = a->addr;
+#else
+    uintptr_t tempaddr = a->addr;
+#endif
     u32 tempsize = a->size;
     a->addr = b->addr;
     a->size = b->size;
@@ -88,7 +118,11 @@ s32 memaDefragPass(struct memaheap *heap) {
 	struct memaspace *curr = &heap->spaces[0];
 	struct memaspace *last = &heap->spaces[ALLOCATIONS_LENGTH - 2];
 
+#ifdef __sgi
     u32 addr = 0;
+#else
+    uintptr_t addr = 0;
+#endif
     while (curr <= last) {
         if (curr->size != 0) {
             if (curr->addr < addr) {
@@ -138,7 +172,11 @@ memaspace *memaSearch(struct memaheap *heap)
                 return curr;
             }
 
+#ifdef __sgi
             if ((u32)curr[1].addr < (u32)curr[0].addr) {
+#else
+            if (curr[1].addr < curr[0].addr) {
+#endif
                 memaSwap(&curr[0], &curr[1]);
             }
 
@@ -175,14 +213,38 @@ memaspace *memaSearch(struct memaheap *heap)
     return best;
 }
 
+#ifdef __sgi
 void _memaFree(s32 addr, s32 size)
+#else
+void _memaFree(uintptr_t addr, s32 size)
+#endif
 {
     // Choose an index in the spaces array which we'll mark a space as free,
 	// based on how far into the heap the allocation is. This is a rough
 	// estimate and doesn't need to be any particular index, but the defrag
 	// function tries to order the spaces by address so the closer we get to it
 	// the less work the defrag function will have to do should it be called.
+#ifdef __sgi
     s32 index = ((addr - g_MemaHeapStart) * (ALLOCATIONS_LENGTH-1)) / g_MemaHeapSize;
+#else
+    /* The cartridge forms offset * (ALLOCATIONS_LENGTH-1), offset * 508 on
+     * this version, as an s32. That overflows once the offset passes
+     * 0x408103 (2^31 / 508) and the index goes negative: in a
+     * 16 MB region a free at 0x410000 indexed spaces[-127], before the table
+     * (tools/windows/test-mema.ps1, large-low). The stage regions are -ma KB
+     * from boss.c's memallocstringtable, at most 400 KB, where the product
+     * stays below 2^31; there the 64-bit product below gives the same index.
+     * An address outside the region has no slot: the cartridge would index
+     * past one end of the table, so the process stops instead. */
+    uintptr_t offset = addr - g_MemaHeapStart;
+    s32 index;
+
+    if (offset >= (u32) g_MemaHeapSize) {
+        sl_fatalf("sightline native: mema free outside its region (offset %u)\n",
+                  (unsigned) offset);
+    }
+    index = (s32) (((u64) offset * (ALLOCATIONS_LENGTH-1)) / (u32) g_MemaHeapSize);
+#endif
     struct memaspace *curr = &g_MemoryAllocations.spaces[index];
 
     // If the entry is taken, keep moving forward until a zero is found.
@@ -227,10 +289,17 @@ void memaReset(void *heapaddr, u32 heapsize)
 	g_MemoryAllocations.start.addr = 0;
 	g_MemoryAllocations.start.size = 0;
 
+#ifdef __sgi
 	g_MemoryAllocations.end1.addr = 0xffffffff;
 	g_MemoryAllocations.end1.size = 0;
 	g_MemoryAllocations.end2.addr = 0xffffffff;
 	g_MemoryAllocations.end2.size = 0xffffffff;
+#else
+	g_MemoryAllocations.end1.addr = MEMA_END;
+	g_MemoryAllocations.end1.size = 0;
+	g_MemoryAllocations.end2.addr = MEMA_END;
+	g_MemoryAllocations.end2.size = 0xffffffff;
+#endif
 
 	for (space = &g_MemoryAllocations.spaces[0]; space <= &g_MemoryAllocations.spaces[ALLOCATIONS_LENGTH - 2]; space++) {
 		space->addr = 0;
@@ -252,7 +321,11 @@ void memaSingleDefragPass(void)
 // large enough. If this also fails, then do 8 merge iterations and then look through
 // entire buffer again. If successful, return the address to the freed memory, otherwise 0.
 void *memaAlloc(u32 amount) {
+#ifdef __sgi
     s32 addr;
+#else
+    uintptr_t addr;
+#endif
     u32 diff;
     s32 i;
 
@@ -271,7 +344,11 @@ void *memaAlloc(u32 amount) {
             continue;
         }
 
+#ifdef __sgi
         if (curr->addr == 0xffffffff) {
+#else
+        if (curr->addr == MEMA_END) {
+#endif
             break;
         }
 
@@ -291,7 +368,11 @@ void *memaAlloc(u32 amount) {
             curr++;
         }
 
+#ifdef __sgi
         if (curr->addr == 0xffffffff) {
+#else
+        if (curr->addr == MEMA_END) {
+#endif
             for (i = 0; i < 8; i++) {
                 memaDefragPass(&g_MemoryAllocations);
             }
@@ -302,7 +383,11 @@ void *memaAlloc(u32 amount) {
                 curr++;
             }
 
+#ifdef __sgi
             if (curr->addr == 0xffffffff) {
+#else
+            if (curr->addr == MEMA_END) {
+#endif
                 return NULL;
             }
         }
@@ -323,10 +408,18 @@ void *memaAlloc(u32 amount) {
 
 // Find the memaspace of the given address and reduce its size by the given
 // amount. If successful, return the same address, otherwise 0.
+#ifdef __sgi
 s32 memaGrow(u32 addr, u32 amount)
+#else
+uintptr_t memaGrow(uintptr_t addr, u32 amount)
+#endif
 {
     u32        size = 0;
+#ifdef __sgi
     s32        new_addr;
+#else
+    uintptr_t  new_addr;
+#endif
     memaspace *curr;
     short      __unused_1 = addr + 3;
     u32        __unused_2;
@@ -502,7 +595,11 @@ void memaDumpPrePostMerge(void) {
     memaDump();
 }
 
+#ifdef __sgi
 void mema7000A2F8(void (*func)(u32, memaspace*)) {
+#else
+void mema7000A2F8(void (*func)(uintptr_t, memaspace*)) {
+#endif
     memaspace *curr = &g_MemoryAllocations.spaces[0];
     while (curr->addr != -1) {
         func((curr->addr + curr->size), curr);
@@ -544,7 +641,11 @@ s32 memaGetLongestFree(void)
  * 
  * US address 7000A3DC.
 */
+#ifdef __sgi
 s32 memaRealloc(s32 addr, u32 oldsize, u32 newsize)
+#else
+s32 memaRealloc(uintptr_t addr, u32 oldsize, u32 newsize)
+#endif
 {
     if ((newsize > oldsize))
     {
@@ -578,7 +679,11 @@ s32 memaRealloc(s32 addr, u32 oldsize, u32 newsize)
 
     if ((oldsize > newsize))
     {
+#ifdef __sgi
         memaFree(addr + newsize, oldsize - newsize);
+#else
+        memaFree((void *) (addr + newsize), oldsize - newsize);
+#endif
     }
     
 	return 1;

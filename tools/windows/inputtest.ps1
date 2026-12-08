@@ -14,26 +14,31 @@
     pointer, no compositor - which is the point, because every attempt to drive
     this path with a real pointer has produced contradictory readings.
 
-    IT EXITS 1 ON A CLEAN TREE TODAY, and that is a finding rather than a
-    breakage in this script. tools/native/inputtest.c was last updated at
-    fbcc3a48; src/platform/sl_input.c has three commits after it, two of which
-    changed behaviour the harness pins - the per-platform mouse sign default
+    It exits 0 when every case and the main run pass, and non-zero when any
+    of them fails. B-096 (docs/backlog.md), the long-standing set of failures
+    in the main run, is RESOLVED as of 2026-12-03; see the end of this history.
+
+    HISTORY. From 2026-09-06 until 2026-12-03 the script exited 1 on a clean
+    tree, and that was a finding rather than a breakage in this script.
+    tools/native/inputtest.c had last been updated at fbcc3a48;
+    src/platform/sl_input.c had three commits after it, two of which changed
+    behaviour the harness pinned - the per-platform mouse sign default
     (7936cbd0, B-071) and the removal of the mouse-becomes-the-stick aim
-    routing (911603cc). 14 of 80 checks fail for those two reasons, all of them
-    in the gameplay mouse-look sections. Making them match the binary's current
-    output would be a re-baseline of a playtest-validated hand measurement, which
-    project rule 1 says is its own commit touching nothing else.
-    Recorded as B-096 in docs/backlog.md. 2026-09-17 (#38): the harness links
+    routing (911603cc). 14 of 80 checks failed for those two reasons, all of
+    them in the gameplay mouse-look sections. Making them match the binary's
+    output then would have been a re-baseline of a playtest-validated hand
+    measurement, which is its own commit touching nothing else.
+    Recorded as B-096 in docs/backlog.md. 2026-09-17 (#38): the harness linked
     again (two link stubs it had rotted past) and gained the native action
-    section, 12 checks, all passing; the pre-existing failures are unchanged
-    in kind (22 of 117 now: the 14 above plus the 8 watch-stick checks that
-    predate SL_WATCH_STICK = 70, 76e9404e). 2026-09-18 (#42): the SPRINT
+    section, 12 checks, all passing; the pre-existing failures were unchanged
+    in kind (22 of 117 then: the 14 above plus the 8 watch-stick checks that
+    predated SL_WATCH_STICK = 70, 76e9404e). 2026-09-18 (#42): the SPRINT
     section, 8 checks, all passing; 22 of 125 pre-existing. 2026-09-18 (#46
     playtest): the INVERT MOUSE Y precedence cases - SL_MOUSE_INVERT
     against an ACTIVE store (the config governs, the env is ignored, the
     setter writes, the consumer's sign follows the state) and an INACTIVE
     one (the env seeds) - run as two extra PROCESSES before the main run,
-    9 + 5 checks, all passing; the main run stays 225 with the 22 above.
+    9 + 5 checks, all passing; the main run stayed 225 with the 22 above.
     2026-09-19 (#50): the MOUSE SENSITIVITY / SCOPED SENSITIVITY case
     (mouse-sens) runs as a third process - the default identity against the
     cc3a418a measurement, the step grid and clamps, lower / higher, the
@@ -41,8 +46,8 @@
     the watch pointer and the pad sticks unaffected. 2026-09-20 (#63 round
     6): the modern-pad case grew from 96 to 124 checks (the d-pad's four
     registry sources, the bumpers' scope-aware cycle and its stale rule,
-    the held zoom level, the re-seeded presets); the main run is 219 with
-    the same 22 B-096 failures (the wheel-onto-INTERACT case became two).
+    the held zoom level, the re-seeded presets); the main run was then 219
+    with the same 22 B-096 failures (the wheel-onto-INTERACT case became two).
     2026-09-20 (#51): the CONTROLLER TUNING cases (pad-tune, and pad-tune-
     invert with SL_LOOK_INVERT=1) run as two more processes - the default
     identity against the 04b92554 transfer table, the look sensitivity and
@@ -51,6 +56,17 @@
     process - the HOLD identity against the 68fd4d1e table, the CROUCH and
     SPRINT toggle latches, the menu / watch isolation, the mode change, the
     resets, the remap and the negatives.
+    2026-12-03: B-096 RESOLVED. The harness's assertions were rewritten
+    against the current contracts, with no game source changed (the details
+    are in B-096, docs/backlog.md):
+      - the per-host mouse sign pair (B-071);
+      - map_kbm's one look path with the N64 stick neutral;
+      - the per-menu stick magnitudes;
+      - the WEAPON WHEEL sources.
+    Measured on the working tree before it was committed:
+      - the main run was 258 checks, 0 failed, and the script exited 0;
+      - with the pad-wheel case added, all nine processes passed, pad-wheel
+        at 117 checks.
 
     Having no Windows runner is exactly why that rot went unnoticed, which is
     the case for this script existing rather than against it.
@@ -110,6 +126,24 @@ $SDL_CFLAGS += '-DSDL_MAIN_HANDLED'
 New-Item -ItemType Directory -Force -Path $OUT | Out-Null
 $exe = Join-Path $OUT 'inputtest.exe'
 
+# The harness restates the weapon wheel's three slot tables because
+# src/native/sl_weapon_wheel.c needs the game and is not linked. Refuse to
+# build if the restatement has drifted from the production initialisers.
+function Get-WheelTable([string]$text, [string]$name) {
+    $m = [regex]::Match($text, [regex]::Escape($name) + '\[SL_WHEEL_SLOTS\]\s*=\s*\{(.*?)\};', 'Singleline')
+    if (-not $m.Success) { return $null }
+    return (($m.Groups[1].Value -replace '/\*.*?\*/', '') -replace '\s+', '')
+}
+$prodText = Get-Content -Raw -LiteralPath (Join-Path $repo 'src\native\sl_weapon_wheel.c')
+$stubText = Get-Content -Raw -LiteralPath (Join-Path $repo 'tools\native\inputtest.c')
+foreach ($t in @('sl_wheel_slot_class', 'sl_wheel_slot_quick', 'sl_wheel_slot_hand_of')) {
+    $p = Get-WheelTable $prodText $t
+    $s = Get-WheelTable $stubText $t
+    if ($null -eq $p -or $null -eq $s -or $p -ne $s) {
+        throw "inputtest.ps1: the harness's $t differs from src/native/sl_weapon_wheel.c (production '$p', harness '$s')"
+    }
+}
+
 $savedPath = $env:PATH
 $savedCwd  = (Get-Location).Path
 try {
@@ -131,14 +165,14 @@ try {
              'tools/native/inputtest.c', 'src/platform/sl_input.c',
              'src/platform/sl_action.c', 'src/platform/sl_bindings.c',
              'src/platform/sl_bindings_editor.c', 'src/platform/sl_settings.c',
-             $strObj) + $SDL_CFLAGS)
+             'src/gfx/sl_wheel_objlayout.c', $strObj) + $SDL_CFLAGS)
     if ($LASTEXITCODE -ne 0) { throw "inputtest.ps1: compile failed (exit $LASTEXITCODE)" }
     # The INVERT MOUSE Y precedence cases run in their OWN processes first
     # (the settings store is a once-only singleton and read_env runs once per
     # process): a failure there is the exit code; the main run follows either
-    # way so its 22 pre-existing B-096 failures stay visible and unchanged.
+    # way, so a failure in either place stays visible in the output.
     $rcCases = 0
-    foreach ($case in @('mouse-invert-store', 'mouse-invert-nostore', 'mouse-sens', 'modern-pad', 'pad-tune', 'pad-tune-invert', 'hold-toggle')) {
+    foreach ($case in @('mouse-invert-store', 'mouse-invert-nostore', 'mouse-sens', 'modern-pad', 'pad-tune', 'pad-tune-invert', 'hold-toggle', 'pad-wheel')) {
         $env:INPUTTEST_CASE = $case
         & $exe
         if ($LASTEXITCODE -ne 0) { $rcCases = $LASTEXITCODE }

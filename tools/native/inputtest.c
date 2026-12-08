@@ -111,6 +111,17 @@ static int    stub_pad_present;
 static Uint8  stub_padb[SDL_CONTROLLER_BUTTON_MAX];
 static Sint16 stub_pada[SDL_CONTROLLER_AXIS_MAX];
 static int    stub_pad_dummy;
+/* A SECOND synthetic pad (the controller weapon wheel's swap checks): absent
+ * unless a case sets stub_pad2_present, so every other case sees exactly the
+ * one pad it always did. Device index 0 is the first pad when it is present;
+ * the second takes the next index. Its own handle, instance id (8) and state
+ * arrays. */
+static int    stub_pad2_present;
+static Uint8  stub_pad2b[SDL_CONTROLLER_BUTTON_MAX];
+static Sint16 stub_pad2a[SDL_CONTROLLER_AXIS_MAX];
+static int    stub_pad2_dummy;
+static int stub_is_pad2(const void *g) { return g == (const void *) &stub_pad2_dummy; }
+static int stub_index_is_pad2(int i) { return !(stub_pad_present && i == 0); }
 /* The subsystem, once initialised, STAYS initialised whether or not a pad is
  * attached - as the real SDL does. It used to answer "not initialised" while
  * no pad was present, which made a removal poll return before the rescan
@@ -119,24 +130,51 @@ static int    stub_pad_dummy;
  * SDL_NumJoysticks / GetAttached report. */
 static int    stub_sdl_inited;
 int  SDL_InitSubSystem(Uint32 flags) { (void) flags; stub_sdl_inited = 1; return 0; }
-int  SDL_NumJoysticks(void) { return stub_pad_present ? 1 : 0; }
-SDL_bool SDL_IsGameController(int i) { (void) i; return stub_pad_present ? SDL_TRUE : SDL_FALSE; }
-SDL_GameController *SDL_GameControllerOpen(int i) { (void) i; return stub_pad_present ? (SDL_GameController *) &stub_pad_dummy : NULL; }
-const char *SDL_GameControllerName(SDL_GameController *g) { (void) g; return stub_pad_present ? "stub pad" : "none"; }
-SDL_bool SDL_GameControllerGetAttached(SDL_GameController *g) { (void) g; return stub_pad_present ? SDL_TRUE : SDL_FALSE; }
+int  SDL_NumJoysticks(void) { return (stub_pad_present ? 1 : 0) + (stub_pad2_present ? 1 : 0); }
+SDL_bool SDL_IsGameController(int i) { return i >= 0 && i < SDL_NumJoysticks() ? SDL_TRUE : SDL_FALSE; }
+SDL_GameController *SDL_GameControllerOpen(int i)
+{
+    if (i < 0 || i >= SDL_NumJoysticks()) return NULL;
+    return stub_index_is_pad2(i) ? (SDL_GameController *) &stub_pad2_dummy
+                                 : (SDL_GameController *) &stub_pad_dummy;
+}
+const char *SDL_GameControllerName(SDL_GameController *g)
+{ return stub_is_pad2(g) ? "stub pad 2" : (stub_pad_present ? "stub pad" : "none"); }
+SDL_bool SDL_GameControllerGetAttached(SDL_GameController *g)
+{ return (stub_is_pad2(g) ? stub_pad2_present : stub_pad_present) ? SDL_TRUE : SDL_FALSE; }
 Sint16 SDL_GameControllerGetAxis(SDL_GameController *g, SDL_GameControllerAxis a)
-{ (void) g; return (stub_pad_present && a >= 0 && a < SDL_CONTROLLER_AXIS_MAX) ? stub_pada[a] : 0; }
+{
+    if (a < 0 || a >= SDL_CONTROLLER_AXIS_MAX) return 0;
+    if (stub_is_pad2(g)) return stub_pad2_present ? stub_pad2a[a] : 0;
+    return stub_pad_present ? stub_pada[a] : 0;
+}
 Uint8 SDL_GameControllerGetButton(SDL_GameController *g, SDL_GameControllerButton b)
-{ (void) g; return (stub_pad_present && b >= 0 && b < SDL_CONTROLLER_BUTTON_MAX) ? stub_padb[b] : 0; }
+{
+    if (b < 0 || b >= SDL_CONTROLLER_BUTTON_MAX) return 0;
+    if (stub_is_pad2(g)) return stub_pad2_present ? stub_pad2b[b] : 0;
+    return stub_pad_present ? stub_padb[b] : 0;
+}
 void SDL_GameControllerClose(SDL_GameController *g) { (void) g; }
 /* Added by the multi-pad rescan (sl_input.c pad_rescan / read_pad). With no
  * pad present the list is empty and these are never reached with a device;
  * they exist so the link succeeds. Without them this harness had rotted out
  * of buildability against the shipping file it is supposed to be testing,
  * which is the one failure mode a link-the-real-thing test has. */
-SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int i) { (void) i; return stub_pad_present ? 7 : -1; }
-SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *g) { (void) g; return stub_pad_present ? (SDL_Joystick *) &stub_pad_dummy : NULL; }
-SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick *j) { (void) j; return stub_pad_present ? 7 : -1; }
+SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int i)
+{
+    if (i < 0 || i >= SDL_NumJoysticks()) return -1;
+    return stub_index_is_pad2(i) ? 8 : 7;
+}
+SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *g)
+{
+    if (stub_is_pad2(g)) return stub_pad2_present ? (SDL_Joystick *) &stub_pad2_dummy : NULL;
+    return stub_pad_present ? (SDL_Joystick *) &stub_pad_dummy : NULL;
+}
+SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick *j)
+{
+    if (stub_is_pad2(j)) return stub_pad2_present ? 8 : -1;
+    return stub_pad_present ? 7 : -1;
+}
 Uint32 SDL_WasInit(Uint32 flags) { return stub_sdl_inited ? flags : 0; }
 /* #63: SDL's controller-type verdict, the ONE input to the family
  * classification. The stub answers whatever the case set; the default is
@@ -197,10 +235,13 @@ static int ch_on, ch_walk, ch_strafe, ch_turn, ch_pitch;
 void sl_move_channels_set(int a, int w, int s, int t, int p)
 { ch_on = a; ch_walk = w; ch_strafe = s; ch_turn = t; ch_pitch = p; }
 
-/* The LINEAR mouse look channel. A LINK STUB and nothing more - the harness
- * captures it so the shipping sl_input.c resolves, and asserts nothing about
- * it here. Adding an assertion would be a re-baseline of the 14 known B-096
- * failures, which project rule 1 makes its own commit. */
+/* The LINEAR mouse look channel: the stub records each call so the shipping
+ * sl_input.c resolves and the cases can read what it published - the INVERT
+ * MOUSE Y, MOUSE SENSITIVITY / SCOPED SENSITIVITY and controller cases assert
+ * ml_on / ml_yaw / ml_pitch directly. History: when this stub was added, the
+ * main run carried the 14 B-096 failures, and asserting here was deferred
+ * because it would have been a re-baseline. B-096 was resolved 2026-12-03
+ * (docs/backlog.md). */
 static int ml_on; static float ml_yaw, ml_pitch;
 void sl_mouse_look_set(int a, float y, float p)
 { ml_on = a; ml_yaw = y; ml_pitch = p; }
@@ -297,6 +338,30 @@ static const char *st(void)
              out_b, out_x, out_y, ch_on, ch_walk, ch_strafe, ch_turn, ch_pitch);
     return buf;
 }
+
+/* THE HOST'S PHYSICAL-TO-SDL MOUSE CONVENTION, mirrored from sl_input.c's own
+ * per-host defaults (g_dx_sign / g_dy_sign, sl_input.c:510-515): +1/+1 under
+ * _WIN32 (stock SDL2's nominal +dx right, +dy down), -1/-1 elsewhere. Each arm
+ * carries its own host's evidence - docs/decisions/native-input-signs.md,
+ * "The physical-to-SDL sign is a PROPERTY OF THE HOST" (B-071). Until B-071
+ * the harness asserted -1/-1 unconditionally, which never held on Windows.
+ * PHYS_DX / PHYS_DY give the SDL delta a PHYSICAL motion produces here. */
+#ifdef _WIN32
+#define HOST_DX_SIGN 1
+#define HOST_DY_SIGN 1
+#else
+#define HOST_DX_SIGN (-1)
+#define HOST_DY_SIGN (-1)
+#endif
+#define PHYS_DX(p) ((p) * HOST_DX_SIGN)
+#define PHYS_DY(p) ((p) * HOST_DY_SIGN)
+static int sgn(int v) { return (v > 0) - (v < 0); }
+
+/* The game's menu modes as sl_input.c names them (sl_input.c:290-292); the
+ * harness's stub_menu feeds sl_game_menu_mode(). */
+#define H_MENU_NONE  0
+#define H_MENU_WATCH 1
+#define H_MENU_FRONT 2
 
 /* One poll with a single key held, in the given game context. */
 static void press(int scancode, int menu, int aim)
@@ -933,9 +998,10 @@ static int case_modern_pad(void)
     act_clear(); sl_input_live_wheel(-2); poll();
     ck(act_pulse[ACT_WNEXT] == 2 && act_pulse[ACT_ZOOMOUT] == 0, "wheel down x2 unscoped -> NEXT WEAPON x2 (unchanged)", st());
     act_clear();
-    /* Keys bound to the cycle keep today's behaviour: a level in either context. */
+    /* Number keys select their fixed class; they no longer pulse NEXT. */
     stub_scoped = 1; act_clear(); press(SDL_SCANCODE_2, 0, 0);
-    ck(act_pulse[ACT_WNEXT] == 1, "key 2 scoped -> NEXT WEAPON edge (keys are not contextual)", st());
+    ck(act_pulse[ACT_WNEXT] == 0,
+       "key 2 scoped does not trigger legacy NEXT WEAPON", st());
     stub_scoped = 0; reset(); poll(); act_clear();
     /* THE SCOPE-AWARE MECHANISM IS UNCHANGED - no preset uses it on a
      * bumper any more, but the SOURCE flag still carries it, so a player
@@ -2029,6 +2095,1657 @@ static int case_hold_toggle(void)
 #undef STEP
 }
 
+/* --------------------------------------------------------------------------
+ * the stub weapon wheel and pointer sidecar - added when sl_input.c gained
+ * the weapon wheel (dcb37365) and the harness stopped linking.
+ *
+ * The game-thread producer, src/native/sl_weapon_wheel.c, needs the game's
+ * structs and is not linked. Its read is stubbed exactly as it behaves before
+ * the game publishes anything - an all-zero snapshot, answer 1 - so the ring
+ * never has an item here; requests are counted, not applied. The three slot
+ * tables are that file's values (sl_weapon_wheel.c, the slots block), restated because
+ * the file is not linked; tools/windows/inputtest.ps1 compares the two
+ * initialisers before building, so they cannot drift silently.
+ *
+ * NOT stubbed: the pointer's reach and sectors. The real, pure
+ * src/gfx/sl_wheel_objlayout.c is linked (inputtest.ps1).
+ *
+ * The pointer replay sidecar (sl_ultra_shim.c) answers "no replay", the same
+ * stance as sl_move_replay_active above, and SDL_GetTicks is the wheel
+ * opener's tap/hold clock, held at a settable value.
+ * ----------------------------------------------------------------------- */
+#include "../../src/native/sl_weapon_wheel.h"
+static int stub_wheel_requests, stub_wheel_toggles;
+static int stub_class_requests, stub_last_class;
+/* A case may hand the ring a synthetic inventory (stub_items_on): the
+ * snapshot's own shape, filled by the case, so the ring can open, point and
+ * equip. The last request is kept so a case can say WHAT was equipped. */
+static int stub_items_on;
+static sl_weapon_wheel_snapshot stub_items;
+static int stub_req_index = -1, stub_req_item = -1, stub_req_left = -1;
+int sl_weapon_wheel_read(sl_weapon_wheel_snapshot *out)
+{
+    if (!out) return 0;
+    if (stub_items_on) *out = stub_items;
+    else memset(out, 0, sizeof *out);
+    return 1;
+}
+void sl_weapon_wheel_request(int index, int item, int left)
+{ stub_req_index = index; stub_req_item = item; stub_req_left = left; stub_wheel_requests++; }
+void sl_weapon_wheel_request_toggle(void) { stub_wheel_toggles++; }
+void sl_weapon_wheel_request_class_cycle(int key_class)
+{ stub_class_requests++; stub_last_class = key_class; }
+const unsigned char sl_wheel_slot_class[SL_WHEEL_SLOTS] = {
+    SL_WHEEL_CLASS_GUN,        /* SIDEARM, assignable */
+    SL_WHEEL_CLASS_MELEE,
+    SL_WHEEL_CLASS_EXPLOSIVE,
+    SL_WHEEL_CLASS_EQUIPMENT,
+    SL_WHEEL_CLASS_GUN,        /* LONGARM, assignable */
+    SL_WHEEL_CLASS_GUN,        /* LONGARM's AKIMBO */
+    SL_WHEEL_CLASS_GUN         /* SIDEARM's AKIMBO */
+};
+const unsigned char sl_wheel_slot_quick[SL_WHEEL_SLOTS] = { 1, 0, 0, 0, 1, 1, 1 };
+const signed char sl_wheel_slot_hand_of[SL_WHEEL_SLOTS] = {
+    -1, -1, -1, -1, -1, SL_WHEEL_SLOT_LONGARM_R, SL_WHEEL_SLOT_SIDEARM_R
+};
+int sl_pointer_replay_active(void) { return 0; }
+int sl_pointer_replay_get(int *x, int *y, int *win_w, int *win_h,
+                          unsigned *motion_serial, int *owner)
+{
+    (void) x; (void) y; (void) win_w; (void) win_h; (void) motion_serial; (void) owner;
+    return 0;
+}
+static Uint32 stub_ticks;
+Uint32 SDL_GetTicks(void) { return stub_ticks; }
+
+/* THE CONTROLLER WEAPON WHEEL (INPUTTEST_CASE=pad-wheel, its own process with
+ * its own scratch config, so the settings store is active and every binding
+ * write is a real stored line that a reload reads back).
+ *
+ * Contract asserted (sl_bindings.c preset_src / sl_bindings_wheel_sync,
+ * sl_input.c wheel_pad_held / wheel_gate / wheel_stick):
+ *   - WEAPON WHEEL off: every preset exactly as before - LB / L1 aims in
+ *     DEFAULT, fires in SOUTHPAW, is unbound in GREEN THUMB.
+ *   - on: the presets' wheel form - LB on the WEAPON WHEEL row, removed from
+ *     the row that held it; LT / L2 keeps its role; the preset still reads
+ *     as that preset; the editor row and labels say LB / L1; off again
+ *     restores the plain form. A CUSTOM column is kept exactly as it is.
+ *   - the pad gesture: tap = no action, hold = ring, release = equip,
+ *     WITHOUT the pointer captured; TOGGLE; the physical right stick points
+ *     (past 50%), keeps the selection between 30% and 50%, returns the
+ *     pointer to the hub and clears the highlight inside 30% (so a release
+ *     there keeps what is in hand, also when both happen in one poll), is
+ *     ignored until re-centred when already deflected at the open, and is
+ *     held out of look after the ring shuts until it re-centres; d-pad LEFT /
+ *     RIGHT step the highlighted slot on edges and do nothing in the hub,
+ *     including a hub the stick has just returned to; UP / DOWN nothing.
+ *   - the seven physical sectors, clockwise from the top: SIDEARM, MELEE,
+ *     EXPLOSIVE, EQUIPMENT, LONGARM, LONGARM's AKIMBO, SIDEARM's AKIMBO; each
+ *     AKIMBO slot lists exactly the partners the snapshot offers for the gun
+ *     its right slot shows, follows a change of that gun at once, and is
+ *     empty without one; the stored assignments keep their keys
+ *     (wheel_slot_1 SIDEARM, wheel_slot_3 LONGARM).
+ *   - no leakage: no action, no N64 button, no movement or look while open.
+ *   - closure with NO equip and no tap: disconnect, another pad taking over,
+ *     focus loss, a menu, the setting turned off, an empty inventory.
+ *   - the keyboard / mouse ring is unchanged and still needs the capture. */
+static void pw_items(void)
+{
+    static const struct { short item; unsigned char cls, flags; const char *name; } it[] = {
+        { 1,  SL_WHEEL_CLASS_MELEE,     SL_WHEEL_ITEM_BARE, "HANDS" },
+        { 30, SL_WHEEL_CLASS_EXPLOSIVE, 0,                  "MINE"  },
+        { 40, SL_WHEEL_CLASS_EQUIPMENT, 0,                  "KEY A" },
+        { 41, SL_WHEEL_CLASS_EQUIPMENT, 0,                  "KEY B" },
+        { 42, SL_WHEEL_CLASS_EQUIPMENT, 0,                  "KEY C" },
+    };
+    int k;
+    memset(&stub_items, 0, sizeof stub_items);
+    for (k = 0; k < (int) (sizeof it / sizeof it[0]); k++) {
+        stub_items.items[k].index = (short) (10 + k);
+        stub_items.items[k].item  = it[k].item;
+        stub_items.items[k].cls   = it[k].cls;
+        stub_items.items[k].flags = it[k].flags;
+        stub_items.items[k].clip = stub_items.items[k].reserve = -1;
+        snprintf(stub_items.items[k].name, sizeof stub_items.items[k].name, "%s", it[k].name);
+    }
+    stub_items.count = k;
+    stub_items.current = 0;
+    stub_items.serial = 1;
+    stub_items_on = 1;
+}
+
+/* A gun inventory for the sector and AKIMBO checks. The partner lists are
+ * what the snapshot says the game offers (sl_weapon_wheel.c asks
+ * bondinvItemAvailableForHand per gun); the input model must list exactly
+ * those and nothing else. Entries, at index 10 + k:
+ *   0 HANDS (melee)  1 PP7, pairs with PP7   2 DD44, no partner
+ *   3 KF7, no partner   4 AR33, pairs with AR33 or KF7   5 MINE   6 KEY A
+ * SIDEARM's list is PP7, DD44 and LONGARM's KF7, AR33 (the producer's
+ * SL_WHEEL_ITEM_SIDEARM), so SIDEARM opens on PP7 and LONGARM on KF7 by
+ * default. */
+static void pw_guns(void)
+{
+    static const struct {
+        short item; unsigned char cls, flags, grp, left_n; short left[2]; const char *name;
+    } it[] = {
+        { 1,  SL_WHEEL_CLASS_MELEE,     SL_WHEEL_ITEM_BARE, SL_WHEEL_GRP_COUNT, 0, {0, 0},   "HANDS" },
+        { 5,  SL_WHEEL_CLASS_GUN, SL_WHEEL_ITEM_GUN | SL_WHEEL_ITEM_SIDEARM, SL_WHEEL_GRP_PISTOL, 1, {5, 0},  "PP7" },
+        { 6,  SL_WHEEL_CLASS_GUN, SL_WHEEL_ITEM_GUN | SL_WHEEL_ITEM_SIDEARM, SL_WHEEL_GRP_PISTOL, 0, {0, 0},  "DD44" },
+        { 12, SL_WHEEL_CLASS_GUN, SL_WHEEL_ITEM_GUN, SL_WHEEL_GRP_RIFLE, 0, {0, 0},   "KF7" },
+        { 14, SL_WHEEL_CLASS_GUN, SL_WHEEL_ITEM_GUN, SL_WHEEL_GRP_RIFLE, 2, {14, 12}, "AR33" },
+        { 30, SL_WHEEL_CLASS_EXPLOSIVE, 0, SL_WHEEL_GRP_COUNT, 0, {0, 0},              "MINE" },
+        { 40, SL_WHEEL_CLASS_EQUIPMENT, 0, SL_WHEEL_GRP_COUNT, 0, {0, 0},              "KEY A" },
+    };
+    int k, j;
+    memset(&stub_items, 0, sizeof stub_items);
+    for (k = 0; k < (int) (sizeof it / sizeof it[0]); k++) {
+        sl_weapon_wheel_item *e = &stub_items.items[k];
+        e->index = (short) (10 + k);
+        e->item  = it[k].item;
+        e->cls   = it[k].cls;
+        e->flags = it[k].flags;
+        e->grp   = it[k].grp;
+        e->clip = e->reserve = -1;
+        e->left_n = it[k].left_n;
+        for (j = 0; j < it[k].left_n; j++) e->left_item[j] = it[k].left[j];
+        snprintf(e->name, sizeof e->name, "%s", it[k].name);
+    }
+    stub_items.count = k;
+    stub_items.current = 0;
+    stub_items.serial = 7;
+    stub_items_on = 1;
+}
+
+/* Any inventory, in the snapshot's own shape, at index 10 + k, with no
+ * partners: for the category, count and spent cases. `flags` carries the
+ * producer's SL_WHEEL_ITEM_* marks exactly as sl_weapon_wheel.c would set
+ * them for that item. */
+typedef struct { short item; unsigned char cls, flags, grp; const char *name; } pw_ent;
+static void pw_set(const pw_ent *it, int n, unsigned serial, int current)
+{
+    int k;
+    memset(&stub_items, 0, sizeof stub_items);
+    for (k = 0; k < n; k++) {
+        sl_weapon_wheel_item *e = &stub_items.items[k];
+        e->index = (short) (10 + k);
+        e->item  = it[k].item;
+        e->cls   = it[k].cls;
+        e->flags = it[k].flags;
+        e->grp   = it[k].grp;
+        e->clip = e->reserve = -1;
+        snprintf(e->name, sizeof e->name, "%s", it[k].name);
+    }
+    stub_items.count = n;
+    stub_items.current = current;
+    stub_items.serial = serial;
+    stub_items_on = 1;
+}
+
+/* THE GAME THREAD, as far as the ring can see it: the last request lands -
+ * the entry it named becomes the equipped one and its left hand the held
+ * partner - which is what sl_weapon_wheel_poll republishes in the frame it
+ * equips. The entry SET is unchanged, so the serial stays and the ring keeps
+ * its layout, exactly as in the game. */
+static void pw_apply(void)
+{
+    int k;
+    for (k = 0; k < stub_items.count; k++)
+        if (stub_items.items[k].index == stub_req_index) {
+            stub_items.current = k;
+            stub_items.current_left = (short) (stub_req_left > 0 ? stub_req_left : 0);
+        }
+}
+
+static char pw_buf[160];
+static const char *pw_st(void)
+{
+    sl_wheel_view v;
+    int open = sl_input_weapon_wheel_get(&v);
+    snprintf(pw_buf, sizeof pw_buf,
+             "open=%d sel=%d eq=%d req=%d(%d) tog=%d act_on=%d held=%04x b=%04x turn=%d walk=%d",
+             open, open ? v.selected_slot : -9, open ? v.slot_entry[SL_WHEEL_SLOT_EQUIPMENT] : -9,
+             stub_wheel_requests, stub_req_index, stub_wheel_toggles, act_on, act_held,
+             out_b, ch_turn, ch_walk);
+    return pw_buf;
+}
+static int pw_sel(void)
+{
+    sl_wheel_view v;
+    return sl_input_weapon_wheel_get(&v) ? v.selected_slot : -9;
+}
+static int pw_eq_entry(void)
+{
+    sl_wheel_view v;
+    return sl_input_weapon_wheel_get(&v) ? v.slot_entry[SL_WHEEL_SLOT_EQUIPMENT] : -9;
+}
+static int pw_src_is(int action, int slot, const char *token)
+{
+    char t[32];
+    return !strcmp(sl_bindings_source_token(sl_bindings_get(action, 1, slot), t, 32), token);
+}
+
+static int case_pad_wheel(void)
+{
+    static char env_cfg[600];
+    char path[512], lab[32];
+    const char *tmpdir = getenv("TEMP");
+    FILE *f;
+    sl_bind_source s;
+    int from, r0, t0, row = -1, k;
+#define PW_LB(v)   (stub_padb[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = (Uint8) (v))
+#define PW_DL(v)   (stub_padb[SDL_CONTROLLER_BUTTON_DPAD_LEFT] = (Uint8) (v))
+#define PW_DR(v)   (stub_padb[SDL_CONTROLLER_BUTTON_DPAD_RIGHT] = (Uint8) (v))
+#define PW_DU(v)   (stub_padb[SDL_CONTROLLER_BUTTON_DPAD_UP] = (Uint8) (v))
+#define PW_RS(x, y) (stub_pada[SDL_CONTROLLER_AXIS_RIGHTX] = (Sint16) (x), \
+                     stub_pada[SDL_CONTROLLER_AXIS_RIGHTY] = (Sint16) (y))
+#define PW_STEP(ms) do { stub_ticks += (Uint32) (ms); act_clear(); poll(); } while (0)
+#define PW_ON()    sl_input_weapon_wheel_open()
+    /* The WEAPON WHEEL row's own level: evaluated like every row, read by
+     * nobody in the game (sl_input.c, the dev.mouse_buttons comment). */
+#define PW_WHEEL_BIT (1u << SL_ACT_WEAPON_WHEEL)
+    /* Opens the ring from the pad: LB down, held past the 200 ms threshold. */
+#define PW_OPEN()  do { PW_LB(1); PW_STEP(10); PW_STEP(250); } while (0)
+    /* Every opener up and a quiet poll, between scenarios. */
+#define PW_R3(v)   (stub_padb[SDL_CONTROLLER_BUTTON_RIGHTSTICK] = (Uint8) (v))
+#define PW_IDLE()  do { PW_LB(0); PW_DL(0); PW_DR(0); PW_DU(0); PW_R3(0); PW_RS(0, 0); \
+                        memset(stub_keys, 0, sizeof stub_keys); stub_buttons = 0; \
+                        stub_dx = stub_dy = 0; PW_STEP(300); PW_STEP(300); } while (0)
+
+    if (tmpdir == NULL || tmpdir[0] == '\0') tmpdir = ".";
+    snprintf(path, sizeof path, "%s\\sl_inputtest_padwheel.ini", tmpdir);
+    remove(path);
+    f = fopen(path, "w");
+    if (f) { fputs("version=1\n", f); fclose(f); }
+    snprintf(env_cfg, sizeof env_cfg, "SL_CONFIG=%s", path);
+    putenv(env_cfg);
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the presets' two forms ==\n");
+    sl_settings_init();
+    sl_bindings_reload();
+    sl_input_live_set_window((void *) &checks);
+    stub_win = (SDL_Window *) &checks;
+    /* FOCUSED BUT NEVER CLICKED: a pad-only player never captures the
+     * pointer, and the pad ring must not need it. */
+    sl_input_live_focus(1);
+    stub_menu = 0; stub_aim = 0; stub_style = 0; stub_scoped = 0; stub_ticks = 1000;
+    reset(); poll();
+    pad_attach(SDL_CONTROLLER_TYPE_XBOXONE);
+    for (k = 0; k < sl_bedit_action_count(); k++)
+        if (sl_bedit_action_at(k) == SL_ACT_WEAPON_WHEEL) row = k;
+    sl_bedit_set_device(1);
+
+    ck(sl_settings_active() && sl_settings_get(SL_SET_WEAPON_WHEEL) == 0
+       && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_DEFAULT && table_is_layout(SL_BUTTON_LAYOUT_DEFAULT)
+       && pw_src_is(SL_ACT_AIM, 0, "pad:LT") && pw_src_is(SL_ACT_AIM, 1, "pad:LB")
+       && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "none") && pw_src_is(SL_ACT_WEAPON_WHEEL, 1, "none"),
+       "wheel OFF: DEFAULT as before - AIM LT + LB, WEAPON WHEEL has no pad source", path);
+    t0 = stub_wheel_toggles;
+    ck(held_after_button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) == (1u << ACT_AIM) && stub_wheel_toggles == t0,
+       "wheel OFF: LB -> AIM, and no wheel request", "");
+    ck(stub_relmode == 0, "the pointer is NOT captured in this case (pad-only player)", "");
+
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_AIM, 0, "pad:LT") && pw_src_is(SL_ACT_AIM, 1, "none")
+       && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB") && pw_src_is(SL_ACT_WEAPON_WHEEL, 1, "none")
+       && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_DEFAULT && table_is_layout(SL_BUTTON_LAYOUT_DEFAULT),
+       "wheel ON: DEFAULT's wheel form - LB on WEAPON WHEEL, AIM keeps LT, still DEFAULT (not CUSTOM)", "");
+    ck(sl_bindings_source_equal(sl_bindings_default(SL_ACT_WEAPON_WHEEL, 1, 0), sl_bindings_get(SL_ACT_WEAPON_WHEEL, 1, 0))
+       && sl_bindings_default(SL_ACT_AIM, 1, 1)->kind == SL_SRC_NONE,
+       "wheel ON: the compiled defaults follow the form (the editor's default markers)", "");
+    ck(!strcmp(sl_bindings_source_label(sl_bindings_get(SL_ACT_WEAPON_WHEEL, 1, 0), SL_PAD_FAMILY_XBOX, lab, 32), "LB"),
+       "WEAPON WHEEL's pad source reads LB for the Xbox family", lab);
+    ck(!strcmp(sl_bindings_source_label(sl_bindings_get(SL_ACT_WEAPON_WHEEL, 1, 0), SL_PAD_FAMILY_PLAYSTATION, lab, 32), "L1"),
+       "... and L1 for the PlayStation family", lab);
+    lab[0] = '\0';
+    if (row >= 0) sl_bedit_slot_text(row, 0, lab, 32);
+    ck(row >= 0 && !strcmp(lab, "LB"), "the editor's WEAPON WHEEL row, pad column, slot 1 shows LB (Xbox attached)", lab);
+    lab[0] = '\0';
+    if (row >= 0) sl_bedit_slot_text(row, 1, lab, 32);
+    ck(row >= 0 && strcmp(lab, "LB") != 0, "... and its slot 2 is not LB", lab);
+    sl_bindings_source_parse("pad:LB", &s);
+    {
+        int acts[4];
+        ck(sl_bindings_actions_for_source(&s, 1, acts, 4) == 1 && acts[0] == SL_ACT_WEAPON_WHEEL,
+           "wheel ON: pad:LB -> [WEAPON WHEEL] only (no collision)", "");
+    }
+    ck(held_after_trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT) == (1u << ACT_AIM), "wheel ON: LT still -> AIM", "");
+    PW_IDLE();
+
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_AIM, 1, "pad:LB") && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "none")
+       && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_DEFAULT && table_is_layout(SL_BUTTON_LAYOUT_DEFAULT),
+       "wheel OFF again: LB back on AIM, DEFAULT", "");
+
+    sl_bindings_layout_apply(SL_BUTTON_LAYOUT_SOUTHPAW); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_FIRE, 0, "pad:LT") && pw_src_is(SL_ACT_FIRE, 1, "pad:LB"),
+       "SOUTHPAW, wheel OFF: FIRE LT + LB (as before)", "");
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_FIRE, 0, "pad:LT") && pw_src_is(SL_ACT_FIRE, 1, "none")
+       && pw_src_is(SL_ACT_AIM, 0, "pad:RT") && pw_src_is(SL_ACT_AIM, 1, "pad:RB")
+       && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB")
+       && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_SOUTHPAW && table_is_layout(SL_BUTTON_LAYOUT_SOUTHPAW),
+       "SOUTHPAW, wheel ON: LB on WEAPON WHEEL, FIRE keeps LT, AIM RT + RB, still SOUTHPAW", "");
+    /* A config written before the forms existed: wheel on, SOUTHPAW's plain
+     * rows stored. A load must migrate it, not demote it to CUSTOM. */
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0); PW_STEP(10);
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1);
+    sl_bindings_reload();
+    ck(sl_bindings_layout_get() == SL_BUTTON_LAYOUT_SOUTHPAW && table_is_layout(SL_BUTTON_LAYOUT_SOUTHPAW)
+       && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB") && pw_src_is(SL_ACT_FIRE, 1, "none"),
+       "load: wheel on + SOUTHPAW's plain rows stored -> migrated to the wheel form, not CUSTOM", "");
+    PW_STEP(10);
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_FIRE, 1, "pad:LB") && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "none")
+       && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_SOUTHPAW,
+       "SOUTHPAW, wheel OFF again: FIRE LT + LB", "");
+
+    sl_bindings_layout_apply(SL_BUTTON_LAYOUT_GREEN_THUMB); PW_STEP(10);
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_AIM, 0, "pad:LT") && pw_src_is(SL_ACT_AIM, 1, "pad:RS")
+       && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB")
+       && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_GREEN_THUMB && table_is_layout(SL_BUTTON_LAYOUT_GREEN_THUMB),
+       "GREEN THUMB, wheel ON: its free LB opens the wheel, AIM LT + R3 untouched", "");
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "none") && table_is_layout(SL_BUTTON_LAYOUT_GREEN_THUMB),
+       "GREEN THUMB, wheel OFF: LB unbound again", "");
+
+    printf("\n== CONTROLLER WEAPON WHEEL: a CUSTOM table is never rewritten ==\n");
+    sl_bindings_layout_apply(SL_BUTTON_LAYOUT_DEFAULT); PW_STEP(10);
+    sl_bindings_source_parse("pad:LB", &s);
+    sl_bindings_set(SL_ACT_RELOAD, 1, 1, &s, &from); PW_STEP(10);
+    ck(from == SL_ACT_AIM && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_CUSTOM
+       && pw_src_is(SL_ACT_RELOAD, 1, "pad:LB"),
+       "LB bound by hand to RELOAD (stolen from AIM) -> CUSTOM", "");
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_RELOAD, 1, "pad:LB") && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "none")
+       && pw_src_is(SL_ACT_AIM, 1, "none") && sl_bindings_layout_get() == SL_BUTTON_LAYOUT_CUSTOM,
+       "wheel ON over it: LB stays RELOAD's, WEAPON WHEEL gets no pad source, still CUSTOM", "");
+    t0 = stub_wheel_toggles;
+    ck(held_after_button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) == (1u << ACT_RELOAD) && stub_wheel_toggles == t0,
+       "... LB -> RELOAD, no wheel request", "");
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0); PW_STEP(10);
+    ck(pw_src_is(SL_ACT_RELOAD, 1, "pad:LB") && pw_src_is(SL_ACT_AIM, 1, "none"),
+       "wheel OFF again: still RELOAD's, AIM's emptied slot stays empty (the player's own steal)", "");
+    /* A CUSTOM table whose LB was never stored (it is still AIM's compiled
+     * default) is kept exactly as it is too, and the re-persist makes the
+     * file say so: a reload reads back the same table. */
+    sl_bindings_layout_apply(SL_BUTTON_LAYOUT_DEFAULT); PW_STEP(10);
+    sl_bindings_source_parse("pad:Y", &s);
+    sl_bindings_set(SL_ACT_RELOAD, 1, 1, &s, &from); PW_STEP(10);
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1); PW_STEP(10);
+    ck(sl_bindings_layout_get() == SL_BUTTON_LAYOUT_CUSTOM && pw_src_is(SL_ACT_RELOAD, 1, "pad:Y")
+       && pw_src_is(SL_ACT_AIM, 1, "pad:LB") && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "none"),
+       "CUSTOM that never stored LB, wheel ON -> unchanged: LB still aims, the wheel has no pad source", "");
+    sl_bindings_reload(); PW_STEP(10);
+    ck(sl_bindings_layout_get() == SL_BUTTON_LAYOUT_CUSTOM && pw_src_is(SL_ACT_AIM, 1, "pad:LB")
+       && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "none") && pw_src_is(SL_ACT_RELOAD, 1, "pad:Y"),
+       "... and a reload reads back the same table", "");
+    sl_bindings_source_parse("pad:LB", &s);
+    sl_bindings_set(SL_ACT_WEAPON_WHEEL, 1, 0, &s, &from); PW_STEP(10);
+    ck(from == SL_ACT_AIM && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB") && pw_src_is(SL_ACT_AIM, 1, "none"),
+       "... binding LB to WEAPON WHEEL in the editor takes it from AIM (the player's own steal)", "");
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0); PW_STEP(10);
+    ck(sl_bindings_layout_get() == SL_BUTTON_LAYOUT_CUSTOM && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB")
+       && pw_src_is(SL_ACT_AIM, 1, "none"),
+       "... wheel OFF: that CUSTOM table is kept as well", "");
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1); PW_STEP(10);
+    sl_bindings_reset_defaults(); PW_STEP(10);
+    ck(sl_bindings_layout_get() == SL_BUTTON_LAYOUT_DEFAULT && table_is_layout(SL_BUTTON_LAYOUT_DEFAULT)
+       && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB"),
+       "RESET DEFAULTS with the wheel on -> DEFAULT in its wheel form", "");
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the pad gesture (HOLD) ==\n");
+    pw_items(); PW_IDLE();
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    PW_LB(1); PW_STEP(10);
+    ck(!PW_ON() && act_on == 1 && (act_held & ~PW_WHEEL_BIT) == 0 && out_b == 0, "LB down -> nothing yet, no game action, no button", pw_st());
+    PW_LB(0); PW_STEP(100);
+    ck(!PW_ON() && stub_wheel_toggles == t0 && stub_wheel_requests == r0,
+       "LB tap (100 ms) -> no action, no ring", pw_st());
+    PW_IDLE();
+
+    PW_OPEN();
+    ck(PW_ON() && pw_sel() == -1 && stub_relmode == 0,
+       "LB held 250 ms -> the ring opens in the HUB, pointer not captured", pw_st());
+    PW_RS(23170, 23170); PW_STEP(16);
+    ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT && ch_turn == 0 && act_on == 0,
+       "right stick full DOWN-RIGHT -> EQUIPMENT highlighted; no look, no actions", pw_st());
+    PW_RS(10000, 10000); PW_STEP(16);
+    ck(pw_sel() == SL_WHEEL_SLOT_EQUIPMENT, "stick eased to 43% (between 30% and 50%) -> selection kept", pw_st());
+    PW_RS(0, 0); PW_STEP(16);
+    {
+        sl_wheel_view v;
+        int got = sl_input_weapon_wheel_get(&v);
+        ck(got && v.selected_slot == -1 && v.x == 0 && v.y == 0 && v.highlight_entry == 0,
+           "stick back inside 30% -> the pointer is AT THE HUB, no highlight, the hub names what is in hand", pw_st());
+    }
+    {
+        sl_wheel_view a, b;
+        int same;
+        (void) sl_input_weapon_wheel_get(&a);
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&b);
+        same = memcmp(a.slot_pos, b.slot_pos, sizeof a.slot_pos) == 0
+            && memcmp(a.slot_entry, b.slot_entry, sizeof a.slot_entry) == 0;
+        ck(same && b.selected_slot == -1 && act_on == 0,
+           "d-pad RIGHT after the stick returned to the hub -> steps nothing (no hidden slot)", pw_st());
+    }
+    PW_RS(-6000, 9000); PW_STEP(16);
+    ck(pw_sel() == -1, "stick wandering inside 30% -> still the hub", pw_st());
+    PW_RS(23170, 23170); PW_STEP(16);
+    ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT, "stick out again -> EQUIPMENT highlighted again", pw_st());
+    ck(pw_eq_entry() == 2, "EQUIPMENT shows its first item (KEY A)", pw_st());
+    PW_DR(1); PW_STEP(16);
+    ck(pw_eq_entry() == 3 && act_on == 0, "d-pad RIGHT -> next item (KEY B); actions unpublished (no WEAPON NEXT)", pw_st());
+    PW_STEP(16); PW_STEP(16);
+    ck(pw_eq_entry() == 3, "d-pad RIGHT held -> no repeat (edges only)", pw_st());
+    PW_DR(0); PW_STEP(16); PW_DL(1); PW_STEP(16);
+    ck(pw_eq_entry() == 2 && act_on == 0, "d-pad LEFT -> previous item (KEY A); no WEAPON PREVIOUS", pw_st());
+    PW_DL(0); PW_STEP(16); PW_DU(1); PW_STEP(16);
+    ck(pw_eq_entry() == 2 && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT && act_on == 0,
+       "d-pad UP -> no ring effect, no ZOOM IN", pw_st());
+    PW_DU(0);
+    stub_padb[SDL_CONTROLLER_BUTTON_A] = 1; stub_padb[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 1;
+    stub_pada[SDL_CONTROLLER_AXIS_LEFTY] = -30000; PW_STEP(16);
+    ck(act_on == 0 && out_b == 0 && ch_walk == 0,
+       "A + RB + left stick while open -> no action, no N64 button, no walk", pw_st());
+    stub_padb[SDL_CONTROLLER_BUTTON_A] = 0; stub_padb[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = 0;
+    stub_pada[SDL_CONTROLLER_AXIS_LEFTY] = 0; PW_STEP(16);
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 12 && stub_wheel_toggles == t0,
+       "LB released -> ring shut, KEY A (index 12) equipped, no tap", pw_st());
+    PW_IDLE();
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the stick at the open, and after the close ==\n");
+    PW_RS(-32767, 0); PW_STEP(16);
+    ck(ch_turn != 0, "stick LEFT before the gesture -> looking (sanity)", pw_st());
+    PW_OPEN();
+    ck(PW_ON() && pw_sel() == -1, "ring opened with the stick already out -> still the HUB", pw_st());
+    PW_STEP(16); PW_STEP(16);
+    ck(pw_sel() == -1, "stick still out, never re-centred -> no selection", pw_st());
+    PW_RS(-8000, 0); PW_STEP(16);
+    ck(pw_sel() == -1, "stick inside 30% -> armed, nothing selected", pw_st());
+    PW_RS(23000, -23000); PW_STEP(16);
+    ck(pw_sel() == SL_WHEEL_SLOT_MELEE, "stick UP-RIGHT past 50% -> MELEE", pw_st());
+    r0 = stub_wheel_requests;
+    PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 10 && ch_turn == 0 && ch_pitch == 0,
+       "release with the stick still out -> HANDS equipped, and NO look that poll", pw_st());
+    PW_STEP(16);
+    ck(ch_turn == 0 && ch_pitch == 0, "stick still out after the close -> still no look", pw_st());
+    PW_RS(0, 0); PW_STEP(16); PW_RS(-32767, 0); PW_STEP(16);
+    ck(ch_turn != 0, "stick re-centred, then out again -> look resumes", pw_st());
+    PW_IDLE();
+    /* A d-pad press made inside the ring is the ring's: still held when the
+     * ring shuts, it is no new press for WEAPON NEXT. */
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16); PW_DR(1); PW_STEP(16);
+    PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && act_on == 1 && act_pulse[ACT_WNEXT] == 0 && (act_held & (1u << ACT_WNEXT)) != 0,
+       "d-pad RIGHT held across the close -> its level, but no WEAPON NEXT edge", pw_st());
+    PW_STEP(16);
+    ck(act_pulse[ACT_WNEXT] == 0, "... and none on the next poll", pw_st());
+    PW_IDLE();
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the hub and an empty inventory ==\n");
+    PW_OPEN();
+    {
+        sl_wheel_view a, b;
+        int same;
+        (void) sl_input_weapon_wheel_get(&a);
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&b);
+        same = memcmp(a.slot_entry, b.slot_entry, sizeof a.slot_entry) == 0
+            && memcmp(a.slot_pos, b.slot_pos, sizeof a.slot_pos) == 0;
+        ck(PW_ON() && pw_sel() == -1 && same && act_on == 0,
+           "d-pad RIGHT in the hub -> nothing changes", pw_st());
+    }
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 && stub_wheel_toggles == t0,
+       "release in the hub -> no equip, no tap", pw_st());
+    PW_IDLE();
+    stub_items_on = 0;
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    PW_OPEN();
+    ck(!PW_ON(), "empty inventory: LB held 260 ms -> no ring", pw_st());
+    PW_LB(0); PW_STEP(16);
+    ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "... released -> no equip, no tap", pw_st());
+    pw_items(); PW_IDLE();
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the stick let go, then LB released ==\n");
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    ck(pw_sel() == SL_WHEEL_SLOT_EQUIPMENT, "pointed at EQUIPMENT", pw_st());
+    PW_RS(0, 0); PW_STEP(16);
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 && stub_wheel_toggles == t0,
+       "stick let go (hub shown), then LB released -> nothing equipped: what is in hand is kept", pw_st());
+    PW_IDLE();
+    /* THE SAME POLL: the stick comes back and LB rises together. The frame
+     * before still showed EQUIPMENT; the release must read the hub. */
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    PW_RS(0, 0); PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 && stub_wheel_toggles == t0,
+       "stick centred and LB released in ONE poll -> nothing equipped", pw_st());
+    PW_IDLE();
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    {
+        sl_wheel_view a, b;
+        int same;
+        (void) sl_input_weapon_wheel_get(&a);
+        PW_RS(0, 0); PW_DR(1); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&b);
+        same = memcmp(a.slot_pos, b.slot_pos, sizeof a.slot_pos) == 0;
+        ck(same && b.selected_slot == -1,
+           "stick centred and d-pad RIGHT in ONE poll -> no step on the slot just cleared", pw_st());
+    }
+    r0 = stub_wheel_requests;
+    PW_DR(0); PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0, "... released in the hub -> nothing equipped", pw_st());
+    PW_IDLE();
+    /* Holding the stick out while releasing is still a choice. */
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16); PW_RS(13000, 13000); PW_STEP(16);
+    r0 = stub_wheel_requests;
+    PW_LB(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 12,
+       "stick eased to 56% (still past the hub return), LB released -> KEY A equipped", pw_st());
+    PW_IDLE();
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the seven physical sectors ==\n");
+    pw_guns(); PW_IDLE();
+    PW_OPEN();
+    {
+        static const struct { int x, y, slot; const char *dir, *what; } sweep[] = {
+            {      0, -32767, SL_WHEEL_SLOT_SIDEARM_R, "UP",         "SIDEARM" },
+            {  23170, -23170, SL_WHEEL_SLOT_MELEE,     "UP-RIGHT",   "MELEE" },
+            {  32767,      0, SL_WHEEL_SLOT_EXPLOSIVE, "RIGHT",      "EXPLOSIVE" },
+            {  23170,  23170, SL_WHEEL_SLOT_EQUIPMENT, "DOWN-RIGHT", "EQUIPMENT" },
+            { -23170,  23170, SL_WHEEL_SLOT_LONGARM_R, "DOWN-LEFT",  "LONGARM" },
+            { -32767,      0, SL_WHEEL_SLOT_LONGARM_L, "LEFT",       "LONGARM's AKIMBO" },
+            { -23170, -23170, SL_WHEEL_SLOT_SIDEARM_L, "UP-LEFT",    "SIDEARM's AKIMBO" },
+        };
+        /* What each sector shows with this inventory: the class slots their
+         * class, the right-hand slots their default guns, SIDEARM's AKIMBO
+         * the PP7 pair, LONGARM's AKIMBO nothing (KF7 has no partner). */
+        static const int want_entry[SL_WHEEL_SLOTS] = { 1, 0, 5, 6, 3, -1, 1 };
+        char msg[96];
+        int i, ok_pos = 1;
+        for (i = 0; i < SL_WHEEL_SLOTS; i++)
+            if (sweep[i].slot != i) ok_pos = 0;
+        ck(ok_pos && SL_WHEEL_SLOTS == 7,
+           "the slot values are the positions clockwise from the top: SIDEARM 0 ... SIDEARM's AKIMBO 6", "");
+        ck(sl_wheel_slot_hand_of[SL_WHEEL_SLOT_SIDEARM_L] == SL_WHEEL_SLOT_SIDEARM_R
+           && sl_wheel_slot_hand_of[SL_WHEEL_SLOT_LONGARM_L] == SL_WHEEL_SLOT_LONGARM_R
+           && sl_wheel_slot_hand_of[SL_WHEEL_SLOT_SIDEARM_R] < 0 && sl_wheel_slot_hand_of[SL_WHEEL_SLOT_LONGARM_R] < 0
+           && sl_wheel_slot_hand_of[SL_WHEEL_SLOT_MELEE] < 0 && sl_wheel_slot_hand_of[SL_WHEEL_SLOT_EXPLOSIVE] < 0
+           && sl_wheel_slot_hand_of[SL_WHEEL_SLOT_EQUIPMENT] < 0,
+           "each AKIMBO slot pairs with its own right-hand slot, and only they pair", "");
+        ck(sl_wheel_slot_quick[SL_WHEEL_SLOT_SIDEARM_R] && sl_wheel_slot_quick[SL_WHEEL_SLOT_LONGARM_R]
+           && sl_wheel_slot_quick[SL_WHEEL_SLOT_SIDEARM_L] && sl_wheel_slot_quick[SL_WHEEL_SLOT_LONGARM_L]
+           && !sl_wheel_slot_quick[SL_WHEEL_SLOT_MELEE] && !sl_wheel_slot_quick[SL_WHEEL_SLOT_EXPLOSIVE]
+           && !sl_wheel_slot_quick[SL_WHEEL_SLOT_EQUIPMENT]
+           && sl_wheel_slot_class[SL_WHEEL_SLOT_MELEE] == SL_WHEEL_CLASS_MELEE
+           && sl_wheel_slot_class[SL_WHEEL_SLOT_EXPLOSIVE] == SL_WHEEL_CLASS_EXPLOSIVE
+           && sl_wheel_slot_class[SL_WHEEL_SLOT_EQUIPMENT] == SL_WHEEL_CLASS_EQUIPMENT,
+           "gun slots are the quick slots; the three class slots hold their own class", "");
+        for (i = 0; i < SL_WHEEL_SLOTS; i++) {
+            sl_wheel_view v;
+            int got;
+            PW_RS(sweep[i].x, sweep[i].y); PW_STEP(16);
+            got = sl_input_weapon_wheel_get(&v);
+            snprintf(msg, sizeof msg, "stick %s -> sector %d, %s, showing entry %d",
+                     sweep[i].dir, sweep[i].slot, sweep[i].what, want_entry[i]);
+            ck(got && v.selected_slot == sweep[i].slot && v.slot_entry[i] == want_entry[i], msg, pw_st());
+        }
+        {
+            sl_wheel_view v;
+            (void) sl_input_weapon_wheel_get(&v);
+            ck(v.slot_left[SL_WHEEL_SLOT_SIDEARM_L] == 1 && v.slot_total[SL_WHEEL_SLOT_SIDEARM_L] == 1
+               && v.slot_left[SL_WHEEL_SLOT_LONGARM_L] == -1 && v.slot_total[SL_WHEEL_SLOT_LONGARM_L] == 0
+               && v.slot_left[SL_WHEEL_SLOT_SIDEARM_R] == -1 && v.slot_left[SL_WHEEL_SLOT_LONGARM_R] == -1,
+               "SIDEARM's AKIMBO lists PP7's one partner; LONGARM's AKIMBO none (KF7 has none); right slots no partner", "");
+        }
+    }
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the AKIMBO slots follow their right-hand gun ==\n");
+    {
+        sl_wheel_view v;
+        PW_RS(0, -32767); PW_STEP(16);                 /* SIDEARM */
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == 2 && v.slot_entry[SL_WHEEL_SLOT_SIDEARM_L] == -1
+           && v.slot_total[SL_WHEEL_SLOT_SIDEARM_L] == 0 && v.slot_left[SL_WHEEL_SLOT_SIDEARM_L] == -1,
+           "SIDEARM stepped to DD44 -> its AKIMBO is empty at once (DD44 has no partner)", pw_st());
+        PW_DL(1); PW_STEP(16); PW_DL(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == 1 && v.slot_entry[SL_WHEEL_SLOT_SIDEARM_L] == 1
+           && v.slot_left[SL_WHEEL_SLOT_SIDEARM_L] == 1,
+           "SIDEARM stepped back to PP7 -> its AKIMBO offers the PP7 pair again", pw_st());
+        PW_RS(-23170, -23170); PW_STEP(16);           /* SIDEARM's AKIMBO */
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.selected_slot == SL_WHEEL_SLOT_SIDEARM_L && v.slot_left[SL_WHEEL_SLOT_SIDEARM_L] == 1
+           && v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == 1,
+           "d-pad on SIDEARM's AKIMBO with one partner -> stays on it; the right slot is not moved", pw_st());
+        PW_RS(-23170, 23170); PW_STEP(16);            /* LONGARM */
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_entry[SL_WHEEL_SLOT_LONGARM_R] == 4 && v.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == 4
+           && v.slot_total[SL_WHEEL_SLOT_LONGARM_L] == 2 && v.slot_left[SL_WHEEL_SLOT_LONGARM_L] == 4,
+           "LONGARM stepped to AR33 -> its AKIMBO at once lists AR33's two partners, AR33 first", pw_st());
+        ck(v.slot_entry[SL_WHEEL_SLOT_SIDEARM_L] == 1 && v.slot_left[SL_WHEEL_SLOT_SIDEARM_L] == 1,
+           "... SIDEARM's AKIMBO is untouched by LONGARM's change", pw_st());
+        PW_RS(-32767, 0); PW_STEP(16);                 /* LONGARM's AKIMBO */
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.selected_slot == SL_WHEEL_SLOT_LONGARM_L && v.slot_left[SL_WHEEL_SLOT_LONGARM_L] == 3
+           && v.slot_pos[SL_WHEEL_SLOT_LONGARM_L] == 2 && v.slot_entry[SL_WHEEL_SLOT_LONGARM_R] == 4,
+           "d-pad on LONGARM's AKIMBO -> its second partner (KF7), the right gun unchanged", pw_st());
+        /* The right gun changes away and back: the partner list is the new
+         * gun's, from its first entry - never a cursor left over from the
+         * list it had before. */
+        PW_RS(-23170, 23170); PW_STEP(16);            /* LONGARM */
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_entry[SL_WHEEL_SLOT_LONGARM_R] == 3 && v.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == -1,
+           "LONGARM stepped on wraps to KF7 (its category holds only KF7 and AR33) -> its AKIMBO empty", pw_st());
+        PW_DL(1); PW_STEP(16); PW_DL(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_entry[SL_WHEEL_SLOT_LONGARM_R] == 4 && v.slot_left[SL_WHEEL_SLOT_LONGARM_L] == 4
+           && v.slot_pos[SL_WHEEL_SLOT_LONGARM_L] == 1,
+           "... and back to AR33 -> its AKIMBO starts again at AR33's first partner, not the old KF7", pw_st());
+        PW_RS(-32767, 0); PW_STEP(16);                 /* LONGARM's AKIMBO */
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 14 && stub_req_item == 14
+           && stub_req_left == 12 && stub_wheel_toggles == t0,
+           "LB released on LONGARM's AKIMBO -> AR33 equipped with KF7 in the left hand", pw_st());
+        ck(sl_settings_get(SL_SET_WHEEL_SLOT_1) == 5 && sl_settings_get(SL_SET_WHEEL_SLOT_3) == 14
+           && sl_settings_get(SL_SET_WHEEL_SLOT_2) == 0 && sl_settings_get(SL_SET_WHEEL_SLOT_4) == 0,
+           "stored by identity: wheel_slot_1 = SIDEARM's PP7, wheel_slot_3 = LONGARM's AR33, 2 and 4 untouched", "");
+        PW_IDLE();
+        PW_OPEN();
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(PW_ON() && v.slot_entry[SL_WHEEL_SLOT_LONGARM_R] == 4 && v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == 1
+           && v.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == 4,
+           "reopened: LONGARM reads its stored AR33 back (the default would be KF7)", pw_st());
+        /* The game withdraws a partner while the ring is open: the snapshot
+         * is the game's word, and the AKIMBO slot follows it. */
+        stub_items.items[4].left_n = 0;
+        PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == -1 && v.slot_total[SL_WHEEL_SLOT_LONGARM_L] == 0,
+           "the snapshot offers AR33 no partner any more -> LONGARM's AKIMBO is empty on the next poll", pw_st());
+        r0 = stub_wheel_requests;
+        PW_RS(-32767, 0); PW_STEP(16);
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0,
+           "LB released on that empty AKIMBO slot -> nothing equipped", pw_st());
+        PW_IDLE();
+    }
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the right-stick click selects and keeps the ring open ==\n");
+    pw_guns(); PW_IDLE();
+    {
+        sl_wheel_view v;
+        PW_OPEN();
+        PW_RS(23170, 23170); PW_STEP(16);              /* EQUIPMENT: KEY A, index 16 */
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+        PW_R3(1); PW_STEP(16);
+        ck(PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 16 && stub_req_item == 40
+           && stub_req_left == 0 && stub_wheel_toggles == t0 && act_on == 0,
+           "R3 on EQUIPMENT -> KEY A requested, the ring STAYS OPEN, no tap, no game action", pw_st());
+        PW_STEP(16); PW_STEP(16);
+        ck(PW_ON() && stub_wheel_requests == r0 + 1, "R3 held -> no repeat", pw_st());
+        pw_apply(); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_held[SL_WHEEL_SLOT_EQUIPMENT] && !v.slot_held[SL_WHEEL_SLOT_MELEE] && v.items.current == 6,
+           "the game equips it -> the ring marks EQUIPMENT as in hand on the next poll, MELEE no longer", pw_st());
+        PW_R3(0); PW_STEP(16);
+        PW_RS(-23170, -23170); PW_STEP(16);            /* SIDEARM's AKIMBO: PP7 + PP7 */
+        PW_R3(1); PW_STEP(16);
+        ck(PW_ON() && stub_wheel_requests == r0 + 2 && stub_req_index == 11 && stub_req_item == 5
+           && stub_req_left == 5,
+           "a second R3 in the same hold, on SIDEARM's AKIMBO -> the PP7 pair requested, still open", pw_st());
+        pw_apply(); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_held[SL_WHEEL_SLOT_SIDEARM_L] && !v.slot_held[SL_WHEEL_SLOT_SIDEARM_R]
+           && !v.slot_held[SL_WHEEL_SLOT_EQUIPMENT] && v.items.current_left == 5,
+           "the pair lands -> its AKIMBO slot is marked in hand, not SIDEARM alone", pw_st());
+        PW_R3(0); PW_STEP(16);
+        /* THE SAME POLL: the stick reaches MELEE and the click lands together. */
+        PW_RS(23170, -23170); PW_R3(1); PW_STEP(16);
+        ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_MELEE && stub_wheel_requests == r0 + 3
+           && stub_req_index == 10 && stub_req_left == 0,
+           "stick to MELEE and R3 in ONE poll -> HANDS requested (the click reads the new sector)", pw_st());
+        pw_apply(); PW_R3(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(v.slot_held[SL_WHEEL_SLOT_MELEE] && !v.slot_held[SL_WHEEL_SLOT_SIDEARM_L] && v.items.current_left == 0,
+           "back to the empty hands -> MELEE in hand, the pair's mark gone", pw_st());
+        /* THE HUB AND AN EMPTY SLOT: the click does nothing there. */
+        PW_RS(0, 0); PW_STEP(16);
+        PW_R3(1); PW_STEP(16); PW_R3(0); PW_STEP(16);
+        ck(PW_ON() && pw_sel() == -1 && stub_wheel_requests == r0 + 3,
+           "R3 in the hub -> nothing requested, still open", pw_st());
+        stub_items.items[4].left_n = 0;               /* AR33 loses its partners */
+        PW_RS(-32767, 0); PW_STEP(16);                 /* LONGARM's AKIMBO, now empty */
+        PW_R3(1); PW_STEP(16); PW_R3(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_LONGARM_L && v.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == -1
+           && stub_wheel_requests == r0 + 3,
+           "R3 on an empty AKIMBO slot -> nothing requested", pw_st());
+        /* THE RELEASE AFTER A CLICK ONLY CLOSES. The stick is on EQUIPMENT,
+         * which a plain release would equip. */
+        PW_RS(23170, 23170); PW_STEP(16);
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 && stub_wheel_toggles == t0,
+           "LB released after an R3 selection -> the ring closes, NO second equip from the sector under the stick", pw_st());
+        PW_IDLE();
+        pw_guns(); PW_IDLE();
+        /* The next opening starts afresh: no click, so the release selects. */
+        PW_OPEN(); PW_RS(23170, -23170); PW_STEP(16);
+        r0 = stub_wheel_requests;
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 10,
+           "the next opening with no click -> the release selects as before (HANDS)", pw_st());
+        PW_IDLE();
+        /* A click already down when the ring opens is not a selection. */
+        PW_R3(1); PW_STEP(16);
+        r0 = stub_wheel_requests;
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        PW_STEP(16);
+        ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT && stub_wheel_requests == r0,
+           "R3 already held at the open, stick onto EQUIPMENT -> no selection", pw_st());
+        PW_R3(0); PW_STEP(16); PW_R3(1); PW_STEP(16);
+        ck(PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 16,
+           "... released and pressed again -> that NEW press selects", pw_st());
+        PW_IDLE();
+    }
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the click is the opener pad's, and no one else's ==\n");
+    {
+        /* Pad 2's click cannot select on pad 1's ring: touching pad 2 makes
+         * it the active pad, which cancels pad 1's gesture before anything. */
+        stub_pad2_present = 1; memset(stub_pad2b, 0, sizeof stub_pad2b); memset(stub_pad2a, 0, sizeof stub_pad2a);
+        sl_input_live_device_change(); PW_STEP(16);
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+        /* Two polls: the first makes pad 2 the active pad (read_pad runs
+         * after the wheel block), the second sees the opener pad gone. */
+        stub_pad2b[SDL_CONTROLLER_BUTTON_RIGHTSTICK] = 1; PW_STEP(16); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 && stub_wheel_toggles == t0,
+           "pad 2's R3 during pad 1's ring -> pad 1's ring cancelled, nothing equipped", pw_st());
+        stub_pad2b[SDL_CONTROLLER_BUTTON_RIGHTSTICK] = 0; PW_LB(0); PW_RS(0, 0); PW_STEP(16);
+        ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "... pad 1's LB released afterwards -> no equip, no tap", pw_st());
+        stub_pad2_present = 0; sl_input_live_device_change(); PW_STEP(16);
+        stub_padb[SDL_CONTROLLER_BUTTON_A] = 1; PW_STEP(16); stub_padb[SDL_CONTROLLER_BUTTON_A] = 0;
+        PW_IDLE();
+        /* Unplugged mid-gesture with the click down: nothing equips, ever. */
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+        stub_pad_present = 0; sl_input_live_device_change(); PW_R3(1); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0, "pad unplugged, R3 down -> ring shut, nothing equipped", pw_st());
+        PW_LB(0); PW_R3(0); PW_STEP(16);
+        stub_pad_present = 1; sl_input_live_device_change(); PW_IDLE();
+        ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "... plugged back in -> still nothing", pw_st());
+        /* A keyboard / mouse ring ignores the pad's click. */
+        sl_input_live_click(SDL_BUTTON_LEFT, 1); PW_STEP(16);
+        stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(10); PW_STEP(250);
+        stub_dx = PHYS_DX(45); stub_dy = PHYS_DY(45); PW_STEP(16); stub_dx = stub_dy = 0;
+        r0 = stub_wheel_requests;
+        PW_R3(1); PW_STEP(16); PW_R3(0); PW_STEP(16);
+        ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT && stub_wheel_requests == r0,
+           "Q ring pointed at EQUIPMENT, pad R3 clicked -> nothing (the gesture is the keyboard's)", pw_st());
+        stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 16,
+           "... Q released -> the release selects as before (KEY A)", pw_st());
+        /* Give the capture back (a focus loss releases it), so the sections
+         * after this one start as the pad-only player they assume. */
+        sl_input_live_focus(0); PW_STEP(16); sl_input_live_focus(1);
+        PW_IDLE();
+        ck(stub_relmode == 0, "the pointer is released again for the sections that follow", "");
+    }
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the ring's click never reaches a bound action ==\n");
+    sl_bindings_layout_apply(SL_BUTTON_LAYOUT_GREEN_THUMB); PW_STEP(16);
+    PW_IDLE();
+    ck(pw_src_is(SL_ACT_AIM, 1, "pad:RS") && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB"),
+       "GREEN THUMB, wheel on: AIM's second source is R3, LB opens the ring", "");
+    PW_R3(1); PW_STEP(16);
+    ck((act_held & (1u << ACT_AIM)) != 0, "control: R3 outside the ring -> AIM held", pw_st());
+    PW_R3(0); PW_STEP(16); PW_STEP(16);
+    {
+        int pulses = 0;
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        r0 = stub_wheel_requests;
+        PW_R3(1); PW_STEP(16);
+        ck(PW_ON() && stub_wheel_requests == r0 + 1 && act_on == 0,
+           "R3 in the ring -> selects, and no action is published while open", pw_st());
+        PW_LB(0); PW_STEP(16);
+        pulses += act_pulse[ACT_AIM];
+        ck(!PW_ON() && (act_held & (1u << ACT_AIM)) == 0,
+           "LB released with R3 still held -> ring shut, AIM NOT held (the click was the ring's)", pw_st());
+        PW_STEP(16); PW_STEP(16);
+        pulses += act_pulse[ACT_AIM];
+        ck((act_held & (1u << ACT_AIM)) == 0 && pulses == 0,
+           "... R3 still held two polls later -> still no AIM, and no AIM edge at any point", pw_st());
+        PW_R3(0); PW_STEP(16);
+        PW_R3(1); PW_STEP(16);
+        ck((act_held & (1u << ACT_AIM)) != 0 && act_pulse[ACT_AIM] != 0,
+           "R3 released, then pressed again -> AIM again, as a fresh press", pw_st());
+        PW_R3(0); PW_STEP(16);
+        /* A click in the hub selects nothing and is the ring's all the same. */
+        PW_OPEN();
+        PW_R3(1); PW_STEP(16);
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && (act_held & (1u << ACT_AIM)) == 0,
+           "R3 in the hub, held across the close -> no AIM either", pw_st());
+        PW_IDLE();
+    }
+    sl_bindings_layout_apply(SL_BUTTON_LAYOUT_DEFAULT); PW_STEP(16);
+
+    printf("\n== CONTROLLER WEAPON WHEEL: R3 under TOGGLE, and R3 as the opener ==\n");
+    sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_TOGGLE); PW_IDLE();
+    PW_LB(1); PW_STEP(16); PW_LB(0); PW_STEP(16);
+    PW_RS(23170, 23170); PW_STEP(16);
+    r0 = stub_wheel_requests;
+    PW_R3(1); PW_STEP(16); PW_R3(0); PW_STEP(16);
+    ck(PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 16,
+       "TOGGLE: R3 selects KEY A and the ring stays open", pw_st());
+    PW_LB(1); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1,
+       "TOGGLE: the closing LB press after a click closes without a second equip", pw_st());
+    PW_LB(0); PW_STEP(16);
+    sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_HOLD); PW_IDLE();
+    {
+        sl_bind_source rs;
+        sl_bindings_source_parse("pad:RS", &rs);
+        sl_bindings_set(SL_ACT_WEAPON_WHEEL, 1, 1, &rs, &from); PW_STEP(16);
+        ck(pw_src_is(SL_ACT_WEAPON_WHEEL, 1, "pad:RS"), "R3 bound to WEAPON WHEEL in the editor", "");
+        PW_IDLE();
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+        PW_R3(1); PW_STEP(10); PW_STEP(250);
+        PW_RS(23170, 23170); PW_STEP(16); PW_STEP(16);
+        ck(PW_ON() && stub_wheel_requests == r0, "R3 as the opener, held -> the ring is open and R3 selects nothing", pw_st());
+        PW_R3(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 16 && stub_wheel_toggles == t0,
+           "... released -> the ordinary release equips once (KEY A)", pw_st());
+        PW_IDLE();
+        sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_TOGGLE); PW_IDLE();
+        r0 = stub_wheel_requests;
+        PW_R3(1); PW_STEP(16); PW_R3(0); PW_STEP(16);
+        PW_RS(23170, 23170); PW_STEP(16);
+        ck(PW_ON() && stub_wheel_requests == r0, "TOGGLE, R3 the opener: a click opens it, selecting nothing", pw_st());
+        PW_R3(1); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 16,
+           "... the closing click equips KEY A exactly once", pw_st());
+        PW_R3(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1, "... and releasing it does not reopen", pw_st());
+        sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_HOLD); PW_IDLE();
+        sl_bindings_reset_defaults(); PW_STEP(16);
+        ck(sl_bindings_layout_get() == SL_BUTTON_LAYOUT_DEFAULT && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB")
+           && pw_src_is(SL_ACT_WEAPON_WHEEL, 1, "none"),
+           "defaults restored: DEFAULT, LB opens the ring", "");
+    }
+
+    printf("\n== CONTROLLER WEAPON WHEEL: each gun slot cycles its own category ==\n");
+    {
+#define PW_GS (SL_WHEEL_ITEM_GUN | SL_WHEEL_ITEM_SIDEARM)
+#define PW_GL SL_WHEEL_ITEM_GUN
+        /* A recorded Dam run before the KF7 (decoded from its .wheel
+         * sidecar): the empty hands, PP7 (S), DD44 and the Covert Modem, in the
+         * game's sorted order. Two sidearms and no longarm. */
+        static const pw_ent dam2[] = {
+            { 1,  SL_WHEEL_CLASS_MELEE,     SL_WHEEL_ITEM_BARE, SL_WHEEL_GRP_COUNT,  "HANDS" },
+            { 5,  SL_WHEEL_CLASS_GUN,       PW_GS,              SL_WHEEL_GRP_PISTOL, "PP7 (S)" },
+            { 6,  SL_WHEEL_CLASS_GUN,       PW_GS,              SL_WHEEL_GRP_PISTOL, "DD44" },
+            { 47, SL_WHEEL_CLASS_EQUIPMENT, 0,                  SL_WHEEL_GRP_COUNT,  "COVERT MODEM" },
+        };
+        /* ...and after it: the KF7 joins - the three guns that run ends with. */
+        static const pw_ent dam3[] = {
+            { 1,  SL_WHEEL_CLASS_MELEE,     SL_WHEEL_ITEM_BARE, SL_WHEEL_GRP_COUNT,  "HANDS" },
+            { 5,  SL_WHEEL_CLASS_GUN,       PW_GS,              SL_WHEEL_GRP_PISTOL, "PP7 (S)" },
+            { 6,  SL_WHEEL_CLASS_GUN,       PW_GS,              SL_WHEEL_GRP_PISTOL, "DD44" },
+            { 8,  SL_WHEEL_CLASS_GUN,       PW_GL,              SL_WHEEL_GRP_RIFLE,  "KF7" },
+            { 47, SL_WHEEL_CLASS_EQUIPMENT, 0,                  SL_WHEEL_GRP_COUNT,  "COVERT MODEM" },
+        };
+        /* Every kind at once: three sidearms (a machine pistol among them),
+         * three longarms (an SMG held like a rifle, a rifle, a launcher that
+         * also lives in EXPLOSIVE) and a grenade. */
+        static const pw_ent mix[] = {
+            { 1,  SL_WHEEL_CLASS_MELEE,     SL_WHEEL_ITEM_BARE, SL_WHEEL_GRP_COUNT,    "HANDS" },
+            { 5,  SL_WHEEL_CLASS_GUN,       PW_GS,              SL_WHEEL_GRP_PISTOL,   "PP7 (S)" },
+            { 6,  SL_WHEEL_CLASS_GUN,       PW_GS,              SL_WHEEL_GRP_PISTOL,   "DD44" },
+            { 7,  SL_WHEEL_CLASS_GUN,       PW_GS,              SL_WHEEL_GRP_SMG,      "KLOBB" },
+            { 8,  SL_WHEEL_CLASS_GUN,       PW_GL,              SL_WHEEL_GRP_RIFLE,    "KF7" },
+            { 10, SL_WHEEL_CLASS_GUN,       PW_GL,              SL_WHEEL_GRP_SMG,      "D5K" },
+            { 25, SL_WHEEL_CLASS_EXPLOSIVE, PW_GL,              SL_WHEEL_GRP_LAUNCHER, "ROCKET LAUNCH" },
+            { 26, SL_WHEEL_CLASS_EXPLOSIVE, 0,                  SL_WHEEL_GRP_COUNT,    "GRENADE" },
+        };
+        /* Spent single-use items, as the producer marks them: the grenades
+         * thrown, the modem installed - still in the game's inventory. */
+        static const pw_ent spent[] = {
+            { 1,  SL_WHEEL_CLASS_MELEE,     SL_WHEEL_ITEM_BARE,  SL_WHEEL_GRP_COUNT,  "HANDS" },
+            { 4,  SL_WHEEL_CLASS_GUN,       PW_GS,               SL_WHEEL_GRP_PISTOL, "PP7" },
+            { 26, SL_WHEEL_CLASS_EXPLOSIVE, SL_WHEEL_ITEM_SPENT, SL_WHEEL_GRP_COUNT,  "GRENADE" },
+            { 29, SL_WHEEL_CLASS_EXPLOSIVE, 0,                   SL_WHEEL_GRP_COUNT,  "REMOTE MINE" },
+            { 40, SL_WHEEL_CLASS_EQUIPMENT, 0,                   SL_WHEEL_GRP_COUNT,  "KEY A" },
+            { 41, SL_WHEEL_CLASS_EQUIPMENT, 0,                   SL_WHEEL_GRP_COUNT,  "KEY B" },
+            { 47, SL_WHEEL_CLASS_EQUIPMENT, SL_WHEEL_ITEM_SPENT, SL_WHEEL_GRP_COUNT,  "COVERT MODEM" },
+        };
+        sl_wheel_view v;
+        char msg[200];
+        int seen[SL_WHEEL_MAX_ITEMS], i, e0, ok;
+
+        /* LONGARM's stored choice is a pistol - the state a cross-category
+         * fallback could once leave behind. */
+        sl_settings_set(SL_SET_WHEEL_SLOT_1, 6);
+        sl_settings_set(SL_SET_WHEEL_SLOT_3, 5);
+        pw_set(dam2, 4, 21, 1); PW_IDLE();
+        PW_OPEN();
+        (void) sl_input_weapon_wheel_get(&v);
+        snprintf(msg, sizeof msg, "SIDEARM %d of %d, LONGARM %d of %d, AKIMBOs %d/%d", v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R],
+                 v.slot_total[SL_WHEEL_SLOT_SIDEARM_R], v.slot_entry[SL_WHEEL_SLOT_LONGARM_R],
+                 v.slot_total[SL_WHEEL_SLOT_LONGARM_R], v.slot_entry[SL_WHEEL_SLOT_SIDEARM_L],
+                 v.slot_entry[SL_WHEEL_SLOT_LONGARM_L]);
+        ck(PW_ON() && v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == 2 && v.slot_total[SL_WHEEL_SLOT_SIDEARM_R] == 2,
+           "two sidearms, no longarm: SIDEARM shows its stored DD44, and counts 2 (PP7 (S), DD44)", msg);
+        ck(v.slot_entry[SL_WHEEL_SLOT_LONGARM_R] == -1 && v.slot_total[SL_WHEEL_SLOT_LONGARM_R] == 0
+           && v.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == -1 && v.slot_total[SL_WHEEL_SLOT_LONGARM_L] == 0,
+           "... LONGARM is EMPTY with 0 - its stored PP7 (S) is a sidearm and nothing crosses over", msg);
+        PW_RS(0, -32767); PW_STEP(16);                 /* SIDEARM */
+        e0 = v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R];
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ok = v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == 1;
+        PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(ok && v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == e0 && v.slot_total[SL_WHEEL_SLOT_SIDEARM_R] == 2,
+           "... SIDEARM steps DD44 -> PP7 (S) -> DD44: a cycle of the two sidearms only", pw_st());
+        PW_RS(-23170, 23170); PW_STEP(16);            /* LONGARM */
+        r0 = stub_wheel_requests;
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 && pw_sel() == -9,
+           "... LB released on the empty LONGARM -> nothing equipped", pw_st());
+        ck(sl_settings_get(SL_SET_WHEEL_SLOT_3) == 5,
+           "... and LONGARM's stored choice is kept as it was (an empty slot stores nothing)", "");
+        PW_IDLE();
+
+        /* The run's three guns, with the same stored pistol. */
+        sl_settings_set(SL_SET_WHEEL_SLOT_1, 6);
+        sl_settings_set(SL_SET_WHEEL_SLOT_3, 5);
+        pw_set(dam3, 5, 22, 1); PW_IDLE();
+        PW_OPEN();
+        (void) sl_input_weapon_wheel_get(&v);
+        snprintf(msg, sizeof msg, "SIDEARM %d of %d, LONGARM %d of %d", v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R],
+                 v.slot_total[SL_WHEEL_SLOT_SIDEARM_R], v.slot_entry[SL_WHEEL_SLOT_LONGARM_R],
+                 v.slot_total[SL_WHEEL_SLOT_LONGARM_R]);
+        ck(v.slot_entry[SL_WHEEL_SLOT_SIDEARM_R] == 2 && v.slot_total[SL_WHEEL_SLOT_SIDEARM_R] == 2
+           && v.slot_entry[SL_WHEEL_SLOT_LONGARM_R] == 3 && v.slot_total[SL_WHEEL_SLOT_LONGARM_R] == 1,
+           "PP7 (S), DD44, KF7: SIDEARM DD44 of 2, LONGARM KF7 of 1 - never PP7 (S), and no total of 3", msg);
+        PW_RS(-23170, 23170); PW_STEP(16);            /* LONGARM */
+        r0 = stub_wheel_requests;
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 13 && stub_req_item == 8,
+           "... LB released on LONGARM -> the KF7 equipped", pw_st());
+        PW_IDLE();
+
+        /* Every kind at once. */
+        sl_settings_set(SL_SET_WHEEL_SLOT_1, 0);
+        sl_settings_set(SL_SET_WHEEL_SLOT_3, 0);
+        pw_set(mix, 8, 23, 0); PW_IDLE();
+        PW_OPEN();
+        (void) sl_input_weapon_wheel_get(&v);
+        snprintf(msg, sizeof msg, "SIDEARM of %d, LONGARM of %d, EXPLOSIVE of %d",
+                 v.slot_total[SL_WHEEL_SLOT_SIDEARM_R], v.slot_total[SL_WHEEL_SLOT_LONGARM_R],
+                 v.slot_total[SL_WHEEL_SLOT_EXPLOSIVE]);
+        ck(v.slot_total[SL_WHEEL_SLOT_SIDEARM_R] == 3 && v.slot_total[SL_WHEEL_SLOT_LONGARM_R] == 3
+           && v.slot_total[SL_WHEEL_SLOT_EXPLOSIVE] == 2,
+           "mixed: SIDEARM counts 3 (PP7 (S), DD44, Klobb), LONGARM 3 (KF7, D5K, launcher), EXPLOSIVE 2", msg);
+        {
+            static const struct { int slot, x, y, n; int want[3]; const char *what; } walk[] = {
+                { SL_WHEEL_SLOT_SIDEARM_R,      0, -32767, 3, { 1, 2, 3 }, "SIDEARM walks exactly PP7 (S), DD44, Klobb and comes back" },
+                { SL_WHEEL_SLOT_LONGARM_R, -23170,  23170, 3, { 4, 5, 6 }, "LONGARM walks exactly KF7, D5K, the launcher and comes back" },
+            };
+            int w;
+            for (w = 0; w < 2; w++) {
+                int start, step;
+                memset(seen, 0, sizeof seen);
+                PW_RS(walk[w].x, walk[w].y); PW_STEP(16);
+                (void) sl_input_weapon_wheel_get(&v);
+                start = v.slot_entry[walk[w].slot];
+                ok = 1;
+                for (step = 0; step < walk[w].n; step++) {
+                    (void) sl_input_weapon_wheel_get(&v);
+                    i = v.slot_entry[walk[w].slot];
+                    if (i < 0 || i >= SL_WHEEL_MAX_ITEMS) { ok = 0; break; }
+                    seen[i]++;
+                    PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+                }
+                (void) sl_input_weapon_wheel_get(&v);
+                for (i = 0; i < 3; i++) if (seen[walk[w].want[i]] != 1) ok = 0;
+                snprintf(msg, sizeof msg, "start %d, end %d, seen %d %d %d", start, v.slot_entry[walk[w].slot],
+                         seen[walk[w].want[0]], seen[walk[w].want[1]], seen[walk[w].want[2]]);
+                ck(ok && v.slot_entry[walk[w].slot] == start, walk[w].what, msg);
+            }
+        }
+        r0 = stub_wheel_requests;
+        PW_RS(0, 0); PW_STEP(16); PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0, "... released in the hub -> nothing equipped", pw_st());
+        PW_IDLE();
+
+        /* Spent single-use items are not offered. */
+        pw_set(spent, 7, 24, 1); PW_IDLE();
+        PW_OPEN();
+        (void) sl_input_weapon_wheel_get(&v);
+        snprintf(msg, sizeof msg, "EQUIPMENT %d of %d, EXPLOSIVE %d of %d", v.slot_entry[SL_WHEEL_SLOT_EQUIPMENT],
+                 v.slot_total[SL_WHEEL_SLOT_EQUIPMENT], v.slot_entry[SL_WHEEL_SLOT_EXPLOSIVE],
+                 v.slot_total[SL_WHEEL_SLOT_EXPLOSIVE]);
+        ck(v.slot_total[SL_WHEEL_SLOT_EQUIPMENT] == 2 && v.slot_total[SL_WHEEL_SLOT_EXPLOSIVE] == 1
+           && v.slot_entry[SL_WHEEL_SLOT_EXPLOSIVE] == 3,
+           "spent modem and grenades: EQUIPMENT counts 2 (the keys), EXPLOSIVE 1 (the mine)", msg);
+        PW_RS(23170, 23170); PW_STEP(16);              /* EQUIPMENT */
+        memset(seen, 0, sizeof seen);
+        for (i = 0; i < 4; i++) {
+            (void) sl_input_weapon_wheel_get(&v);
+            if (v.slot_entry[SL_WHEEL_SLOT_EQUIPMENT] >= 0) seen[v.slot_entry[SL_WHEEL_SLOT_EQUIPMENT]]++;
+            PW_DR(1); PW_STEP(16); PW_DR(0); PW_STEP(16);
+        }
+        ck(seen[4] == 2 && seen[5] == 2 && seen[6] == 0,
+           "... stepping EQUIPMENT four times visits KEY A and KEY B only, never the installed modem", pw_st());
+        /* A second modem is picked up while the ring is open. */
+        stub_items.items[6].flags = 0; stub_items.serial = 25; PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(PW_ON() && v.slot_total[SL_WHEEL_SLOT_EQUIPMENT] == 3,
+           "the modem usable again mid-ring (serial advanced) -> EQUIPMENT counts 3", pw_st());
+        /* Everything in EQUIPMENT used up mid-ring. */
+        stub_items.items[4].flags = stub_items.items[5].flags = stub_items.items[6].flags = SL_WHEEL_ITEM_SPENT;
+        stub_items.serial = 26; PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&v);
+        ck(PW_ON() && v.slot_total[SL_WHEEL_SLOT_EQUIPMENT] == 0 && v.slot_entry[SL_WHEEL_SLOT_EQUIPMENT] == -1,
+           "every equipment entry spent mid-ring -> EQUIPMENT empty, 0", pw_st());
+        PW_RS(23170, 23170); PW_STEP(16);
+        r0 = stub_wheel_requests;
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0,
+           "... LB released on it -> nothing equipped (no spent item is ever requested)", pw_st());
+        PW_IDLE();
+        sl_settings_set(SL_SET_WHEEL_SLOT_1, 0);
+        sl_settings_set(SL_SET_WHEEL_SLOT_3, 0);
+#undef PW_GS
+#undef PW_GL
+    }
+    pw_items(); PW_IDLE();
+
+    printf("\n== CONTROLLER WEAPON WHEEL: closure without an equip ==\n");
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    stub_pad_present = 0; sl_input_live_device_change(); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0, "the pad unplugged mid-gesture -> ring shut, nothing equipped", pw_st());
+    PW_STEP(16); PW_STEP(300);
+    ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "... and nothing later either (no tap)", pw_st());
+    PW_LB(0);
+    stub_pad_present = 1; sl_input_live_device_change(); PW_IDLE();
+
+    /* ANOTHER PAD TAKES OVER: pad 1 opens, pad 2 is touched. */
+    stub_pad2_present = 1; memset(stub_pad2b, 0, sizeof stub_pad2b); memset(stub_pad2a, 0, sizeof stub_pad2a);
+    sl_input_live_device_change(); PW_STEP(16);
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT, "two pads: pad 1 opens and points", pw_st());
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    stub_pad2b[SDL_CONTROLLER_BUTTON_A] = 1; PW_STEP(16);
+    stub_pad2b[SDL_CONTROLLER_BUTTON_A] = 0; PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0, "pad 2 touched -> pad 1's ring shut, nothing equipped", pw_st());
+    PW_LB(0); PW_RS(0, 0); PW_STEP(16);
+    ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "pad 1's LB released afterwards -> no equip, no tap", pw_st());
+    /* The first poll only makes pad 2 the active pad (read_pad runs after
+     * the wheel block); its LB is the ring's from the next poll on. */
+    stub_pad2b[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = 1; PW_STEP(10); PW_STEP(10); PW_STEP(250);
+    ck(PW_ON(), "pad 2's own LB held -> pad 2 opens a ring of its own", pw_st());
+    stub_pad2a[SDL_CONTROLLER_AXIS_RIGHTX] = 23170;
+    stub_pad2a[SDL_CONTROLLER_AXIS_RIGHTY] = 23170; PW_STEP(16);
+    r0 = stub_wheel_requests;
+    stub_pad2b[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = 0; PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 12,
+       "pad 2 points and releases -> KEY A equipped", pw_st());
+    stub_pad2a[SDL_CONTROLLER_AXIS_RIGHTX] = 0;
+    stub_pad2a[SDL_CONTROLLER_AXIS_RIGHTY] = 0; PW_STEP(16);
+    stub_pad2_present = 0; sl_input_live_device_change(); PW_STEP(16);
+    stub_padb[SDL_CONTROLLER_BUTTON_A] = 1; PW_STEP(16); stub_padb[SDL_CONTROLLER_BUTTON_A] = 0;
+    PW_IDLE();
+
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    sl_input_live_focus(0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0, "focus lost mid-gesture -> ring shut, nothing equipped", pw_st());
+    PW_LB(0); PW_RS(0, 0); PW_STEP(16);
+    ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "... LB released unfocused -> no equip, no tap", pw_st());
+    sl_input_live_focus(1); PW_IDLE();
+
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    stub_menu = H_MENU_WATCH; PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0, "the watch opens mid-gesture -> ring shut, nothing equipped", pw_st());
+    PW_LB(0); PW_RS(0, 0); PW_STEP(16);
+    ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "... LB released in the watch -> no equip, no tap", pw_st());
+    stub_menu = 0; PW_IDLE();
+
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 && pw_src_is(SL_ACT_AIM, 1, "pad:LB"),
+       "WEAPON WHEEL turned off mid-gesture -> ring shut, nothing equipped, LB is AIM's again", pw_st());
+    PW_RS(0, 0); PW_STEP(16);
+    ck((act_held & (1u << ACT_AIM)) != 0, "... the still-held LB now aims", pw_st());
+    PW_LB(0); PW_STEP(16);
+    ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0, "... released -> no wheel request", pw_st());
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 1); PW_IDLE();
+
+    printf("\n== CONTROLLER WEAPON WHEEL: TOGGLE, and the right stick under SOUTHPAW sticks ==\n");
+    sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_TOGGLE); PW_IDLE();
+    PW_LB(1); PW_STEP(16);
+    ck(PW_ON() && pw_sel() == -1, "TOGGLE: LB press -> the ring opens at once, in the hub", pw_st());
+    PW_LB(0); PW_STEP(16);
+    ck(PW_ON(), "TOGGLE: LB released -> still open", pw_st());
+    PW_RS(23170, 23170); PW_STEP(16);
+    r0 = stub_wheel_requests;
+    PW_LB(1); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 12,
+       "TOGGLE: second LB press with the stick on EQUIPMENT -> KEY A equipped, shut", pw_st());
+    PW_LB(0); PW_RS(0, 0); PW_STEP(16); PW_STEP(16);
+    PW_LB(1); PW_STEP(16); PW_LB(0); PW_STEP(16);
+    ck(PW_ON() && pw_sel() == -1, "TOGGLE: reopened in the hub", pw_st());
+    PW_RS(23170, 23170); PW_STEP(16); PW_RS(0, 0); PW_STEP(16);
+    r0 = stub_wheel_requests;
+    PW_LB(1); PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 && pw_sel() == -9,
+       "TOGGLE: stick let go to the hub, then LB pressed -> shut, nothing equipped", pw_st());
+    PW_LB(0); PW_STEP(16);
+    ck(!PW_ON(), "TOGGLE: releasing that press does not reopen", pw_st());
+    sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_HOLD); PW_IDLE();
+    sl_settings_set(SL_SET_PAD_STICK_LAYOUT, SL_STICK_LAYOUT_SOUTHPAW); PW_IDLE();
+    PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+    ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT,
+       "SOUTHPAW sticks: the PHYSICAL right stick still points", pw_st());
+    PW_RS(0, 0); PW_STEP(16);
+    ck(PW_ON() && pw_sel() == -1, "SOUTHPAW sticks: ... and its return still re-centres", pw_st());
+    PW_IDLE();
+    sl_settings_set(SL_SET_PAD_STICK_LAYOUT, SL_STICK_LAYOUT_DEFAULT); PW_IDLE();
+
+    printf("\n== CONTROLLER WEAPON WHEEL: the keyboard / mouse ring is unchanged ==\n");
+    r0 = stub_wheel_requests;
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(10); PW_STEP(250);
+    ck(!PW_ON(), "Q held, pointer NOT captured -> no ring (the KBM ring still needs the capture)", pw_st());
+    PW_IDLE();
+    sl_input_live_click(SDL_BUTTON_LEFT, 1); PW_STEP(16);
+    ck(stub_relmode == 1, "a click captures", pw_st());
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(10); PW_STEP(250);
+    ck(PW_ON() && pw_sel() == -1, "Q held 250 ms, captured -> ring in the hub", pw_st());
+    PW_LB(1); PW_STEP(16); PW_LB(0); PW_STEP(16);
+    ck(PW_ON(), "LB pressed and released during a Q gesture -> not its gesture, still open", pw_st());
+    stub_dx = PHYS_DX(45); stub_dy = PHYS_DY(45); PW_STEP(16); stub_dx = stub_dy = 0;
+    ck(pw_sel() == SL_WHEEL_SLOT_EQUIPMENT, "mouse DOWN-RIGHT 45,45 -> EQUIPMENT", pw_st());
+    PW_STEP(16); PW_STEP(16);
+    ck(pw_sel() == SL_WHEEL_SLOT_EQUIPMENT,
+       "mouse selection with the pad's stick at rest -> kept (only a stick selection returns to the hub)", pw_st());
+    stub_keys[SDL_SCANCODE_D] = 1; PW_STEP(16); stub_keys[SDL_SCANCODE_D] = 0; PW_STEP(16);
+    ck(pw_eq_entry() == 3 && ch_strafe == 0, "D -> next item (KEY B), no strafe", pw_st());
+    r0 = stub_wheel_requests;
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 13, "Q released -> KEY B equipped", pw_st());
+    PW_IDLE();
+
+    printf("\n== Q DOUBLE TAP: previous selected item, no holster ==\n");
+    /* The keyboard gesture is captured here. Give the snapshot two observed
+     * choices so the previous item is unambiguous. */
+    stub_items.current = 2; PW_STEP(16);  /* KEY A */
+    stub_items.current = 3; PW_STEP(16);  /* KEY B */
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    ck(stub_wheel_requests == r0 && stub_wheel_toggles == t0,
+       "one Q tap -> no equip and no holster", pw_st());
+    PW_STEP(70);
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    ck(stub_wheel_requests == r0 + 1 && stub_req_index == 12
+       && stub_req_item == 40 && stub_req_left == 0 && stub_wheel_toggles == t0,
+       "two Q taps -> previous item KEY A, no holster", pw_st());
+    pw_apply(); PW_STEP(16);
+    PW_STEP(350);
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    ck(stub_wheel_requests == r0 + 2 && stub_req_item == 41,
+       "the next double tap returns to KEY B", pw_st());
+    PW_IDLE();
+    r0 = stub_wheel_requests;
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    PW_STEP(350);
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    ck(stub_wheel_requests == r0, "Q taps over 300 ms apart -> no switch", pw_st());
+    PW_IDLE();
+
+    /* ---- r172: LT / RT and the LEFT / RIGHT mouse buttons step the ring ----
+     * pw_items: EQUIPMENT lists KEY A, KEY B, KEY C (entries 2, 3, 4, request
+     * indices 12, 13, 14). Each pulled / pressed control below is let go of
+     * again explicitly - for the mouse with its up EVENT, which is what ends
+     * the ring's mask in production. */
+#define PW_LT(v)   (stub_pada[SDL_CONTROLLER_AXIS_TRIGGERLEFT]  = (Sint16) (v))
+#define PW_RT(v)   (stub_pada[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = (Sint16) (v))
+#define PW_FIRE    ((act_held & (1u << ACT_FIRE)) != 0)
+#define PW_AIM     ((act_held & (1u << ACT_AIM)) != 0)
+#define PW_MDOWN(b) do { stub_buttons |= SDL_BUTTON(b); sl_input_live_click((b), 1); } while (0)
+#define PW_MUP(b)   do { stub_buttons &= ~SDL_BUTTON(b); sl_input_live_release(b); } while (0)
+#define PW_EQ_PT() do { stub_dx = PHYS_DX(45); stub_dy = PHYS_DY(45); PW_STEP(16); stub_dx = stub_dy = 0; } while (0)
+#define PW_Q_OPEN() do { stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(10); PW_STEP(250); } while (0)
+    {
+        sl_wheel_view a, b;
+        int pulses, same;
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): the triggers, controller ring ==\n");
+        sl_bindings_layout_apply(SL_BUTTON_LAYOUT_DEFAULT); PW_LT(0); PW_RT(0); PW_IDLE();
+        ck(pw_src_is(SL_ACT_FIRE, 0, "pad:RT") && pw_src_is(SL_ACT_AIM, 0, "pad:LT"),
+           "DEFAULT wheel form: FIRE is RT, AIM is LT", "");
+        ck(held_after_trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) == (1u << ACT_FIRE)
+           && held_after_trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT) == (1u << ACT_AIM),
+           "outside the ring: RT fires and LT aims, as before", "");
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT && pw_eq_entry() == 2,
+           "LB ring pointed at EQUIPMENT: KEY A", pw_st());
+        PW_RT(20000); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 3 && act_on == 0 && act_pulse[ACT_FIRE] == 0 && out_b == 0,
+           "RT pulled -> NEXT item (KEY B); no FIRE, no N64 button, ring still open", pw_st());
+        PW_STEP(16); PW_STEP(16);
+        ck(pw_eq_entry() == 3, "RT held -> no repeat", pw_st());
+        PW_RT(6000); PW_STEP(16); PW_RT(20000); PW_STEP(16);
+        ck(pw_eq_entry() == 3, "RT eased to 6000 (above the 4000 release) and pulled again -> no second step", pw_st());
+        PW_RT(0); PW_STEP(16); PW_RT(20000); PW_STEP(16);
+        ck(pw_eq_entry() == 4, "RT let go, pulled again -> one more step (KEY C)", pw_st());
+        PW_RT(0); PW_STEP(16); PW_RT(20000); PW_STEP(16); PW_RT(0); PW_STEP(16);
+        ck(pw_eq_entry() == 2, "RT again -> wraps to KEY A (a cycle)", pw_st());
+        PW_LT(20000); PW_STEP(16);
+        ck(pw_eq_entry() == 4 && act_on == 0 && act_pulse[ACT_AIM] == 0,
+           "LT pulled -> PREVIOUS item (wraps to KEY C); no AIM", pw_st());
+        PW_LT(0); PW_STEP(16); PW_LT(7000); PW_STEP(16);
+        ck(pw_eq_entry() == 4, "LT to 7000 (short of the 8000 step depth) -> no step", pw_st());
+        PW_LT(20000); PW_STEP(16);
+        ck(pw_eq_entry() == 3, "... deeper past 8000 -> one step back (KEY B)", pw_st());
+        /* Closed while the trigger that stepped is still pulled. */
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles; pulses = 0;
+        PW_LB(0); PW_STEP(16);
+        pulses += act_pulse[ACT_AIM];
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 13 && stub_wheel_toggles == t0
+           && act_on == 1 && !PW_AIM,
+           "LB released with LT still pulled -> KEY B equipped, and LT does NOT aim", pw_st());
+        PW_STEP(16); PW_STEP(16);
+        pulses += act_pulse[ACT_AIM];
+        ck(!PW_AIM && pulses == 0, "... LT still pulled two polls later -> still no AIM, and no AIM edge at any point", pw_st());
+        PW_LT(6000); PW_STEP(16);
+        ck(!PW_AIM && act_pulse[ACT_AIM] == 0, "... eased to 6000 -> still nothing", pw_st());
+        PW_LT(0); PW_STEP(16); PW_LT(20000); PW_STEP(16);
+        ck(PW_AIM && act_pulse[ACT_AIM] == 1, "LT let go and pulled again outside the ring -> AIM, as a fresh press", pw_st());
+        PW_LT(0); PW_RS(0, 0); PW_STEP(16);
+        /* The same for the fire trigger, closed in the poll it is pulled. */
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        r0 = stub_wheel_requests;
+        PW_RT(20000); PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 13 && !PW_FIRE && act_pulse[ACT_FIRE] == 0,
+           "RT pulled in the SAME poll LB is released -> stepped first, KEY B equipped, no FIRE", pw_st());
+        PW_STEP(16);
+        ck(!PW_FIRE && act_pulse[ACT_FIRE] == 0, "... RT still pulled -> no FIRE", pw_st());
+        PW_RT(0); PW_STEP(16); PW_RT(20000); PW_STEP(16);
+        ck(PW_FIRE && act_pulse[ACT_FIRE] == 1, "... let go and pulled again -> FIRE", pw_st());
+        PW_RT(0); PW_IDLE();
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): triggers held at the open, the hub, an empty slot ==\n");
+        PW_RT(20000); PW_STEP(16);
+        ck(PW_FIRE, "RT pulled before the ring -> firing (sanity)", pw_st());
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16); PW_STEP(16); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2 && act_on == 0, "ring opened with RT already pulled -> no step (KEY A)", pw_st());
+        PW_RT(0); PW_STEP(16); PW_RT(20000); PW_STEP(16);
+        ck(pw_eq_entry() == 3, "... let go and pulled again inside the ring -> that NEW pull steps", pw_st());
+        PW_RT(0); PW_STEP(16);
+        PW_LT(20000); PW_STEP(16);           /* back to KEY A */
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && !PW_AIM, "LB released with that LT still pulled -> no AIM", pw_st());
+        PW_LT(0); PW_IDLE();
+        /* A trigger that was the player's before the ring is not the ring's. */
+        PW_LT(20000); PW_STEP(16);
+        PW_OPEN(); PW_STEP(16);
+        PW_LB(0); PW_STEP(16); PW_STEP(16);
+        ck(!PW_ON() && PW_AIM, "LT held from before the ring, ring closed in the hub -> aiming again (not the ring's pull)", pw_st());
+        PW_LT(0); PW_IDLE();
+        PW_OPEN();
+        (void) sl_input_weapon_wheel_get(&a);
+        PW_RT(20000); PW_STEP(16); PW_RT(0); PW_STEP(16);
+        PW_LT(20000); PW_STEP(16); PW_LT(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&b);
+        same = memcmp(a.slot_pos, b.slot_pos, sizeof a.slot_pos) == 0
+            && memcmp(a.slot_entry, b.slot_entry, sizeof a.slot_entry) == 0;
+        ck(PW_ON() && b.selected_slot == -1 && same && act_on == 0, "RT and LT in the HUB -> nothing changes", pw_st());
+        PW_RS(-32767, 0); PW_STEP(16);       /* LONGARM's AKIMBO: no gun at all */
+        (void) sl_input_weapon_wheel_get(&a);
+        PW_RT(20000); PW_STEP(16); PW_RT(0); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&b);
+        same = memcmp(a.slot_pos, b.slot_pos, sizeof a.slot_pos) == 0
+            && memcmp(a.slot_entry, b.slot_entry, sizeof a.slot_entry) == 0;
+        ck(PW_ON() && b.selected_slot == SL_WHEEL_SLOT_LONGARM_L && b.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == -1 && same,
+           "RT on an EMPTY slot -> nothing changes", pw_st());
+        r0 = stub_wheel_requests;
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0, "... released there -> nothing equipped", pw_st());
+        PW_IDLE();
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): SOUTHPAW, where LT fires ==\n");
+        sl_bindings_layout_apply(SL_BUTTON_LAYOUT_SOUTHPAW); PW_IDLE();
+        ck(pw_src_is(SL_ACT_FIRE, 0, "pad:LT") && pw_src_is(SL_ACT_AIM, 0, "pad:RT")
+           && pw_src_is(SL_ACT_WEAPON_WHEEL, 0, "pad:LB"),
+           "SOUTHPAW wheel form: FIRE LT, AIM RT, LB opens the ring", "");
+        ck(held_after_trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT) == (1u << ACT_FIRE),
+           "outside the ring: LT fires", "");
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        PW_LT(20000); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 4 && act_pulse[ACT_FIRE] == 0, "LT -> PREVIOUS item (KEY C), no FIRE", pw_st());
+        PW_LT(0); PW_STEP(16); PW_RT(20000); PW_STEP(16);
+        ck(pw_eq_entry() == 2 && act_pulse[ACT_AIM] == 0, "RT -> NEXT item (KEY A), no AIM", pw_st());
+        PW_RT(0); PW_STEP(16); PW_LT(20000); PW_STEP(16);
+        r0 = stub_wheel_requests; pulses = 0;
+        PW_LB(0); PW_STEP(16); pulses += act_pulse[ACT_FIRE];
+        PW_STEP(16); pulses += act_pulse[ACT_FIRE];
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 14 && !PW_FIRE && pulses == 0,
+           "LB released with LT (FIRE) still pulled -> KEY C equipped, no shot, no FIRE edge", pw_st());
+        PW_LT(0); PW_STEP(16); PW_LT(20000); PW_STEP(16);
+        ck(PW_FIRE && act_pulse[ACT_FIRE] == 1, "... let go and pulled again -> fires", pw_st());
+        PW_LT(0); PW_IDLE();
+        sl_bindings_layout_apply(SL_BUTTON_LAYOUT_DEFAULT); PW_IDLE();
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): the triggers under TOGGLE, and a trigger as the opener ==\n");
+        sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_TOGGLE); PW_IDLE();
+        PW_LB(1); PW_STEP(16); PW_LB(0); PW_STEP(16);
+        PW_RS(23170, 23170); PW_STEP(16);
+        PW_RT(20000); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 3, "TOGGLE: RT steps to KEY B, the ring stays open", pw_st());
+        r0 = stub_wheel_requests;
+        PW_LB(1); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 13 && !PW_FIRE,
+           "TOGGLE: LB pressed again -> KEY B equipped and shut; the RT still pulled does not fire", pw_st());
+        PW_LB(0); PW_RT(0); PW_STEP(16);
+        PW_RT(20000); PW_STEP(16);
+        ck(!PW_ON() && PW_FIRE, "... RT pulled afresh after the close -> fires", pw_st());
+        PW_RT(0); PW_IDLE();
+        {
+            sl_bind_source rt;
+            sl_bindings_source_parse("pad:RT", &rt);
+            sl_bindings_set(SL_ACT_WEAPON_WHEEL, 1, 1, &rt, &from); PW_STEP(16);
+            ck(pw_src_is(SL_ACT_WEAPON_WHEEL, 1, "pad:RT"), "RT bound to WEAPON WHEEL in the editor (TOGGLE)", "");
+            PW_RT(20000); PW_STEP(16); PW_RT(0); PW_STEP(16);
+            PW_RS(23170, 23170); PW_STEP(16);
+            ck(PW_ON() && pw_eq_entry() == 2, "RT the opener: a pull opens the ring, stepping nothing (KEY A)", pw_st());
+            r0 = stub_wheel_requests;
+            PW_RT(20000); PW_STEP(16);
+            ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 12,
+               "... the closing pull equips KEY A - it is the opener, not a forward step", pw_st());
+            PW_RT(0); PW_STEP(16);
+            sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_HOLD);
+            sl_bindings_reset_defaults(); PW_IDLE();
+            ck(sl_bindings_layout_get() == SL_BUTTON_LAYOUT_DEFAULT && pw_src_is(SL_ACT_WEAPON_WHEEL, 1, "none"),
+               "defaults restored, HOLD", "");
+        }
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): LEFT / RIGHT click, keyboard / mouse ring ==\n");
+        /* The capture is still held from the section above. */
+        ck(stub_relmode == 1, "the pointer is captured (keyboard / mouse ring)", "");
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16);
+        ck(PW_AIM, "outside the ring: right mouse aims, as before", pw_st());
+        PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16);
+        ck(PW_FIRE, "outside the ring: left mouse fires, as before", pw_st());
+        PW_MUP(SDL_BUTTON_LEFT); PW_STEP(16);
+        PW_Q_OPEN(); PW_EQ_PT();
+        ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT && pw_eq_entry() == 2, "Q ring pointed at EQUIPMENT: KEY A", pw_st());
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 3 && act_on == 0 && out_b == 0, "RIGHT click -> NEXT item (KEY B), no AIM, no N64 button", pw_st());
+        PW_STEP(16); PW_STEP(16);
+        ck(pw_eq_entry() == 3, "RIGHT held -> no repeat", pw_st());
+        PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2 && act_on == 0, "LEFT click -> PREVIOUS item (KEY A), ring stays open, no FIRE", pw_st());
+        PW_MUP(SDL_BUTTON_LEFT); PW_STEP(16);
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_MUP(SDL_BUTTON_LEFT);
+        stub_buttons |= SDL_BUTTON(SDL_BUTTON_LEFT); sl_input_live_click(SDL_BUTTON_LEFT, 2); PW_MUP(SDL_BUTTON_LEFT);
+        PW_STEP(16);
+        ck(pw_eq_entry() == 3, "a quick double LEFT click -> two steps back (KEY C, then KEY B)", pw_st());
+        /* The other step controls are kept. */
+        sl_input_live_wheel(-1); PW_STEP(16);
+        ck(pw_eq_entry() == 2, "mouse wheel down -> previous (KEY A), unchanged", pw_st());
+        stub_keys[SDL_SCANCODE_RIGHT] = 1; PW_STEP(16); stub_keys[SDL_SCANCODE_RIGHT] = 0; PW_STEP(16);
+        ck(pw_eq_entry() == 3, "Right arrow -> next (KEY B), unchanged", pw_st());
+        stub_keys[SDL_SCANCODE_A] = 1; PW_STEP(16); stub_keys[SDL_SCANCODE_A] = 0; PW_STEP(16);
+        ck(pw_eq_entry() == 2 && ch_strafe == 0, "A -> previous (KEY A), no strafe, unchanged", pw_st());
+        /* Closed while the click that stepped is still held. */
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16);
+        r0 = stub_wheel_requests; pulses = 0;
+        stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16); pulses += act_pulse[ACT_AIM];
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 13 && act_on == 1 && !PW_AIM,
+           "Q released with RIGHT still held -> KEY B equipped, and RIGHT does NOT aim", pw_st());
+        PW_STEP(16); PW_STEP(16); pulses += act_pulse[ACT_AIM];
+        ck(!PW_AIM && pulses == 0, "... still held two polls later -> no AIM, and no AIM edge at any point", pw_st());
+        PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16); PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16);
+        ck(PW_AIM && act_pulse[ACT_AIM] == 1, "... released and pressed outside the ring -> AIM, as a fresh press", pw_st());
+        PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        PW_Q_OPEN(); PW_EQ_PT();
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16);
+        r0 = stub_wheel_requests; pulses = 0;
+        stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16); pulses += act_pulse[ACT_FIRE];
+        PW_STEP(16); pulses += act_pulse[ACT_FIRE];
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 14 && !PW_FIRE && pulses == 0,
+           "LEFT click (KEY C), Q released with LEFT still held -> KEY C equipped, no shot, no FIRE edge", pw_st());
+        PW_MUP(SDL_BUTTON_LEFT); PW_STEP(16); PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16);
+        ck(PW_FIRE, "... released and pressed outside the ring -> fires", pw_st());
+        PW_MUP(SDL_BUTTON_LEFT); PW_IDLE();
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): clicks held at the open, the hub, an empty slot ==\n");
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16);
+        PW_Q_OPEN(); PW_EQ_PT(); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2, "RIGHT already held at the open -> no step (KEY A)", pw_st());
+        r0 = stub_wheel_requests;
+        stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && PW_AIM,
+           "... Q released -> KEY A equipped, and that RIGHT (the player's before the ring) aims again", pw_st());
+        PW_MUP(SDL_BUTTON_RIGHT); PW_IDLE();
+        PW_Q_OPEN();
+        (void) sl_input_weapon_wheel_get(&a);
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16); PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16); PW_MUP(SDL_BUTTON_LEFT); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&b);
+        same = memcmp(a.slot_pos, b.slot_pos, sizeof a.slot_pos) == 0
+            && memcmp(a.slot_entry, b.slot_entry, sizeof a.slot_entry) == 0;
+        ck(PW_ON() && b.selected_slot == -1 && same, "RIGHT and LEFT click in the HUB -> nothing changes", pw_st());
+        stub_dx = PHYS_DX(-45); stub_dy = PHYS_DY(0); PW_STEP(16); stub_dx = stub_dy = 0;
+        (void) sl_input_weapon_wheel_get(&a);
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16); PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        (void) sl_input_weapon_wheel_get(&b);
+        same = memcmp(a.slot_pos, b.slot_pos, sizeof a.slot_pos) == 0
+            && memcmp(a.slot_entry, b.slot_entry, sizeof a.slot_entry) == 0;
+        ck(PW_ON() && b.selected_slot == SL_WHEEL_SLOT_LONGARM_L && b.slot_entry[SL_WHEEL_SLOT_LONGARM_L] == -1 && same,
+           "RIGHT click on an EMPTY slot -> nothing changes", pw_st());
+        r0 = stub_wheel_requests;
+        stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0, "... Q released there -> nothing equipped", pw_st());
+        PW_IDLE();
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): TOGGLE - a left click steps, it no longer closes ==\n");
+        sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_TOGGLE); PW_IDLE();
+        stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(16); stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+        PW_EQ_PT();
+        ck(PW_ON() && pw_eq_entry() == 2, "TOGGLE: Q pressed once -> open, pointed at EQUIPMENT", pw_st());
+        r0 = stub_wheel_requests;
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16); PW_MUP(SDL_BUTTON_LEFT); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 4 && stub_wheel_requests == r0,
+           "TOGGLE: LEFT click -> PREVIOUS item (KEY C); the ring STAYS OPEN and nothing is equipped", pw_st());
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16); PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2 && stub_wheel_requests == r0, "TOGGLE: RIGHT click -> NEXT item (KEY A), still open", pw_st());
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16);
+        stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 13 && !PW_AIM,
+           "TOGGLE: RIGHT (KEY B) held, Q pressed again -> KEY B equipped and shut; RIGHT does not aim", pw_st());
+        stub_keys[SDL_SCANCODE_Q] = 0; PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        ck(!PW_ON(), "TOGGLE: releasing does not reopen", pw_st());
+        stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(16); stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+        PW_EQ_PT();
+        r0 = stub_wheel_requests;
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16);
+        sl_input_live_escape(); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 && !PW_FIRE,
+           "TOGGLE: LEFT click then Escape -> cancelled, nothing equipped, and the held LEFT does not fire", pw_st());
+        PW_MUP(SDL_BUTTON_LEFT); PW_STEP(16);
+        sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_HOLD); PW_IDLE();
+
+        printf("\n== WEAPON WHEEL STEP CONTROLS (r172): only the device that owns the ring steps it ==\n");
+        /* A Q ring and the pad's triggers. */
+        PW_Q_OPEN(); PW_EQ_PT();
+        PW_RT(20000); PW_STEP(16); PW_RT(0); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2 && act_on == 0,
+           "Q ring: the pad's RT steps nothing (the gesture is the keyboard's)", pw_st());
+        PW_LT(20000); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2 && act_on == 0,
+           "Q ring: ... nor its LT", pw_st());
+        r0 = stub_wheel_requests;
+        stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 12 && !PW_AIM,
+           "... Q released with LT still pulled -> KEY A equipped; the pull made in the ring does not aim", pw_st());
+        PW_LT(0); PW_STEP(16); PW_LT(20000); PW_STEP(16);
+        ck(PW_AIM, "... LT let go and pulled again -> aims", pw_st());
+        PW_LT(0); PW_IDLE();
+        /* An LB ring and the mouse buttons. */
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        PW_MDOWN(SDL_BUTTON_RIGHT); PW_STEP(16); PW_MUP(SDL_BUTTON_RIGHT); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2 && act_on == 0,
+           "LB ring: a RIGHT click steps nothing (the gesture is the controller's)", pw_st());
+        PW_MDOWN(SDL_BUTTON_LEFT); PW_STEP(16);
+        ck(PW_ON() && pw_eq_entry() == 2 && act_on == 0,
+           "LB ring: ... nor a LEFT click", pw_st());
+        r0 = stub_wheel_requests;
+        PW_LB(0); PW_STEP(16); PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 + 1 && stub_req_index == 12 && !PW_FIRE,
+           "... LB released with LEFT still held -> KEY A equipped; the click made in the ring does not fire", pw_st());
+        PW_MUP(SDL_BUTTON_LEFT); PW_STEP(16);
+        /* A second pad's trigger: touching it hands the game to pad 2, which
+         * cancels pad 1's ring exactly as before, and it steps nothing. */
+        stub_pad2_present = 1; memset(stub_pad2b, 0, sizeof stub_pad2b); memset(stub_pad2a, 0, sizeof stub_pad2a);
+        sl_input_live_device_change(); PW_STEP(16);
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+        stub_pad2a[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = 20000; PW_STEP(16);
+        ck(pw_eq_entry() == 2 || !PW_ON(), "pad 2's RT during pad 1's ring -> no step on pad 1's ring", pw_st());
+        PW_STEP(16);
+        ck(!PW_ON() && stub_wheel_requests == r0 && stub_wheel_toggles == t0,
+           "... and pad 1's ring is cancelled, nothing equipped", pw_st());
+        stub_pad2a[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = 0; PW_LB(0); PW_RS(0, 0); PW_STEP(16);
+        stub_pad2_present = 0; sl_input_live_device_change(); PW_STEP(16);
+        stub_padb[SDL_CONTROLLER_BUTTON_A] = 1; PW_STEP(16); stub_padb[SDL_CONTROLLER_BUTTON_A] = 0;
+        PW_IDLE();
+        /* The triggers' mask ends with the pad that owned it. */
+        PW_OPEN(); PW_RS(23170, 23170); PW_STEP(16);
+        PW_RT(20000); PW_STEP(16);
+        PW_LB(0); PW_STEP(16);
+        ck(!PW_ON() && !PW_FIRE, "ring closed with its RT pull still held -> no FIRE", pw_st());
+        stub_pad_present = 0; sl_input_live_device_change(); PW_STEP(16);
+        PW_RT(0);
+        stub_pad_present = 1; sl_input_live_device_change(); PW_STEP(16);
+        stub_padb[SDL_CONTROLLER_BUTTON_A] = 1; PW_STEP(16); stub_padb[SDL_CONTROLLER_BUTTON_A] = 0; PW_STEP(16);
+        PW_RT(20000); PW_STEP(16);
+        ck(PW_FIRE, "... unplugged and back, RT pulled -> fires (the mask went with the pad)", pw_st());
+        PW_RT(0); PW_IDLE();
+    }
+
+    printf("\n== Q DOUBLE TAP: TOGGLE mode closes on the previous item ==\n");
+    sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_TOGGLE);
+    PW_IDLE();
+    stub_items.current = 2; PW_STEP(16);  /* KEY A */
+    stub_items.current = 3; PW_STEP(16);  /* KEY B */
+    r0 = stub_wheel_requests; t0 = stub_wheel_toggles;
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(16);
+    ck(PW_ON() && stub_wheel_requests == r0,
+       "TOGGLE: first Q opens the ring without equipping", pw_st());
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1
+       && stub_req_item == 40 && stub_wheel_toggles == t0,
+       "TOGGLE: second Q at the hub switches to previous KEY A", pw_st());
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+    r0 = stub_wheel_requests;
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(16);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+    stub_dx = PHYS_DX(45); stub_dy = PHYS_DY(45); PW_STEP(16);
+    stub_dx = stub_dy = 0;
+    ck(PW_ON() && pw_sel() == SL_WHEEL_SLOT_EQUIPMENT,
+       "TOGGLE: Q opens and mouse highlights EQUIPMENT", pw_st());
+    k = pw_eq_entry();
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(16);
+    ck(!PW_ON() && stub_wheel_requests == r0 + 1
+       && k >= 0 && stub_req_index == stub_items.items[k].index
+       && stub_req_item == stub_items.items[k].item,
+       "TOGGLE: second quick Q over a slot selects that slot", pw_st());
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(16);
+    sl_settings_set(SL_SET_WEAPON_WHEEL_MODE, SL_ACTION_MODE_HOLD);
+    PW_IDLE();
+
+    pw_guns();
+    stub_items.current = 1; stub_items.current_left = 5; PW_STEP(16); /* PP7 pair */
+    stub_items.current = 3; stub_items.current_left = 0; PW_STEP(16); /* KF7 */
+    r0 = stub_wheel_requests;
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    ck(stub_wheel_requests == r0 + 1 && stub_req_item == 5 && stub_req_left == 5,
+       "double Q restores the previous PP7 pair", pw_st());
+    pw_items(); stub_items.current = 3; PW_STEP(350); /* previous gun absent */
+    r0 = stub_wheel_requests;
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 1; PW_STEP(30);
+    stub_keys[SDL_SCANCODE_Q] = 0; PW_STEP(30);
+    ck(stub_wheel_requests == r0,
+       "previous item missing from inventory -> double Q equips nothing", pw_st());
+    PW_IDLE();
+#undef PW_LT
+#undef PW_RT
+#undef PW_FIRE
+#undef PW_AIM
+#undef PW_MDOWN
+#undef PW_MUP
+#undef PW_EQ_PT
+#undef PW_Q_OPEN
+
+    stub_items_on = 0;
+    sl_settings_set(SL_SET_WEAPON_WHEEL, 0);
+    sl_input_live_shutdown();
+    remove(path);
+    printf("\n%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+#undef PW_LB
+#undef PW_DL
+#undef PW_DR
+#undef PW_DU
+#undef PW_R3
+#undef PW_RS
+#undef PW_STEP
+#undef PW_ON
+#undef PW_WHEEL_BIT
+#undef PW_OPEN
+#undef PW_IDLE
+}
+
 int main(void)
 {
     int i, steps_up, steps_down, saw_centre;
@@ -2048,6 +3765,8 @@ int main(void)
         return case_pad_tune(1);
     if (one_case != NULL && strcmp(one_case, "hold-toggle") == 0)
         return case_hold_toggle();
+    if (one_case != NULL && strcmp(one_case, "pad-wheel") == 0)
+        return case_pad_wheel();
 
     /* set_grab only calls SDL_SetWindowMouseGrab when it has a window, exactly as
      * the SDL backend hands one over at init. A dummy non-NULL pointer is
@@ -2142,8 +3861,49 @@ int main(void)
     ck(out_b == SL_BTN_A, "Enter in a menu -> A (confirm)", st());
     press(SDL_SCANCODE_F, 0, 0);
     ck(out_b == SL_BTN_Z, "F -> N64 Z (fire)", st());
-    press(SDL_SCANCODE_Q, 0, 0);
-    ck(out_b == 0x0010, "Q -> N64 R (aim)", st());
+    /* Q IS THE WEAPON WHEEL'S, NOT AIM'S (B-132; sl_bindings.c:470-472: AIM is
+     * right mouse with its second keyboard slot empty, WEAPON_WHEEL is middle
+     * mouse and Q). Historical: until the wheel, Q was AIM's second key and
+     * sent N64 R. With the WEAPON WHEEL setting off (the default) Q does
+     * nothing at all; with it on, one press shorter than SL_WHEEL_HOLD_MS (200)
+     * does nothing, and a second short Q press can request the previous item
+     * when a live inventory snapshot offers one. A longer hold is not a tap.
+     * The ring itself cannot open here: the stub snapshot has no items, which
+     * is the production state before the game publishes any. */
+    printf("\n== Q and middle mouse: the WEAPON WHEEL's sources ==\n");
+    {
+        int t0 = stub_wheel_toggles, r0 = stub_wheel_requests;
+        reset(); stub_menu = 0; stub_aim = 0; stub_ticks = 1000;
+        stub_keys[SDL_SCANCODE_Q] = 1; poll();
+        ck(out_b == 0, "Q, WEAPON WHEEL off -> no N64 button (no longer AIM's R)", st());
+        stub_ticks = 1100; stub_keys[SDL_SCANCODE_Q] = 0; poll();
+        ck(stub_wheel_toggles == t0 && stub_wheel_requests == r0,
+           "Q tap, WEAPON WHEEL off -> no wheel request", "");
+
+        sl_settings_set(SL_SET_WEAPON_WHEEL, 1);
+        reset(); stub_ticks = 2000;
+        stub_keys[SDL_SCANCODE_Q] = 1; poll();
+        ck(out_b == 0, "Q down, WEAPON WHEEL on -> no N64 button", st());
+        stub_ticks = 2100; stub_keys[SDL_SCANCODE_Q] = 0; poll();
+        ck(stub_wheel_toggles == t0 && stub_wheel_requests == r0,
+           "Q tap (100 ms), WEAPON WHEEL on -> no action", "");
+
+        reset(); stub_ticks = 3000;
+        stub_keys[SDL_SCANCODE_Q] = 1; poll();
+        stub_ticks = 3400; poll();
+        stub_keys[SDL_SCANCODE_Q] = 0; poll();
+        ck(stub_wheel_toggles == t0 && stub_wheel_requests == r0,
+           "Q held 400 ms -> not a tap, and no equip with an empty ring", "");
+
+        reset(); stub_ticks = 4000;
+        stub_buttons = SDL_BUTTON(SDL_BUTTON_MIDDLE); poll();
+        stub_ticks = 4050; stub_buttons = 0; poll();
+        ck(stub_wheel_toggles == t0 && stub_wheel_requests == r0,
+           "middle mouse tap (50 ms), WEAPON WHEEL on -> no action", "");
+
+        sl_settings_set(SL_SET_WEAPON_WHEEL, 0);
+        reset(); stub_ticks = 0; poll();
+    }
 
     printf("\n== start: Tab and Escape only ==\n");
     reset(); stub_menu = 0;
@@ -2181,11 +3941,45 @@ int main(void)
     ck((act_held & (1u << ACT_CROUCH)) && act_pulse[ACT_CROUCH] == 1 && out_b == 0,
        "Left Ctrl -> CROUCH held, no button", st());
     act_clear();
-    press(SDL_SCANCODE_1, 0, 0);
-    ck(act_pulse[ACT_WPREV] == 1 && out_b == 0, "1 -> WEAPON_PREVIOUS edge", st());
-    act_clear();
-    press(SDL_SCANCODE_2, 0, 0);
-    ck(act_pulse[ACT_WNEXT] == 1 && out_b == 0, "2 -> WEAPON_NEXT edge", st());
+    {
+        const int keys[10] = { SDL_SCANCODE_1, SDL_SCANCODE_2,
+            SDL_SCANCODE_3, SDL_SCANCODE_4, SDL_SCANCODE_5,
+            SDL_SCANCODE_KP_1, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_3,
+            SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_5 };
+        int k;
+        for (k = 0; k < 10; k++) {
+            int before = stub_class_requests;
+            act_clear(); reset(); stub_menu = 0; poll();
+            press(keys[k], 0, 0);
+            ck(stub_class_requests == before + 1
+               && stub_last_class == (k % 5) + 1
+               && act_pulse[ACT_WPREV] == 0 && act_pulse[ACT_WNEXT] == 0,
+               "number/keypad key requests its weapon class", st());
+            poll();
+            ck(stub_class_requests == before + 1,
+               "held class key does not repeat", st());
+        }
+        reset(); poll();
+        {
+            int before = stub_class_requests;
+            press(SDL_SCANCODE_1, 1, 0);
+            ck(stub_class_requests == before, "class key in watch is inert", st());
+            stub_menu = 0; poll();
+            ck(stub_class_requests == before, "held key on watch exit stays inert", st());
+        }
+        reset(); poll();
+        {
+            sl_bind_source custom;
+            int from = -1, before = stub_class_requests;
+            sl_bindings_source_parse("key:3", &custom);
+            sl_bindings_set(SL_ACT_WEAPON_NEXT, SL_BIND_KBM, 0, &custom, &from);
+            press(SDL_SCANCODE_3, 0, 0);
+            ck(stub_class_requests == before && act_pulse[ACT_WNEXT] == 1,
+               "an existing action bound to 3 takes priority", st());
+            sl_bindings_reset_defaults();
+            reset(); poll();
+        }
+    }
 
     /* The wheel's three contexts, in order: menu (stick pulse, no action),
      * scoped (zoom), ordinary play (weapon cycle). */
@@ -2266,21 +4060,26 @@ int main(void)
             { SL_ACT_STRAFE_LEFT,     "key:A",      "none",       "none",   "none"           },
             { SL_ACT_STRAFE_RIGHT,    "key:D",      "none",       "none",   "none"           },
             { SL_ACT_FIRE,            "mouse:LEFT", "key:F",      "pad:RT", "pad:RB"         },
-            { SL_ACT_AIM,             "mouse:RIGHT","key:Q",      "pad:LT", "pad:LB"         },
+            /* Q left AIM for the WEAPON WHEEL (B-132); AIM's second keyboard
+             * slot is empty (sl_bindings.c:470). */
+            { SL_ACT_AIM,             "mouse:RIGHT","none",       "pad:LT", "pad:LB"         },
             { SL_ACT_INTERACT,        "key:E",      "none",       "pad:A",  "none"           },
             { SL_ACT_RELOAD,          "key:R",      "none",       "pad:X",  "none"           },
             { SL_ACT_CROUCH,          "key:LCTRL",  "none",       "pad:B",  "none"           },
             { SL_ACT_SPRINT,          "key:LSHIFT", "none",       "pad:LS", "none"           },
             /* 2026-09-21: the weapon cycle and the zoom are the D-PAD's
              * alone on the pad - the bumpers mirror the triggers. */
-            { SL_ACT_WEAPON_PREVIOUS, "key:1",      "wheel:UP",   "pad:DPAD_LEFT",  "none" },
-            { SL_ACT_WEAPON_NEXT,     "key:2",      "wheel:DOWN", "pad:DPAD_RIGHT", "none" },
+            { SL_ACT_WEAPON_PREVIOUS, "none",       "wheel:UP",   "pad:DPAD_LEFT",  "none" },
+            { SL_ACT_WEAPON_NEXT,     "none",       "wheel:DOWN", "pad:DPAD_RIGHT", "none" },
             { SL_ACT_ZOOM_IN,         "wheel:UP",   "none",       "pad:DPAD_UP",    "none" },
             { SL_ACT_ZOOM_OUT,        "wheel:DOWN", "none",       "pad:DPAD_DOWN",  "none" },
             /* #47: the texture-set cycle. F5 on the keyboard; on the pad,
              * BACK - the button that used to mark, which is why no pad slot
              * anywhere in this table reads "pad:BACK" for anything else. */
             { SL_ACT_PRESENTATION_CYCLE,   "key:F5",     "none",       "pad:BACK",       "none" },
+            /* The 16th action (sl_action.h:122), keyboard/mouse only: the pad
+             * is not an opener - the ring is pointed at (sl_bindings.c:472). */
+            { SL_ACT_WEAPON_WHEEL,    "mouse:MIDDLE","key:Q",     "none",   "none"           },
         };
         int ok = 1, j;
         char t[4][32], line[160];
@@ -2298,9 +4097,13 @@ int main(void)
                 ck(0, "default row", line);
             }
         }
-        ck(ok, "all 15 default rows read back as expected (15 actions x 4 slots)", "");
-        ck(SL_ACT_COUNT == 15 && sl_bedit_action_count() == 15,
-           "15 canonical actions; the editor lists all of them", "");
+        ck(ok, "all 16 default rows read back as expected (16 actions x 4 slots)", "");
+        ck(SL_ACT_COUNT == 16 && sl_bedit_action_count() == 16
+           && (int) (sizeof want / sizeof want[0]) == SL_ACT_COUNT,
+           "16 canonical actions; the editor lists all of them, and so does this table", "");
+        /* Its own verdict: until r079 this reused `ok` from the row loop above,
+         * so a stale row made it fail without any is_default being wrong. */
+        ok = 1;
         for (j = 0; j < SL_ACT_COUNT; j++)
             if (sl_bindings_is_default(j, 0, 0) == 0 || sl_bindings_is_default(j, 1, 1) == 0) ok = 0;
         ck(ok, "every slot reports is_default with no overrides", "");
@@ -2810,23 +4613,35 @@ int main(void)
         if (g_scratch_ini[0]) remove(g_scratch_ini);
     }
 
+    /* THE DEFLECTION DEPENDS ON THE MENU (sl_input.c:3178): the WATCH's
+     * stepped lists get SL_WATCH_STICK = 70, which clears their latches once
+     * per press without reaching the drift band (sl_input.c:385-400); the
+     * FRONT END integrates a cursor from the stick and keeps SL_STICK_MAX = 80.
+     * Historical: until 76e9404e (2026-09-13) every menu got 80, and these
+     * eight keys were asserted once, at 80, under menu mode 1 - which since
+     * then is the watch. */
     printf("\n== menu navigation: the stick value the game reads ==\n");
-    press(SDL_SCANCODE_W, 1, 0);
-    ck(out_y == 80, "W in a menu -> stick_y = +80 (up)", st());
-    press(SDL_SCANCODE_S, 1, 0);
-    ck(out_y == -80, "S in a menu -> stick_y = -80 (down)", st());
-    press(SDL_SCANCODE_UP, 1, 0);
-    ck(out_y == 80, "Up in a menu -> stick_y = +80", st());
-    press(SDL_SCANCODE_DOWN, 1, 0);
-    ck(out_y == -80, "Down in a menu -> stick_y = -80", st());
-    press(SDL_SCANCODE_A, 1, 0);
-    ck(out_x == -80, "A in a menu -> stick_x = -80 (left)", st());
-    press(SDL_SCANCODE_D, 1, 0);
-    ck(out_x == 80, "D in a menu -> stick_x = +80 (right)", st());
-    press(SDL_SCANCODE_LEFT, 1, 0);
-    ck(out_x == -80, "Left in a menu -> stick_x = -80", st());
-    press(SDL_SCANCODE_RIGHT, 1, 0);
-    ck(out_x == 80, "Right in a menu -> stick_x = +80", st());
+    {
+        static const struct { int sc; const char *key; int x, y; } nav[] = {
+            { SDL_SCANCODE_W,     "W",     0,  1 }, { SDL_SCANCODE_S,     "S",     0, -1 },
+            { SDL_SCANCODE_UP,    "Up",    0,  1 }, { SDL_SCANCODE_DOWN,  "Down",  0, -1 },
+            { SDL_SCANCODE_A,     "A",    -1,  0 }, { SDL_SCANCODE_D,     "D",     1,  0 },
+            { SDL_SCANCODE_LEFT,  "Left", -1,  0 }, { SDL_SCANCODE_RIGHT, "Right", 1,  0 },
+        };
+        static const struct { int mode; const char *name; int mag; } menus[] = {
+            { H_MENU_WATCH, "the WATCH",     70 },
+            { H_MENU_FRONT, "the FRONT END", 80 },
+        };
+        char what[96];
+        int m, k;
+        for (m = 0; m < 2; m++)
+            for (k = 0; k < 8; k++) {
+                press(nav[k].sc, menus[m].mode, 0);
+                snprintf(what, sizeof what, "%s in %s -> stick (%d,%d)", nav[k].key, menus[m].name,
+                         nav[k].x * menus[m].mag, nav[k].y * menus[m].mag);
+                ck(out_x == nav[k].x * menus[m].mag && out_y == nav[k].y * menus[m].mag, what, st());
+            }
+    }
 
     printf("\n== wheel: one discrete step per notch, menus only ==\n");
     /* Three notches up. Count the RISING EDGES of a positive stick_y and
@@ -2897,27 +4712,42 @@ int main(void)
      * DOWN. So these assertions pin the composition from SDL's numbers onward,
      * and the physical mapping is pinned separately by the two sign defaults
      * asserted below. */
-    printf("\n== SDL dx/dy -> the four channels (gameplay) ==\n");
+    /* SDL's numbers to the channels: turn follows sgn(dx) x the host dx sign,
+     * pitch sgn(dy) x the host dy sign (read_mouse applies the convention,
+     * sl_input.c:1752-1753; look_pitch is the screen-down-positive channel,
+     * :1790). Both directions of both axes. */
+    printf("\n== SDL dx/dy -> the four channels (gameplay; host signs %+d/%+d) ==\n",
+           HOST_DX_SIGN, HOST_DY_SIGN);
     motion(40, 0, 0, 0);
-    ck(ch_on == 1 && ch_turn < 0, "SDL dx>0 -> negative analogTurn (dx_sign=-1)", st());
+    ck(ch_on == 1 && sgn(ch_turn) == HOST_DX_SIGN, "SDL dx>0 -> analogTurn of the host dx sign", st());
     motion(-40, 0, 0, 0);
-    ck(ch_on == 1 && ch_turn > 0, "SDL dx<0 -> positive analogTurn (camera right)", st());
-    motion(0, -40, 0, 0);
-    ck(ch_on == 1 && ch_pitch > 0, "SDL dy<0 -> positive analogPitch (camera down)", st());
+    ck(ch_on == 1 && sgn(ch_turn) == -HOST_DX_SIGN, "SDL dx<0 -> analogTurn of the opposite sign", st());
     motion(0, 40, 0, 0);
-    ck(ch_on == 1 && ch_pitch < 0, "SDL dy>0 -> negative analogPitch (camera up)", st());
+    ck(ch_on == 1 && sgn(ch_pitch) == HOST_DY_SIGN, "SDL dy>0 -> analogPitch of the host dy sign", st());
+    motion(0, -40, 0, 0);
+    ck(ch_on == 1 && sgn(ch_pitch) == -HOST_DY_SIGN, "SDL dy<0 -> analogPitch of the opposite sign", st());
 
-    /* The defaults themselves, asserted through behaviour rather than by
-     * reading the variables, so a change to either is caught here.
-     *
-     * BOTH ARE -1, and both are validated physically in playtest: plain play.sh with
-     * no environment gave LEFT->LEFT, RIGHT->RIGHT, UP->UP, DOWN->DOWN on a
-     * real mouse. This pair of assertions is the regression guard for that
-     * result - if either default is ever changed back, these fail. */
-    printf("\n== the physical-direction convention defaults (both -1) ==\n");
+    /* THE PHYSICAL DIRECTIONS - the contract a player feels. Positive
+     * analogTurn turns the camera RIGHT and positive analogPitch looks DOWN,
+     * measured on the rendered image (native-input-signs.md, "The whole mouse
+     * chain, end to end": mouse RIGHT turns right, mouse DOWN pitches down).
+     * A physical motion reaches SDL through the host convention (PHYS_DX/DY),
+     * so these hold on every host, and a wrong default fails them. */
+    printf("\n== the host's physical-direction convention (%+d/%+d) ==\n", HOST_DX_SIGN, HOST_DY_SIGN);
+    motion(PHYS_DX(40), 0, 0, 0);
+    ck(ch_on == 1 && ch_turn > 0, "physical mouse RIGHT -> positive analogTurn (camera right)", st());
+    motion(PHYS_DX(-40), 0, 0, 0);
+    ck(ch_on == 1 && ch_turn < 0, "physical mouse LEFT -> negative analogTurn (camera left)", st());
+    motion(0, PHYS_DY(40), 0, 0);
+    ck(ch_on == 1 && ch_pitch > 0, "physical mouse DOWN -> positive analogPitch (look down)", st());
+    motion(0, PHYS_DY(-40), 0, 0);
+    ck(ch_on == 1 && ch_pitch < 0, "physical mouse UP -> negative analogPitch (look up)", st());
+    /* The defaults themselves, through behaviour rather than by reading the
+     * variables: one diagonal SDL delta, each channel's sign equal to the host
+     * default. Until B-071 this pinned -1/-1 everywhere. */
     motion(40, 40, 0, 0);
-    ck(ch_turn < 0, "X inverted by default (SL_MOUSE_DX_SIGN=-1)", st());
-    ck(ch_pitch < 0, "Y inverted by default (SL_MOUSE_DY_SIGN=-1)", st());
+    ck(sgn(ch_turn) == HOST_DX_SIGN, "X default follows the host (SL_MOUSE_DX_SIGN unset)", st());
+    ck(sgn(ch_pitch) == HOST_DY_SIGN, "Y default follows the host (SL_MOUSE_DY_SIGN unset)", st());
 
     printf("\n== WASD -> the four channels (must not regress) ==\n");
     press(SDL_SCANCODE_W, 0, 0);
@@ -2929,31 +4759,32 @@ int main(void)
     press(SDL_SCANCODE_D, 0, 0);
     ck(ch_on == 1 && ch_strafe > 0, "D -> positive analogStrafe (right)", st());
 
-    /* Aim mode hands the mouse to the N64 stick, because that is where the game
-     * reads aim turn (bondview2.c:5268) and the crosshair (:6096) from while
-     * aiming. The expected SIGNS here are not a guess and not the same as the
-     * menu's:
+    /* AIM MODE: LOOK IS ONE PATH, AIMING OR NOT (sl_input.c map_kbm, "LOOK IS
+     * ONE PATH", design decision 2026-09-03). Keyboard/mouse look goes through
+     * analogTurn / analogPitch in both modes and the mouse-generated N64 stick
+     * stays NEUTRAL, which also keeps the crosshair centred (it is offset from
+     * that stick, bondview2.c:6256). Walk and strafe are left at 0 while
+     * aiming; the game seam applies only turn and pitch in aim mode.
      *
-     *   stick_y > 60 while aiming raises speedVertaDown (:5279).
-     *   bondviewCurrentPlayerUpdateSpeedVerta(+v) drives speedverta DOWNWARD
-     *   (:4010-4030, it subtracts), which is the same direction positive
-     *   analogPitch drives it through canNaturalPitch (:6031, speedverta =
-     *   -analogPitch/70 squared-signed).
-     *
-     * Positive analogPitch was MEASURED to look DOWN (docs/decisions/
-     * native-input-signs.md, re-measured 2026-09-01), so positive stick_y while
-     * aiming looks down too, and mouse DOWN must produce it. This half is
-     * therefore derivation anchored on a measurement, not a second measurement:
-     * the aim path itself was not re-measured on the renderer. */
-    printf("\n== aim mode: the mouse becomes the N64 stick ==\n");
-    motion(40, 0, 0, 1);
-    ck(ch_on == 0 && out_x < 0, "aiming, SDL dx>0 -> negative stick_x", st());
-    motion(-40, 0, 0, 1);
-    ck(ch_on == 0 && out_x > 0, "aiming, SDL dx<0 -> positive stick_x (camera right)", st());
-    motion(0, -40, 0, 1);
-    ck(ch_on == 0 && out_y > 0, "aiming, SDL dy<0 -> positive stick_y (camera down)", st());
-    motion(0, 40, 0, 1);
-    ck(ch_on == 0 && out_y < 0, "aiming, SDL dy>0 -> negative stick_y (camera up)", st());
+     * Historical: until 911603cc the mouse drove the N64 stick while aiming
+     * (stick_x / stick_y, channels withheld). That routing floated the
+     * crosshair and gated turning behind the stick's +/-60 threshold, which is
+     * why it was removed; the checks below assert the replacement. */
+    printf("\n== aim mode: the mouse stays on the look channels, stick neutral ==\n");
+    motion(PHYS_DX(40), 0, 0, 1);
+    ck(ch_on == 1 && ch_turn > 0 && out_x == 0 && out_y == 0,
+       "aiming, physical RIGHT -> positive analogTurn, stick neutral", st());
+    motion(PHYS_DX(-40), 0, 0, 1);
+    ck(ch_on == 1 && ch_turn < 0 && out_x == 0 && out_y == 0,
+       "aiming, physical LEFT -> negative analogTurn, stick neutral", st());
+    motion(0, PHYS_DY(40), 0, 1);
+    ck(ch_on == 1 && ch_pitch > 0 && out_x == 0 && out_y == 0,
+       "aiming, physical DOWN -> positive analogPitch, stick neutral", st());
+    motion(0, PHYS_DY(-40), 0, 1);
+    ck(ch_on == 1 && ch_pitch < 0 && out_x == 0 && out_y == 0,
+       "aiming, physical UP -> negative analogPitch, stick neutral", st());
+    press(SDL_SCANCODE_W, 0, 1);
+    ck(ch_on == 1 && ch_walk == 0, "aiming, W -> no analogWalk (aim owns movement)", st());
 
     /* THE MOUSE OWNS ITS OWN PITCH.
      *
@@ -2970,13 +4801,17 @@ int main(void)
      * without ever checking it cancels. */
     printf("\n== mouse pitch is conventional under BOTH Look Up/Down settings ==\n");
     {
+        /* Physical motions reach SDL through the host convention (PHYS_DY).
+         * Aiming reads the same analogPitch channel as normal look (LOOK IS ONE
+         * PATH); until 911603cc this read the N64 stick, which is now neutral
+         * while aiming, so a stick comparison here would pass on 0 == 0. */
         int eff_normal[2], eff_aim[2], up;
         for (up = 0; up <= 1; up++) {
             stub_upright = up;
-            motion(0, -40, 0, 0);                /* physical DOWN, normal look */
+            motion(0, PHYS_DY(40), 0, 0);        /* physical DOWN, normal look */
             eff_normal[up] = up ? -ch_pitch : ch_pitch;
-            motion(0, -40, 0, 1);                /* physical DOWN, aiming */
-            eff_aim[up] = up ? -out_y : out_y;
+            motion(0, PHYS_DY(40), 0, 1);        /* physical DOWN, aiming */
+            eff_aim[up] = up ? -ch_pitch : ch_pitch;
         }
         stub_upright = 0;
         ck(eff_normal[0] > 0 && eff_normal[1] > 0,
@@ -2990,10 +4825,10 @@ int main(void)
 
         for (up = 0; up <= 1; up++) {
             stub_upright = up;
-            motion(0, 40, 0, 0);                 /* physical UP, normal look */
+            motion(0, PHYS_DY(-40), 0, 0);       /* physical UP, normal look */
             eff_normal[up] = up ? -ch_pitch : ch_pitch;
-            motion(0, 40, 0, 1);                 /* physical UP, aiming */
-            eff_aim[up] = up ? -out_y : out_y;
+            motion(0, PHYS_DY(-40), 0, 1);       /* physical UP, aiming */
+            eff_aim[up] = up ? -ch_pitch : ch_pitch;
         }
         stub_upright = 0;
         ck(eff_normal[0] < 0 && eff_normal[1] < 0,

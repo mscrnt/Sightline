@@ -1469,6 +1469,196 @@ void sl_chr_joint_matrices(const struct sl_chr_map *map,
     }
 }
 
+/* THE STUCK ITEM'S LIFT (src/sl_chr_asset.h). The ray is taken into the
+ * item's own space by the inverse of the joint matrix the renderer draws the
+ * item with, so no vertex is transformed: an affine map keeps a line's
+ * parameter, so t found there is t along the eye-space ray. One face against
+ * the ray: 1 and *h when the ray meets it within `limit` on a face within 60
+ * degrees of the axis (not a wall the ray grazes). Both passes below call
+ * this, so the tie set is decided by the same arithmetic as the best hit. */
+static int lift_face(const struct sl_wa_vertex *v0, const struct sl_wa_vertex *v1,
+                     const struct sl_wa_vertex *v2, const float o[3], const float d[3],
+                     float dl, float limit, float *h)
+{
+    float e1[3], e2[3], p[3], s[3], q[3], n[3], det, u, v, nl, c;
+    e1[0] = v1->x - v0->x; e1[1] = v1->y - v0->y; e1[2] = v1->z - v0->z;
+    e2[0] = v2->x - v0->x; e2[1] = v2->y - v0->y; e2[2] = v2->z - v0->z;
+    /* Moller-Trumbore, both sides of the face */
+    p[0] = d[1] * e2[2] - d[2] * e2[1];
+    p[1] = d[2] * e2[0] - d[0] * e2[2];
+    p[2] = d[0] * e2[1] - d[1] * e2[0];
+    det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+    if (!(fabsf(det) > 1e-12f)) return 0;
+    s[0] = o[0] - v0->x; s[1] = o[1] - v0->y; s[2] = o[2] - v0->z;
+    u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) / det;
+    if (u < 0.0f || u > 1.0f) return 0;
+    q[0] = s[1] * e1[2] - s[2] * e1[1];
+    q[1] = s[2] * e1[0] - s[0] * e1[2];
+    q[2] = s[0] * e1[1] - s[1] * e1[0];
+    v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / det;
+    if (v < 0.0f || u + v > 1.0f) return 0;
+    *h = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det;
+    if (!(fabsf(*h) <= limit)) return 0;
+    n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+    n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+    n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+    nl = len3(n);
+    if (!(nl > SL_CHR_TINY)) return 0;
+    c = fabsf(n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / (nl * dl);
+    return c >= 0.5f;
+}
+
+/* A face's unit normal in eye space, through the joint matrix the item is
+ * drawn with (its three corners carried there and crossed, so a scale of
+ * any kind is honoured), turned to the side `up` points to; 0 where the
+ * face is degenerate there. */
+static int lift_face_normal(const struct sl_wa_vertex *v0, const struct sl_wa_vertex *v1,
+                            const struct sl_wa_vertex *v2, const float j[16],
+                            const float up[3], double n[3])
+{
+    const struct sl_wa_vertex *v[3];
+    double e[3][3], a[3], b[3], l;
+    int i, k;
+    v[0] = v0; v[1] = v1; v[2] = v2;
+    for (i = 0; i < 3; i++)
+        for (k = 0; k < 3; k++)
+            e[i][k] = (double) v[i]->x * j[k] + (double) v[i]->y * j[4 + k]
+                      + (double) v[i]->z * j[8 + k] + (double) j[12 + k];
+    for (k = 0; k < 3; k++) { a[k] = e[1][k] - e[0][k]; b[k] = e[2][k] - e[0][k]; }
+    n[0] = a[1] * b[2] - a[2] * b[1];
+    n[1] = a[2] * b[0] - a[0] * b[2];
+    n[2] = a[0] * b[1] - a[1] * b[0];
+    l = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(l > 1e-12) || !isfinite(l)) return 0;
+    if (n[0] * up[0] + n[1] * up[1] + n[2] * up[2] < 0.0) l = -l;
+    for (k = 0; k < 3; k++) n[k] /= l;
+    return 1;
+}
+
+int sl_prop_lift(const void *asset, const struct sl_chr_map *map,
+                 const float (*game)[16], int game_count,
+                 const float at[3], const float up[3], float limit, float *t,
+                 float nrm[3])
+{
+    const struct sl_wa_asset *a = (const struct sl_wa_asset *) asset;
+    float jm[SL_CHR_MAX_JOINTS][16], inv[16], o[3], d[3], dl, best = 0.0f, h;
+    double n0[3] = { 0.0, 0.0, 0.0 };
+    unsigned mi, i, tris = 0;
+    int k, found = 0, ties = 0, agree = 1;
+
+    *t = 0.0f;
+    if (nrm != NULL) nrm[0] = nrm[1] = nrm[2] = 0.0f;
+    if (a == NULL || map == NULL || game == NULL || map->count != 1 || map->mtx[0] < 0
+        || map->mtx[0] >= game_count || a->indices == NULL || a->vertices == NULL
+        || !(limit > 0.0f) || !(limit < SL_LIFT_MAX_EYE))
+        return 0;
+    for (k = 0; k < 3; k++)
+        if (!isfinite(at[k]) || !isfinite(up[k])) return 0;
+    for (mi = 0; mi < a->mesh_count && mi < SL_WA_MAX_MESHES; mi++) {
+        const struct sl_wa_mesh *mh = &a->meshes[mi];
+        if (mh->first_index > a->index_count || mh->index_count > a->index_count - mh->first_index)
+            return 0;                                   /* malformed: no lift */
+        tris += mh->index_count / 3u;
+        if (tris > SL_LIFT_MAX_TRIS) return 0;
+        for (i = 0; i < mh->index_count; i++)
+            if (a->indices[mh->first_index + i] >= a->vertex_count)
+                return 0;                               /* malformed: no lift */
+    }
+    sl_chr_joint_matrices(map, game, game_count, jm);
+    if (!aff_inverse(jm[0], inv)) return 0;
+    for (k = 0; k < 3; k++) {
+        o[k] = at[0] * inv[k] + at[1] * inv[4 + k] + at[2] * inv[8 + k] + inv[12 + k];
+        d[k] = up[0] * inv[k] + up[1] * inv[4 + k] + up[2] * inv[8 + k];
+    }
+    dl = len3(d);
+    if (!(dl > SL_CHR_TINY) || !isfinite(dl)) return 0;
+    /* the nearest face, in front or behind */
+    for (mi = 0; mi < a->mesh_count && mi < SL_WA_MAX_MESHES; mi++) {
+        const struct sl_wa_mesh *mh = &a->meshes[mi];
+        if (mh->flags & (SL_WA_MESH_SWITCH_BITS | SL_WA_MESH_ALT)) continue;
+        for (i = 0; i + 2u < mh->index_count; i += 3u) {
+            const unsigned *ix = a->indices + mh->first_index + i;
+            if (!lift_face(&a->vertices[ix[0]], &a->vertices[ix[1]], &a->vertices[ix[2]],
+                           o, d, dl, limit, &h))
+                continue;
+            if (found && !(fabsf(h) < fabsf(best))) continue;
+            best = h;
+            found = 1;
+        }
+    }
+    if (!found) return 0;
+    /* every face as near (SL_LIFT_TIE): a ray through an edge or a corner
+     * meets several. On both sides of the contact the side is undecided -
+     * no lift; across faces turned apart by more than SL_LIFT_AGREE_COS the
+     * face is undecided - the lift without its turn. */
+    for (mi = 0; mi < a->mesh_count && mi < SL_WA_MAX_MESHES; mi++) {
+        const struct sl_wa_mesh *mh = &a->meshes[mi];
+        if (mh->flags & (SL_WA_MESH_SWITCH_BITS | SL_WA_MESH_ALT)) continue;
+        for (i = 0; i + 2u < mh->index_count; i += 3u) {
+            const unsigned *ix = a->indices + mh->first_index + i;
+            double n[3];
+            if (!lift_face(&a->vertices[ix[0]], &a->vertices[ix[1]], &a->vertices[ix[2]],
+                           o, d, dl, limit, &h))
+                continue;
+            if (!(fabsf(fabsf(h) - fabsf(best)) <= SL_LIFT_TIE)) continue;
+            if (!(fabsf(h - best) <= SL_LIFT_TIE)) return 0;   /* both sides: no lift */
+            if (!lift_face_normal(&a->vertices[ix[0]], &a->vertices[ix[1]], &a->vertices[ix[2]],
+                                  jm[0], up, n)) {
+                agree = 0;
+                continue;
+            }
+            if (ties++ == 0) { n0[0] = n[0]; n0[1] = n[1]; n0[2] = n[2]; }
+            else if (!(n[0] * n0[0] + n[1] * n0[1] + n[2] * n0[2] >= SL_LIFT_AGREE_COS)) agree = 0;
+        }
+    }
+    *t = best;
+    if (!agree || ties == 0) return 2;
+    if (nrm != NULL)
+        for (k = 0; k < 3; k++) nrm[k] = (float) n0[k];
+    return 1;
+}
+
+/* The turn that carries `up` onto `nrm` (both eye space, unit length) by the
+ * shortest arc - about their common perpendicular, so nothing turns about
+ * the face's normal and the child keeps its twist. Row-vector form (rows are
+ * the images of x, y, z): up * r = nrm. 0 and the identity for no turn worth
+ * drawing (SL_LIFT_MIN_TURN) or vectors that are not unit, finite or within
+ * 60 degrees of each other. */
+int sl_prop_lift_turn(const float up[3], const float nrm[3], float r[9])
+{
+    double u[3], n[3], ax[3], s, c, lu = 0.0, ln = 0.0, kx, ky, kz, R[3][3];
+    int i, j;
+    for (i = 0; i < 9; i++) r[i] = (i % 4 == 0) ? 1.0f : 0.0f;
+    for (i = 0; i < 3; i++) {
+        if (!isfinite(up[i]) || !isfinite(nrm[i])) return 0;
+        u[i] = up[i]; n[i] = nrm[i];
+        lu += u[i] * u[i]; ln += n[i] * n[i];
+    }
+    if (!(fabs(lu - 1.0) < 1e-3) || !(fabs(ln - 1.0) < 1e-3)) return 0;
+    lu = sqrt(lu); ln = sqrt(ln);
+    for (i = 0; i < 3; i++) { u[i] /= lu; n[i] /= ln; }
+    c = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
+    if (c > 1.0) c = 1.0;
+    if (!(c >= 0.5)) return 0;
+    if (!(c < SL_LIFT_MIN_TURN_COS)) return 0;
+    ax[0] = u[1] * n[2] - u[2] * n[1];
+    ax[1] = u[2] * n[0] - u[0] * n[2];
+    ax[2] = u[0] * n[1] - u[1] * n[0];
+    s = sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    if (!(s > 1e-9)) return 0;
+    kx = ax[0] / s; ky = ax[1] / s; kz = ax[2] / s;
+    /* Rodrigues, column form: R = I + s K + (1 - c) K^2 */
+    R[0][0] = c + kx * kx * (1.0 - c);      R[0][1] = kx * ky * (1.0 - c) - kz * s;
+    R[0][2] = kx * kz * (1.0 - c) + ky * s;
+    R[1][0] = ky * kx * (1.0 - c) + kz * s; R[1][1] = c + ky * ky * (1.0 - c);
+    R[1][2] = ky * kz * (1.0 - c) - kx * s;
+    R[2][0] = kz * kx * (1.0 - c) - ky * s; R[2][1] = kz * ky * (1.0 - c) + kx * s;
+    R[2][2] = c + kz * kz * (1.0 - c);
+    for (i = 0; i < 3; i++)                  /* the row-vector form is its transpose */
+        for (j = 0; j < 3; j++) r[i * 3 + j] = (float) R[j][i];
+    return 1;
+}
+
 void sl_chr_skin_vertices(const struct sl_wa_asset *a, const float (*joint)[16],
                           float *eye)
 {

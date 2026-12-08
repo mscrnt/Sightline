@@ -121,6 +121,12 @@ int sl_gfx_pres_ready(void)
         && sl_gfx_dl_rewalk_ready() && sl_pres_pair_valid() && !sl_mark_ready();
 }
 
+int sl_gfx_wheel_pres_ready(void)
+{
+    return g_active && g_be == &sl_gfx_sdl && sl_gfx_sdl_presentable()
+        && sl_gfx_dl_rewalk_ready() && !sl_mark_ready();
+}
+
 void sl_gfx_present_extra(double alpha, int interp, unsigned *hash)
 {
     if (!s_pres_started) {

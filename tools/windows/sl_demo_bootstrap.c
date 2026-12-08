@@ -26,7 +26,8 @@
  *     tools/windows/package-demo.ps1 generates. There is deliberately no file
  *     name, no absolute path, no hash and no byte of payload compiled in
  *     here, so this source is committable while the generated resource script
- *     and the finished executable are not (project rule 2). The repository
+ *     and the finished executable are not, carrying ROM-derived bytes that
+ *     may never be committed or distributed. The repository
  *     contains no ROM: the one the packager embeds is supplied by the user,
  *     and the finished executable is private, local and git-ignored.
  *

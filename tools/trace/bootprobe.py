@@ -63,8 +63,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 #: numpy is a fast path, NOT a dependency. The repo's venv does not have it and
-#: this tool is not worth adding one for (project rules, Dependencies), so there is
-#: a pure-Python fallback on the identical sampling grid. tests/test_bootprobe.py
+#: this tool is not worth adding one for (nothing that links is added without
+#: asking), so there is a pure-Python fallback on the identical sampling grid.
+#: tests/test_bootprobe.py
 #: asserts the two agree exactly on the same buffer - a fallback that silently
 #: computed something else would be worse than no fallback at all.
 try:

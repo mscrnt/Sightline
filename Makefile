@@ -491,8 +491,11 @@ trace-verify: check-python verify-rom
 	  snap=$(TRACE_INPUTS)/$$lvl.eeprom; \
 	  save=""; [ -f "$$snap" ] && save="--eeprom $$snap"; \
 	  romopt=""; \
-	  pick=$$($(PYTHON) $(TRACE_TOOL) rom-for "$$t" build/u/direct/ge007.u.$$lvl.z64 $(BUILD_DIR)/ge007.$(OUTCODE).z64 2>/dev/null); \
-	  [ -n "$$pick" ] && romopt="--rom $$pick"; \
+	  if ! pick=$$($(PYTHON) $(TRACE_TOOL) rom-for "$$t" build/u/direct/ge007.u.$$lvl.z64 $(BUILD_DIR)/ge007.$(OUTCODE).z64); then \
+	    echo "  $$lvl: MISSING EXACT TRACE ROM (recorded image is not in build/u/direct or $(BUILD_DIR))"; \
+	    fail=1; rm -f $$tmp; continue; \
+	  fi; \
+	  romopt="--rom $$pick"; \
 	  $(XVFB) $(PYTHON) $(TRACE_TOOL) capture --out $$tmp --level $$lvl \
 	      --replay "$$in" $$save $$romopt >/dev/null 2>&1 || { echo "capture FAILED: $$lvl"; fail=1; rm -f $$tmp; continue; }; \
 	  if $(PYTHON) $(TRACE_TOOL) diff $$t $$tmp; then \

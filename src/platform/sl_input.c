@@ -188,6 +188,8 @@
 #include "sl_action.h"
 #include "sl_bindings.h"
 #include "sl_settings.h"
+#include "../native/sl_weapon_wheel.h"
+#include "../gfx/sl_wheel_objlayout.h"   /* the wheel pointer's reach and sectors */
 #include "../sl_asset_override.h"   /* SL_PART_* - the canonical part ids the
                                      * pad snapshot is addressed by (#63);
                                      * host-clean, no ultra64 types */
@@ -250,6 +252,10 @@ extern void sl_watch_pointer_release(void);
  * reason sl_live_input_active has one: a second copy is a second thing that
  * can drift, and what it would drift on is whether a replay is faithful. */
 extern int sl_move_replay_active(void);
+/* The optional per-retrace pointer sidecar is owned by sl_ultra_shim.c. */
+extern int sl_pointer_replay_active(void);
+extern int sl_pointer_replay_get(int *x, int *y, int *win_w, int *win_h,
+                                 unsigned *motion_serial, int *owner);
 extern void sl_move_channels_set(int active, int walk, int strafe,
                                  int turn, int pitch);
 
@@ -611,6 +617,40 @@ static float pad_look_sens(void)
  * would return NULL in exactly the case the grab has to be re-asserted. */
 static void *g_win;
 static int   g_focused = 1;            /* window has input focus */
+static unsigned char g_class_key_down[10];
+static const SDL_Scancode g_class_keys[10] = {
+    SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3,
+    SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_KP_1,
+    SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_3, SDL_SCANCODE_KP_4,
+    SDL_SCANCODE_KP_5
+};
+
+/* Stored action bindings win over fixed number shortcuts, including a bind
+ * restored from an older profile where 1/2 meant previous/next weapon. */
+static int class_key_bound(SDL_Scancode key)
+{
+    int action, slot;
+    for (action = 0; action < SL_ACT_COUNT; action++)
+        for (slot = 0; slot < SL_BIND_SLOTS; slot++) {
+            const sl_bind_source *src = sl_bindings_get(action, SL_BIND_KBM, slot);
+            if (src != NULL && src->kind == SL_SRC_KEY && src->code == key)
+                return 1;
+        }
+    return 0;
+}
+
+static void class_keys_poll(const Uint8 *keys, int active)
+{
+    int i;
+    if (keys == NULL) return;
+    for (i = 0; i < 10; i++) {
+        int down = keys[g_class_keys[i]] != 0;
+        if (active && down && !g_class_key_down[i]
+            && !class_key_bound(g_class_keys[i]))
+            sl_weapon_wheel_request_class_cycle((i % 5) + 1);
+        g_class_key_down[i] = (unsigned char) down;
+    }
+}
 /* Escape, as a COUNTDOWN of polls rather than a single flag. The synthesised
  * button has to survive being latched: the shim latches the pad once per VI
  * retrace (sl_input_vi_advance) while this runs once per presented frame, and
@@ -672,6 +712,1030 @@ static int g_wheel_gap;                /* polls of forced centre remaining  */
  * bank; the game can only act on one edge per tick anyway. */
 #define SL_WHEEL_ACT_MAX 8
 static int g_wheel_act_up, g_wheel_act_down;
+/* ---------------------------------------------------------------------------
+ * THE WEAPON / EQUIPMENT WHEEL, SDL/render thread only.
+ *
+ * OPTIONAL, AND OFF BY DEFAULT (SL_SET_WEAPON_WHEEL). Everything in this
+ * block is dead while that setting is off: wheel_gate() is the single
+ * gate, the middle button is not claimed, nothing is drawn and the frame
+ * pacer is never asked to stretch a period: the original control scheme and
+ * the original pacing are what a player gets until they ask for this one.
+ *
+ * WHAT CROSSES THE THREAD BOUNDARY. Inventory contents arrive as a bounded
+ * snapshot from the game thread (sl_weapon_wheel_read); a release posts back
+ * one (index, item) pair, which the game thread accepts only if that index
+ * still reports that item. No game pointer is ever read here.
+ *
+ * WHAT OPENS IT is a registry row like any other (SL_ACT_WEAPON_WHEEL), not a
+ * button this file names: the compiled sources are the MIDDLE mouse button
+ * and Q, and - with the setting on - LB / L1 on the pad (the presets' wheel
+ * form, sl_bindings.c preset_src), all editable in the editors;
+ * wheel_source_held and wheel_pad_held read whatever the row holds. Nothing
+ * here tests for a particular control, and nothing needs to - the conflict
+ * policy guarantees the row's sources are bound to nothing else, so opening
+ * the ring can never be taking a control away from another action (see
+ * wheel_gate).
+ *
+ * ONE GESTURE, ONE DEVICE. The device whose source started a gesture OWNS it
+ * (g_wheel_by) until the gesture ends: only that device's source can release,
+ * re-press or close it, so a Q held while LB is pressed is not a second
+ * gesture. A pad-owned gesture is also bound to the PAD that started it
+ * (g_wheel_pad): if that pad is unplugged or another pad becomes the active
+ * one, the gesture is cancelled exactly as Escape cancels it - no equip, no
+ * tap, and nothing reopens until every opener is up.
+ *
+ * POINTING FROM A PAD is the PHYSICAL right stick, in every stick layout
+ * (wheel_stick): past SL_WHEEL_STICK_ON of full deflection it points at the
+ * sector in that direction; back inside SL_WHEEL_STICK_OFF the pointer returns
+ * to the hub and the highlight clears, so a stick let go before LB's release
+ * keeps what is in hand. Stepping items is the d-pad's LEFT / RIGHT, on edges,
+ * joined to the keyboard's A / D level (wheel_keys_sample), the mouse wheel,
+ * the LEFT / RIGHT mouse buttons (wheel_click) and the LT / RT triggers
+ * (wheel_triggers), and acts only on a highlighted slot. The right-stick click
+ * equips the highlighted slot and leaves the ring open (wheel_r3); the close
+ * that follows equips nothing more.
+ *
+ * TAP VERSUS HOLD. The ring opens only once the button has been down for
+ * SL_WHEEL_HOLD_MS. One short press does nothing. Two short Q presses within
+ * SL_WHEEL_DOUBLE_MS request the previously selected item, if it is still in
+ * the inventory. Other wheel openers have no tap action.
+ * 200 ms is long enough that a deliberate tap is comfortable and short
+ * enough that a hold does not feel delayed; the ring's own open animation is
+ * not a factor because there is none.
+ * --------------------------------------------------------------------- */
+#define SL_WHEEL_HOLD_MS 200
+#define SL_WHEEL_DOUBLE_MS 300
+
+static sl_weapon_wheel_snapshot g_weapon_items;
+static int g_wheel_on;                  /* the ring is open */
+static int g_wheel_slot = -1;           /* highlighted slot, -1 = the hub */
+static int g_wheel_cancelled;           /* Escape: shut until the button rises */
+static int g_wheel_x, g_wheel_y;
+static int g_wheel_skip_look;
+static unsigned g_wheel_down_at;        /* SDL ticks at the press edge, 0 = up */
+static unsigned g_wheel_q_tap_at;        /* first short Q release, 0 = none */
+static int g_wheel_q_gesture;            /* this HOLD gesture started with Q */
+static unsigned g_wheel_toggle_q_open_at; /* TOGGLE ring opened by Q, 0 = other */
+static int g_wheel_src_prev;            /* the opener's level, for its edge */
+static unsigned g_wheel_serial;         /* the snapshot the layout was built from */
+static int g_wheel_cursor[SL_WHEEL_SLOTS];
+static int g_wheel_list[SL_WHEEL_CLASS_COUNT][SL_WHEEL_MAX_ITEMS];
+static int g_wheel_list_n[SL_WHEEL_CLASS_COUNT];
+/* The two right-hand gun slots' own lists, one per category: 0 the
+ * SIDEARMs, 1 the LONGARMs (SL_WHEEL_ITEM_SIDEARM, wheel_pool_of). */
+#define SL_WHEEL_POOL_SIDEARM 0
+#define SL_WHEEL_POOL_LONGARM 1
+static int g_wheel_pool[2][SL_WHEEL_MAX_ITEMS];
+static int g_wheel_pool_n[2];
+static short g_wheel_mru[8];            /* item ids, most recently drawn first */
+static int g_wheel_mru_n;
+static short g_wheel_quick_current = -1, g_wheel_quick_previous = -1;
+static short g_wheel_quick_current_left, g_wheel_quick_previous_left;
+static int g_wheel_key_l, g_wheel_key_r;
+/* Which device owns the gesture in progress (0 = none) and, for a pad, which
+ * pad. A gesture is a held opener in HOLD, or an open ring in TOGGLE. */
+#define SL_WHEEL_BY_KBM 1
+#define SL_WHEEL_BY_PAD 2
+static int g_wheel_by;
+static SDL_GameController *g_wheel_pad;
+/* The right stick as the ring's pointer: armed once it has been inside
+ * SL_WHEEL_STICK_OFF since the ring opened, so a stick already deflected at
+ * the open selects nothing until it has come back. Percent of full scale. */
+#define SL_WHEEL_STICK_ON  50
+#define SL_WHEEL_STICK_OFF 30
+static int g_wheel_stick_armed;
+/* The highlight on screen is the STICK's: set when the stick points, cleared
+ * when the stick hands the pointer back to the hub or the mouse moves it. It
+ * is what lets the stick's return to centre clear a selection the stick made
+ * without touching one the mouse made. */
+static int g_wheel_stick_pointing;
+/* THE RIGHT-STICK CLICK (R3 / RS) SELECTS WITHOUT CLOSING (wheel_r3). The
+ * level it had last poll on the opener pad, for its edge; seeded at the open,
+ * so a click already down then is not a selection. */
+static int g_wheel_r3_prev;
+/* An R3 selection succeeded during this opening. A HOLD release - and a
+ * TOGGLE close - then only closes the ring: the player has already chosen,
+ * and a second equip from whatever sector the release happens over is not
+ * what they asked for (wheel_take). */
+static int g_wheel_r3_took;
+/* The ring consumed an R3 press: the action layer reads the click as UP on
+ * that pad (sl_action_devices.pad_ignore) until it is physically released,
+ * even after the ring has closed, so an R3 bound to an action (GREEN THUMB's
+ * AIM, a crouch, anything in the editor) neither sees a level nor an edge
+ * from a press that was the ring's. */
+static int g_wheel_r3_mask;
+static SDL_GameController *g_wheel_r3_pad;
+/* THE MOUSE BUTTONS THE RING CONSUMED (wheel_click): SDL button bits the
+ * action layer reads as UP (dev.mouse_buttons) until each button's own up
+ * event, or a focus loss, even after the ring has closed. A LEFT / RIGHT press
+ * made while the ring is open is the ring's, so held past the close it is
+ * neither FIRE nor AIM, nor any other action bound to it, until let go of. */
+static unsigned g_wheel_mouse_mask;
+/* THE TRIGGERS AS STEPS (wheel_triggers). A pull counts once it passes
+ * SL_WHEEL_TRIG_ON and re-arms only once it is back under SL_WHEEL_TRIG_OFF,
+ * so an analog trigger resting near the threshold cannot chatter into several
+ * steps. ON is the action layer's own axis threshold (sl_action.c
+ * SL_ACT_AXIS_ON), the depth at which the same trigger would fire or aim.
+ * g_wheel_trig_down is the latch per trigger, seeded at the open, so a trigger
+ * already pulled then owns no step. g_wheel_trig_mask holds the triggers whose
+ * pull the open ring consumed: bit (1u << SDL_GameControllerAxis), read as at
+ * rest by the action layer (dev.pad_axis_ignore) on g_wheel_trig_pad until
+ * that trigger is back under OFF. */
+#define SL_WHEEL_TRIG_ON  8000
+#define SL_WHEEL_TRIG_OFF 4000
+static int g_wheel_trig_down[2];        /* 0 = LT, 1 = RT */
+static unsigned g_wheel_trig_mask;
+static SDL_GameController *g_wheel_trig_pad;
+/* After the ring closes, the physical right stick reaches neither look nor
+ * movement until it has come back inside SL_WHEEL_STICK_OFF: a player
+ * releasing LB with the stick still pointing at a sector would otherwise
+ * whip the view in that direction on the first poll after the equip. */
+static int g_wheel_stick_hold;
+static int g_wheel_was_on;
+
+/* WHICH ASSIGNABLE SLOTS THE PLAYER CHANGED DURING THIS RING SESSION, and why
+ * the store needs to know. wheel_layout seats a slot whose stored gun the
+ * current mission does not carry on a FALLBACK, because a slot has to show
+ * something; writing that fallback back when the ring closes would spend the
+ * stored choice on the one mission where it could not appear, and the next
+ * mission that does carry the gun would open on the fallback instead. So a
+ * slot's assignment is written only when this marks it: a cycle on that slot,
+ * or an equip taken from it.
+ *
+ * Cleared by wheel_layout, which is both where a session starts (wheel_open
+ * calls it) and where a mid-session inventory change re-seats every cursor
+ * from scratch - after such a re-seat the cursor is derived again, not the
+ * player's, so the mark cannot survive it. */
+static unsigned char g_wheel_slot_touched[SL_WHEEL_SLOTS];
+
+static int wheel_enabled(void)
+{
+    return sl_settings_get(SL_SET_WEAPON_WHEEL) != 0;
+}
+
+/* HOLD (the default) or TOGGLE, the same two-value shape as the CROUCH and
+ * SPRINT modes. */
+static int wheel_toggle_mode(void)
+{
+    return sl_settings_get(SL_SET_WEAPON_WHEEL_MODE) == SL_ACTION_MODE_TOGGLE;
+}
+
+/* Is a source of the WEAPON WHEEL action down right now? Read from the
+ * DEVICES rather than from the evaluated action state, because the ring is
+ * decided earlier in the poll than the action layer runs - and because the
+ * action layer deliberately publishes nothing while the ring is open, so its
+ * own row would go quiet the moment it mattered.
+ *
+ * The KEYBOARD / MOUSE row: keys and mouse buttons. A wheel notch has no held
+ * state to open a ring with. The PAD row is wheel_pad_held. */
+static int wheel_source_held(void)
+{
+    const Uint8 *keys = SDL_GetKeyboardState(NULL);
+    unsigned mb = SDL_GetMouseState(NULL, NULL);
+    int s;
+    for (s = 0; s < SL_BIND_SLOTS; s++) {
+        const sl_bind_source *src = sl_bindings_get(SL_ACT_WEAPON_WHEEL,
+                                                    SL_BIND_KBM, s);
+        if (src == NULL) continue;
+        if (src->kind == SL_SRC_KEY && src->code > 0
+            && src->code < SDL_NUM_SCANCODES && keys[src->code])
+            return 1;
+        if (src->kind == SL_SRC_MOUSE_BUTTON && src->code > 0
+            && (mb & SDL_BUTTON(src->code)) != 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* The double tap belongs to Q only while Q is actually bound to the wheel.
+ * A stored binding that moved Q elsewhere must keep that other action. */
+static int wheel_q_held(void)
+{
+    const Uint8 *keys = SDL_GetKeyboardState(NULL);
+    int s;
+    if (keys == NULL || !keys[SDL_SCANCODE_Q]) return 0;
+    for (s = 0; s < SL_BIND_SLOTS; s++) {
+        const sl_bind_source *src = sl_bindings_get(SL_ACT_WEAPON_WHEEL,
+                                                    SL_BIND_KBM, s);
+        if (src != NULL && src->kind == SL_SRC_KEY
+            && src->code == SDL_SCANCODE_Q) return 1;
+    }
+    return 0;
+}
+
+/* The PAD row of the same action, on one pad: a button, or a trigger past the
+ * action layer's own axis threshold (sl_action.c SL_ACT_AXIS_ON, 8000), so a
+ * trigger opens the ring at the depth it would fire an action. With the
+ * WEAPON WHEEL setting on, every preset puts LB / L1 here (sl_bindings.c
+ * preset_src); a player may bind any pad control in the editor. */
+#define SL_WHEEL_PAD_AXIS_ON 8000
+
+static int wheel_pad_held(SDL_GameController *pad)
+{
+    int s;
+    if (pad == NULL) return 0;
+    for (s = 0; s < SL_BIND_SLOTS; s++) {
+        const sl_bind_source *src = sl_bindings_get(SL_ACT_WEAPON_WHEEL,
+                                                    SL_BIND_PAD, s);
+        if (src == NULL) continue;
+        if (src->kind == SL_SRC_PAD_BUTTON
+            && SDL_GameControllerGetButton(pad, (SDL_GameControllerButton) src->code))
+            return 1;
+        if (src->kind == SL_SRC_PAD_AXIS) {
+            int v = SDL_GameControllerGetAxis(pad, (SDL_GameControllerAxis) src->code);
+            if (src->dir < 0 ? (v < -SL_WHEEL_PAD_AXIS_ON) : (v > SL_WHEEL_PAD_AXIS_ON))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* The conditions the ring may be open under: the setting, a live session out
+ * of every menu, a focused window, and no binding capture in progress.
+ * `live` already means "a window is up and no recorded stream is loaded", so
+ * a replay and a headless run never reach any of this.
+ *
+ * THE POINTER CAPTURE IS THE KEYBOARD / MOUSE GESTURE'S ALONE. A mouse ring
+ * is pointed at with relative motion, which only a captured pointer delivers;
+ * a pad ring is pointed at with the right stick, and a player who never
+ * touches the mouse never captures it (only a click does), so requiring it
+ * would leave a pad-only player with no ring at all.
+ *
+ * Nothing here tests which button opens it: the registry's conflict policy
+ * already guarantees that whatever is bound to the WEAPON WHEEL row is bound
+ * to nothing else, so the ring can never be taking a control away from
+ * another action. */
+static int wheel_gate(int live, int menu)
+{
+    return live && !menu && g_focused
+        && !sl_bindings_capture_active() && wheel_enabled();
+}
+
+static int wheel_allowed(int live, int menu)
+{
+    return wheel_gate(live, menu) && g_grabbed;
+}
+
+static int wheel_pad_allowed(int live, int menu, SDL_GameController *pad)
+{
+    return wheel_gate(live, menu) && pad != NULL;
+}
+
+static int wheel_mru_rank(int item)
+{
+    int i;
+    for (i = 0; i < g_wheel_mru_n; i++)
+        if (g_wheel_mru[i] == (short) item) return i;
+    return (int) (sizeof g_wheel_mru / sizeof g_wheel_mru[0]);
+}
+
+/* The drawn item, remembered. This is what "default the two shown items to
+ * the most recently used ones" reads: the game keeps a held-TIME accumulator
+ * per weapon PAIR (bondinv.c:1416 bondinvIncrementHeldTime, gated on
+ * WEAPONSTATBITFLAG_USE_HOLD_TIME) and no recency list at all, so recency is
+ * observed here - from the equipped entry changing - rather than claimed from
+ * game data that does not mean that. */
+static void wheel_mru_note(void)
+{
+    int cur = g_weapon_items.current, item, i;
+    int cap = (int) (sizeof g_wheel_mru / sizeof g_wheel_mru[0]);
+    if (cur < 0 || cur >= g_weapon_items.count) return;
+    item = g_weapon_items.items[cur].item;
+    if (g_wheel_mru_n > 0 && g_wheel_mru[0] == (short) item) return;
+    for (i = 0; i < g_wheel_mru_n; i++)
+        if (g_wheel_mru[i] == (short) item) break;
+    if (i == g_wheel_mru_n && g_wheel_mru_n < cap) g_wheel_mru_n++;
+    if (i >= cap) i = cap - 1;
+    for (; i > 0; i--) g_wheel_mru[i] = g_wheel_mru[i - 1];
+    g_wheel_mru[0] = (short) item;
+}
+
+/* Remember actual equipped changes, including the left hand of a pair. Bare
+ * hands do not replace the last selected item. The game-thread request still
+ * checks inventory and partner legality before applying a quick switch. */
+static void wheel_quick_note(void)
+{
+    int cur = g_weapon_items.current;
+    int item, left;
+    if (cur < 0 || cur >= g_weapon_items.count
+        || (g_weapon_items.items[cur].flags & SL_WHEEL_ITEM_BARE)) return;
+    item = g_weapon_items.items[cur].item;
+    left = g_weapon_items.current_left;
+    if (item == g_wheel_quick_current && left == g_wheel_quick_current_left)
+        return;
+    if (g_wheel_quick_current >= 0) {
+        g_wheel_quick_previous = g_wheel_quick_current;
+        g_wheel_quick_previous_left = g_wheel_quick_current_left;
+    }
+    g_wheel_quick_current = (short) item;
+    g_wheel_quick_current_left = (short) left;
+}
+
+static void wheel_quick_previous(void)
+{
+    int cur = g_weapon_items.current;
+    int item, left, i;
+    if (cur < 0 || cur >= g_weapon_items.count) return;
+    if (g_weapon_items.items[cur].flags & SL_WHEEL_ITEM_BARE) {
+        item = g_wheel_quick_current;
+        left = g_wheel_quick_current_left;
+    } else {
+        item = g_wheel_quick_previous;
+        left = g_wheel_quick_previous_left;
+    }
+    if (item < 0) return;
+    for (i = 0; i < g_weapon_items.count; i++) {
+        const sl_weapon_wheel_item *e = &g_weapon_items.items[i];
+        if (e->item != item || (e->flags & SL_WHEEL_ITEM_SPENT)) continue;
+        sl_weapon_wheel_request(e->index, item, left);
+        return;
+    }
+}
+
+/* THE TWO RIGHT-HAND GUN SLOTS' stored item ids. They are UI state: the game
+ * never reads them, nothing derived from them reaches the simulation or a
+ * recorded stream, and they live in config.ini beside the other settings and
+ * never in the save.
+ *
+ * KEYED BY IDENTITY, NOT BY POSITION. The keys predate the current slot
+ * order, when SIDEARM was slot 0 and LONGARM slot 2, and a stored choice is
+ * the player's: renumbering the ring must not move it to another key, or
+ * read another slot's. So the key is named per slot here - SIDEARM
+ * wheel_slot_1, LONGARM wheel_slot_3 - and SL_SET_WHEEL_SLOT_1 + slot is never
+ * computed. wheel_slot_2 and wheel_slot_4 were the two left-hand slots', which
+ * store nothing; they stay unused. -1 for every slot without an assignment. */
+static int wheel_store_key(int slot)
+{
+    switch (slot) {
+    case SL_WHEEL_SLOT_SIDEARM_R: return SL_SET_WHEEL_SLOT_1;
+    case SL_WHEEL_SLOT_LONGARM_R: return SL_SET_WHEEL_SLOT_3;
+    default:                      return -1;
+    }
+}
+
+static int wheel_assigned(int slot)
+{
+    int key = wheel_store_key(slot);
+    return key >= 0 ? sl_settings_get(key) : 0;
+}
+
+/* WHICH CATEGORY LIST A RIGHT-HAND GUN SLOT CYCLES: SIDEARM the sidearms,
+ * LONGARM the longarms, -1 for every other slot (a left slot's cursor
+ * indexes its partner list; a class slot's its class). The two lists never
+ * share an entry, so the two slots can never show the same gun and neither
+ * has to skip anything the other shows. */
+static int wheel_pool_of(int slot)
+{
+    switch (slot) {
+    case SL_WHEEL_SLOT_SIDEARM_R: return SL_WHEEL_POOL_SIDEARM;
+    case SL_WHEEL_SLOT_LONGARM_R: return SL_WHEEL_POOL_LONGARM;
+    default:                      return -1;
+    }
+}
+
+/* Group the snapshot by class, most recently drawn first and inventory order
+ * inside a rank, then seat each slot. The class slot of the equipped item's
+ * class points AT the equipped item, so a glance at the ring shows what is in
+ * hand, and the rest of the class is a cycle away.
+ *
+ * A SPENT ENTRY (SL_WHEEL_ITEM_SPENT: a single-use item with none left, which
+ * the game keeps in its inventory - sl_weapon_wheel.c wheel_spent) is in no
+ * list and no total. The ring offers what can be used now; the snapshot keeps
+ * the entry so every index still names the inventory slot the game knows. */
+static void wheel_layout(void)
+{
+    int i, c, s;
+
+    /* Every cursor below is about to be derived again, so no slot holds a
+     * player's choice any more - see g_wheel_slot_touched. */
+    for (s = 0; s < SL_WHEEL_SLOTS; s++) g_wheel_slot_touched[s] = 0;
+
+    for (c = 0; c < SL_WHEEL_CLASS_COUNT; c++) g_wheel_list_n[c] = 0;
+    for (i = 0; i < g_weapon_items.count; i++) {
+        int r, j, n;
+        c = g_weapon_items.items[i].cls;
+        if (c < 0 || c >= SL_WHEEL_CLASS_COUNT) continue;
+        if ((g_weapon_items.items[i].flags & SL_WHEEL_ITEM_SPENT) != 0) continue;
+        if (g_wheel_list_n[c] >= SL_WHEEL_MAX_ITEMS) continue;
+        r = wheel_mru_rank(g_weapon_items.items[i].item);
+        n = g_wheel_list_n[c];
+        j = n;
+        while (j > 0
+               && wheel_mru_rank(g_weapon_items.items[g_wheel_list[c][j - 1]].item) > r) {
+            g_wheel_list[c][j] = g_wheel_list[c][j - 1];
+            j--;
+        }
+        g_wheel_list[c][j] = i;
+        g_wheel_list_n[c] = n + 1;
+    }
+
+    /* The empty hands lead their class whatever the recency order says, so
+     * one direction on the ring both holsters and reaches the knives. */
+    for (c = 0; c < SL_WHEEL_CLASS_COUNT; c++) {
+        for (i = 0; i < g_wheel_list_n[c]; i++) {
+            int keep = g_wheel_list[c][i];
+            if ((g_weapon_items.items[keep].flags & SL_WHEEL_ITEM_BARE) == 0)
+                continue;
+            for (; i > 0; i--) g_wheel_list[c][i] = g_wheel_list[c][i - 1];
+            g_wheel_list[c][0] = keep;
+            break;
+        }
+    }
+
+    /* THE TWO CATEGORY LISTS, each grouped, then by recency, then by
+     * inventory order: SIDEARM cycles the guns the snapshot marks
+     * SL_WHEEL_ITEM_SIDEARM and LONGARM every other gun, and the grouping is
+     * what keeps a nineteen-gun All Guns inventory navigable. Every owned gun
+     * is in exactly one of them. */
+    g_wheel_pool_n[SL_WHEEL_POOL_SIDEARM] = g_wheel_pool_n[SL_WHEEL_POOL_LONGARM] = 0;
+    for (c = 0; c < SL_WHEEL_GRP_COUNT; c++) {
+        int r;
+        for (r = 0; r <= (int) (sizeof g_wheel_mru / sizeof g_wheel_mru[0]); r++) {
+            for (i = 0; i < g_weapon_items.count; i++) {
+                const sl_weapon_wheel_item *e = &g_weapon_items.items[i];
+                int p;
+                if ((e->flags & SL_WHEEL_ITEM_GUN) == 0 || e->grp != c) continue;
+                if ((e->flags & SL_WHEEL_ITEM_SPENT) != 0) continue;
+                if (wheel_mru_rank(e->item) != r) continue;
+                p = (e->flags & SL_WHEEL_ITEM_SIDEARM) != 0 ? SL_WHEEL_POOL_SIDEARM
+                                                           : SL_WHEEL_POOL_LONGARM;
+                if (g_wheel_pool_n[p] < SL_WHEEL_MAX_ITEMS)
+                    g_wheel_pool[p][g_wheel_pool_n[p]++] = i;
+            }
+        }
+    }
+
+    /* Seat the class slots first: position 0, moved onto the equipped entry
+     * when it belongs to that class, so a glance shows what is in hand. */
+    for (s = 0; s < SL_WHEEL_SLOTS; s++) {
+        if (sl_wheel_slot_quick[s]) { g_wheel_cursor[s] = -1; continue; }
+        c = sl_wheel_slot_class[s];
+        g_wheel_cursor[s] = g_wheel_list_n[c] > 0 ? 0 : -1;
+        for (i = 0; i < g_wheel_list_n[c]; i++)
+            if (g_wheel_list[c][i] == g_weapon_items.current) {
+                g_wheel_cursor[s] = i;
+                break;
+            }
+    }
+
+    /* Then the assignable ones: the stored assignment when the player owns
+     * it this mission and it is of the slot's category, otherwise the head
+     * of the slot's own list - its most recently drawn gun of the first group
+     * it has - and nothing at all when the category is empty. NO FALLBACK
+     * CROSSES CATEGORIES: a slot with no gun of its kind is empty (-1), not a
+     * second view of the other slot's list. An AKIMBO slot has no cursor of
+     * its own to seat beyond its partner list's first entry. An assignment
+     * that is not owned here is KEPT; it simply does not appear. */
+    for (s = 0; s < SL_WHEEL_SLOTS; s++) {
+        int want, pos = -1, p;
+        if (!sl_wheel_slot_quick[s]) continue;
+        if (sl_wheel_slot_hand_of[s] >= 0) { g_wheel_cursor[s] = 0; continue; }
+        p = wheel_pool_of(s);
+        if (p < 0) { g_wheel_cursor[s] = -1; continue; }
+        want = wheel_assigned(s);
+        if (want > 0) {
+            for (i = 0; i < g_wheel_pool_n[p]; i++)
+                if (g_weapon_items.items[g_wheel_pool[p][i]].item == (short) want) {
+                    pos = i;
+                    break;
+                }
+        }
+        if (pos < 0 && g_wheel_pool_n[p] > 0) pos = 0;
+        g_wheel_cursor[s] = pos;
+    }
+}
+
+/* The RIGHT slot a LEFT slot follows, or -1. */
+static int wheel_right_of(int slot)
+{
+    return sl_wheel_slot_hand_of[slot];
+}
+
+/* The entry a RIGHT or class slot shows. A LEFT slot shows the same ENTRY as
+ * its right slot - the pair is equipped as one - and names its partner
+ * through wheel_slot_left below. */
+static int wheel_slot_entry(int slot)
+{
+    int right = wheel_right_of(slot);
+    int cur;
+    if (right >= 0) {
+        /* A left slot exists only while its right slot holds a gun that has
+         * at least one partner. */
+        int e = wheel_slot_entry(right);
+        if (e < 0 || e >= g_weapon_items.count) return -1;
+        return g_weapon_items.items[e].left_n > 0 ? e : -1;
+    }
+    cur = g_wheel_cursor[slot];
+    if (cur < 0) return -1;
+    if (sl_wheel_slot_quick[slot]) {
+        int p = wheel_pool_of(slot);
+        return p >= 0 && cur < g_wheel_pool_n[p] ? g_wheel_pool[p][cur] : -1;
+    }
+    {
+        int c = sl_wheel_slot_class[slot];
+        return cur < g_wheel_list_n[c] ? g_wheel_list[c][cur] : -1;
+    }
+}
+
+/* The snapshot entry holding an item id, or -1: how a partner's name and
+ * ammo are found for the ring, since a partner is itself something owned. */
+static int wheel_entry_of_item(int item)
+{
+    int i;
+    for (i = 0; i < g_weapon_items.count; i++)
+        if (g_weapon_items.items[i].item == (short) item) return i;
+    return -1;
+}
+
+/* The partner item a LEFT slot shows, or 0. */
+static int wheel_slot_left(int slot)
+{
+    int right = wheel_right_of(slot), e, cur;
+    if (right < 0) return 0;
+    e = wheel_slot_entry(slot);
+    if (e < 0) return 0;
+    cur = g_wheel_cursor[slot];
+    if (cur < 0 || cur >= (int) g_weapon_items.items[e].left_n) cur = 0;
+    return g_weapon_items.items[e].left_item[cur];
+}
+
+/* How many positions the slot walks, and where it is. For a RIGHT gun slot
+ * that is the owned guns of its own category - the number the ring prints
+ * beside it, so it can only ever count what that slot can show; for a LEFT
+ * slot, the partners the game offers for what the right slot shows. */
+static int wheel_slot_total(int slot)
+{
+    int right = wheel_right_of(slot);
+    if (right >= 0) {
+        int e = wheel_slot_entry(slot);
+        return e >= 0 ? (int) g_weapon_items.items[e].left_n : 0;
+    }
+    if (sl_wheel_slot_quick[slot]) {
+        int p = wheel_pool_of(slot);
+        return p >= 0 ? g_wheel_pool_n[p] : 0;
+    }
+    return g_wheel_list_n[sl_wheel_slot_class[slot]];
+}
+
+/* One step of the slot's cycle: a right gun slot walks its category's list,
+ * a class slot its class, a left slot its partners. Nothing a player owns
+ * becomes unreachable: every gun is in one category list and the ring is a
+ * cycle, not a truncation - GoldenEye's inventory has no carry limit. */
+static int wheel_step_pos(int slot, int dir)
+{
+    int n = wheel_slot_total(slot), pos = g_wheel_cursor[slot];
+    if (n <= 0 || pos < 0) return -1;
+    if (n == 1 || dir == 0) return pos;
+    return (pos + (dir > 0 ? 1 : n - 1)) % n;
+}
+
+/* THE PLAYER ACTED ON THIS SLOT. Marks the slot whose stored ASSIGNMENT that
+ * decides, which is why it is not a plain array write: only the two right-hand
+ * gun slots have an assignment. A LEFT slot lists the partners the game offers
+ * for the gun beside it and stores nothing, so cycling one changes only the
+ * partner and marks nothing; callers that mean "the gun in this slot was
+ * chosen" resolve the left slot to its right slot first. */
+static void wheel_touch_slot(int slot)
+{
+    if (slot < 0 || slot >= SL_WHEEL_SLOTS) return;
+    if (!sl_wheel_slot_quick[slot] || sl_wheel_slot_hand_of[slot] >= 0) return;
+    g_wheel_slot_touched[slot] = 1;
+}
+
+static void wheel_cycle(int slot, int dir)
+{
+    int pos = wheel_step_pos(slot, dir), s;
+    if (pos < 0) return;
+    g_wheel_cursor[slot] = pos;
+    /* A cycle is a deliberate change of that slot, including a cycle that
+     * lands back on a fallback the layout had already seated there. */
+    wheel_touch_slot(slot);
+    /* A right slot moving invalidates the partner its left slot was on. */
+    for (s = 0; s < SL_WHEEL_SLOTS; s++)
+        if (sl_wheel_slot_hand_of[s] == slot) g_wheel_cursor[s] = 0;
+}
+
+/* The entry one step either way, for the faint prev / next names beside the
+ * highlighted slot. Reads the cycle without moving it. */
+static int wheel_neighbour(int slot, int dir)
+{
+    int keep = g_wheel_cursor[slot], pos, entry;
+    if (keep < 0 || wheel_slot_total(slot) <= 1) return -1;
+    pos = wheel_step_pos(slot, dir);
+    if (pos < 0 || pos == keep) return -1;
+    g_wheel_cursor[slot] = pos;
+    entry = wheel_slot_entry(slot);
+    g_wheel_cursor[slot] = keep;
+    return entry;
+}
+
+/* Store what the player left in each assignable slot. Called when the ring
+ * closes, equipping or not: there is no separate assignment screen, so a slot
+ * the player CHANGED during the session is the assignment.
+ *
+ * ONLY A SLOT THE PLAYER CHANGED. A slot whose stored gun this mission does
+ * not carry is seated on a fallback, because a slot has to show something, and
+ * a displayed fallback is not a choice: storing it would overwrite a gun the
+ * player picked with one the mission happened to offer, and the next mission
+ * carrying that gun would open on the fallback. g_wheel_slot_touched is what
+ * separates the two - a cycle on the slot, or an equip taken from it, marks
+ * it, and choosing the fallback on purpose is such a change and does persist.
+ *
+ * Writes only on a change of value, which is the settings store's own rule. */
+static void wheel_store_assignments(void)
+{
+    int s;
+    for (s = 0; s < SL_WHEEL_SLOTS; s++) {
+        int entry, key = wheel_store_key(s);
+        if (key < 0) continue;
+        if (!g_wheel_slot_touched[s]) continue;
+        entry = wheel_slot_entry(s);
+        if (entry < 0 || entry >= g_weapon_items.count) continue;
+        sl_settings_set(key, g_weapon_items.items[entry].item);
+    }
+}
+
+/* One step of the highlighted slot's class. EQUIPMENT is one slot holding
+ * every gadget and mission item, so the same step walks the whole set. */
+static void wheel_ring_step(int dir)
+{
+    if (g_wheel_slot >= 0) wheel_cycle(g_wheel_slot, dir);
+}
+
+/* THE RING'S SELECTION KEYS, sampled as two LEVELS: backward is LEFT or A,
+ * forward is RIGHT or D.
+ *
+ * WHY A AND D, AND WHY THEY CANNOT MOVE BOND. They are the compiled STRAFE
+ * keys, which is the whole reason they belong here - the hand that opened the
+ * ring is already on them, and the arrows are a reach away mid-gesture. They
+ * cannot also walk: every poll with the ring open blanks the keyboard and pad
+ * channels before they are published (the g_wheel_on memset beside the
+ * capture one), so nothing the keyboard says during a gesture reaches the
+ * simulation. Read as raw scancodes rather than through the binding registry
+ * because these are the RING'S navigation, not a rebindable action - the same
+ * standing the arrows and the stick have inside a menu.
+ *
+ * ONE LEVEL PER DIRECTION, not one per key: A held and then LEFT also pressed
+ * is one step, not two, which is the rule the action layer already applies to
+ * an action with two bound sources.
+ *
+ * EDGES ONLY, and the memory is SEEDED from the live keys when the ring opens
+ * (wheel_open) rather than zeroed: a key already down at that moment is not a
+ * fresh press and must not step. See wheel_open for why zeroing it was not
+ * observably wrong and is still the wrong thing to keep.
+ *
+ * THE ACTIVE PAD'S D-PAD LEFT / RIGHT join the same two levels, for the same
+ * reason and under the same rules: one level per direction, edges only,
+ * seeded at the open, and blanked from the game by the same memset, so a
+ * d-pad bound to weapon cycling cannot also cycle while the ring is open.
+ * D-pad UP / DOWN do nothing to the ring: a slot's items are one ordered
+ * list, stepped backward and forward, with no second axis to give them. */
+static SDL_GameController *pad_active_handle(void);
+
+static void wheel_keys_sample(int *left, int *right)
+{
+    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    SDL_GameController *pad = pad_active_handle();
+    *left = *right = 0;
+    if (k != NULL) {
+        *left  = (k[SDL_SCANCODE_LEFT]  != 0) || (k[SDL_SCANCODE_A] != 0);
+        *right = (k[SDL_SCANCODE_RIGHT] != 0) || (k[SDL_SCANCODE_D] != 0);
+    }
+    if (pad != NULL) {
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT))
+            *left = 1;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT))
+            *right = 1;
+    }
+}
+
+static void wheel_keys(void)
+{
+    int l, r;
+    wheel_keys_sample(&l, &r);
+    if (l && !g_wheel_key_l) wheel_ring_step(-1);
+    if (r && !g_wheel_key_r) wheel_ring_step(+1);
+    g_wheel_key_l = l;
+    g_wheel_key_r = r;
+}
+
+/* The pointer, integrated into a direction. The hub is a dead zone and means
+ * KEEP: releasing there equips nothing, which is how a wheel opened by
+ * accident costs nothing. One unit per relative mouse count, held within the
+ * rim RADIALLY (sl_wheel_objlayout.c sl_wheel_pointer_move), so a far motion
+ * keeps its direction and every direction reaches the same distance; the
+ * renderer draws the rim on the outer part of the slices. The sector test is
+ * the one the drawing uses (sl_wheel_pointer_slot). */
+static void wheel_point(int dx, int dy)
+{
+    if (dx != 0 || dy != 0) g_wheel_stick_pointing = 0;
+    sl_wheel_pointer_move(&g_wheel_x, &g_wheel_y, dx, dy);
+    g_wheel_slot = sl_wheel_pointer_slot(g_wheel_x, g_wheel_y);
+}
+
+/* Is the pad's physical right stick past `pct` percent of full deflection,
+ * RADIALLY (so a diagonal is measured as far as a straight push)? The raw
+ * axes, before any look deadzone, curve or inversion: those shape LOOK, and
+ * this is a direction, not a look. */
+static int wheel_stick_past(SDL_GameController *pad, int pct, int *rx, int *ry)
+{
+    long long x = 0, y = 0, lim;
+    if (pad != NULL) {
+        x = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
+        y = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+    }
+    if (rx != NULL) *rx = (int) x;
+    if (ry != NULL) *ry = (int) y;
+    lim = 32767LL * pct / 100;
+    return x * x + y * y > lim * lim;
+}
+
+/* THE RIGHT STICK POINTS THE RING. Past SL_WHEEL_STICK_ON the pointer goes to
+ * the RIM in the stick's direction - through the mouse's own radial clamp
+ * (sl_wheel_pointer_move from the hub), so the drawn dot, the sector test and
+ * the reach are the mouse's exactly - and the slot follows. SDL's Y grows
+ * downward like the pointer's, so up is up with no sign.
+ *
+ * LETTING GO RETURNS TO THE HUB. Once the stick has pointed, coming back
+ * inside SL_WHEEL_STICK_OFF - the same dead zone that arms it - moves the
+ * drawn pointer to the hub and clears the highlight, so what the ring shows
+ * is what a release does: a stick let go and then LB released keeps what is
+ * in hand, and a d-pad press has no slot to step. A selection that the screen
+ * no longer shows can therefore never be equipped or stepped. Between the two
+ * thresholds nothing changes and the highlight stays drawn, so easing off the
+ * stick while still holding it does not flicker the selection.
+ *
+ * Only a selection the STICK made is cleared (g_wheel_stick_pointing): a
+ * resting stick during a mouse-pointed gesture does not undo the mouse.
+ *
+ * A stick already past SL_WHEEL_STICK_OFF when the ring opened is ignored
+ * until it has come back inside it, so the ring opens in the hub - the
+ * look the player was doing a moment ago is not a selection. */
+static void wheel_stick(SDL_GameController *pad)
+{
+    int rx, ry;
+    if (pad == NULL) return;
+    if (!g_wheel_stick_armed) {
+        if (!wheel_stick_past(pad, SL_WHEEL_STICK_OFF, NULL, NULL))
+            g_wheel_stick_armed = 1;
+        return;
+    }
+    if (!wheel_stick_past(pad, SL_WHEEL_STICK_ON, &rx, &ry)) {
+        if (g_wheel_stick_pointing
+            && !wheel_stick_past(pad, SL_WHEEL_STICK_OFF, NULL, NULL)) {
+            g_wheel_x = g_wheel_y = 0;
+            g_wheel_slot = -1;
+            g_wheel_stick_pointing = 0;
+        }
+        return;
+    }
+    g_wheel_x = g_wheel_y = 0;
+    sl_wheel_pointer_move(&g_wheel_x, &g_wheel_y, rx, ry);
+    g_wheel_slot = sl_wheel_pointer_slot(g_wheel_x, g_wheel_y);
+    g_wheel_stick_pointing = 1;
+}
+
+/* What the hub describes: the highlighted entry, or the equipped one in the
+ * dead zone. */
+static int wheel_highlight(void)
+{
+    if (g_wheel_slot >= 0)
+        return wheel_slot_entry(g_wheel_slot);
+    return g_weapon_items.current >= 0 && g_weapon_items.current < g_weapon_items.count
+         ? g_weapon_items.current : -1;
+}
+
+/* What a release equips: nothing in the dead zone, nothing on an empty slot. */
+static int wheel_choice(void)
+{
+    return g_wheel_slot >= 0 ? wheel_slot_entry(g_wheel_slot) : -1;
+}
+
+/* ...and in which left hand: a partner only when a LEFT slot is highlighted,
+ * so picking the right slot always equips the weapon alone. */
+static int wheel_choice_left(void)
+{
+    return g_wheel_slot >= 0 ? wheel_slot_left(g_wheel_slot) : 0;
+}
+
+/* POST THE HIGHLIGHTED SLOT'S EQUIP, without closing anything: the request
+ * the release and the click make alike. Nothing in the hub or on an empty
+ * slot (wheel_choice is -1 there, and an AKIMBO slot is empty whenever the
+ * game offers no partner). The game thread re-checks the (index, item) pair
+ * and the partner's legality before it equips (sl_weapon_wheel.c). Returns 1
+ * when a request was posted. */
+static int wheel_equip_highlighted(void)
+{
+    int pick = wheel_choice();
+    if (pick < 0 || pick >= g_weapon_items.count) return 0;
+    sl_weapon_wheel_request(g_weapon_items.items[pick].index,
+                            g_weapon_items.items[pick].item,
+                            wheel_choice_left());
+    /* Equipping out of a slot chooses what that slot shows, so the choice is
+     * the slot's assignment - a fallback taken on purpose included. A pick
+     * on a LEFT slot equips the gun its RIGHT slot shows, which is that right
+     * slot's assignment. */
+    {
+        int right_slot = wheel_right_of(g_wheel_slot);
+        wheel_touch_slot(right_slot >= 0 ? right_slot : g_wheel_slot);
+    }
+    return 1;
+}
+
+static int wheel_r3_down(SDL_GameController *pad)
+{
+    return pad != NULL
+        && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK) != 0;
+}
+
+/* THE RIGHT-STICK CLICK. On a NEW press of R3 on the pad that opened the
+ * ring, equip the highlighted slot now and leave the ring open; the player
+ * closes it by letting go of the opener (HOLD) or with the usual close
+ * controls (TOGGLE). Called after wheel_stick in the same poll, so a stick
+ * pushed onto a sector and a click made together select that sector.
+ *
+ * In the hub or on an empty slot the click equips nothing; it is still the
+ * ring's press, so it is masked from the action layer all the same
+ * (g_wheel_r3_mask). Each new press selects again - a player may click one
+ * slot, move, and click another in one hold - and a held click does not
+ * repeat. A keyboard / mouse ring ignores the pad's click: the gesture is the
+ * device that opened it.
+ *
+ * R3 BOUND AS THE OPENER needs no case of its own. In HOLD the press that
+ * opens the ring is down at the open, which seeds g_wheel_r3_prev, and the
+ * next press can only come after the release that closed it. In TOGGLE the
+ * closing press is also a click: it selects here first and the close then
+ * takes nothing (g_wheel_r3_took), which is the one equip the close always
+ * made.
+ *
+ * TIMING. The request is a one-entry mailbox the game thread drains once per
+ * game frame (sl_weapon_wheel_poll), which also republishes the equipped
+ * entry, so the ring shows the new item in hand on the first snapshot after
+ * that frame. Two clicks inside one game frame leave the later one, the same
+ * as two releases would. */
+static void wheel_r3(SDL_GameController *pad)
+{
+    int down;
+    if (!g_wheel_on || g_wheel_by != SL_WHEEL_BY_PAD
+        || pad == NULL || pad != g_wheel_pad)
+        return;
+    down = wheel_r3_down(pad);
+    if (down && !g_wheel_r3_prev) {
+        g_wheel_r3_mask = 1;
+        g_wheel_r3_pad = pad;
+        if (wheel_equip_highlighted())
+            g_wheel_r3_took = 1;
+    }
+    g_wheel_r3_prev = down;
+}
+
+/* Is this mouse button / pad axis a source of the WEAPON WHEEL row itself?
+ * Then its press is the gesture's own - the TOGGLE closing press, or the HOLD
+ * opener - and stepping on it too would make the close equip the item one
+ * step along from the one the player was looking at. The rows are read each
+ * call, so a rebind in the editor is felt at once. */
+static int wheel_opener_is_mouse(int button)
+{
+    int s;
+    for (s = 0; s < SL_BIND_SLOTS; s++) {
+        const sl_bind_source *src = sl_bindings_get(SL_ACT_WEAPON_WHEEL, SL_BIND_KBM, s);
+        if (src != NULL && src->kind == SL_SRC_MOUSE_BUTTON && src->code == button)
+            return 1;
+    }
+    return 0;
+}
+
+static int wheel_opener_is_axis(int axis)
+{
+    int s;
+    for (s = 0; s < SL_BIND_SLOTS; s++) {
+        const sl_bind_source *src = sl_bindings_get(SL_ACT_WEAPON_WHEEL, SL_BIND_PAD, s);
+        if (src != NULL && src->kind == SL_SRC_PAD_AXIS && src->code == axis)
+            return 1;
+    }
+    return 0;
+}
+
+/* THE LEFT / RIGHT MOUSE BUTTONS STEP THE HIGHLIGHTED SLOT: LEFT backward,
+ * RIGHT forward, one step per press. Called from the button-down EVENT
+ * (sl_input_live_click), exactly as a wheel notch is taken from its event
+ * (sl_input_live_wheel), so a press is one step however long it is held and a
+ * button already down when the ring opened sends no event and steps nothing.
+ * In the hub or on an empty slot the step does nothing (wheel_ring_step).
+ *
+ * ONLY A KEYBOARD / MOUSE GESTURE IS STEPPED: a controller's ring ignores the
+ * mouse, as a mouse ring ignores the pad's R3 and triggers. The press is the
+ * ring's either way and is masked from the action layer until its own up
+ * event (g_wheel_mouse_mask), so it cannot fire, aim, or arrive as a held
+ * action when the ring closes before the button does.
+ *
+ * Returns 1 when the press was the ring's; 0 for a button this does not take,
+ * which the caller handles as it always did. A button that is itself the
+ * ring's opener is the ring's but steps nothing. */
+static int wheel_click(int button)
+{
+    if (!g_wheel_on || (button != SDL_BUTTON_LEFT && button != SDL_BUTTON_RIGHT))
+        return 0;
+    if (wheel_opener_is_mouse(button))
+        return 1;
+    g_wheel_mouse_mask |= SDL_BUTTON(button);
+    if (g_wheel_by == SL_WHEEL_BY_KBM)
+        wheel_ring_step(button == SDL_BUTTON_LEFT ? -1 : +1);
+    return 1;
+}
+
+/* THE TRIGGERS STEP THE HIGHLIGHTED SLOT: LT / L2 backward, RT / R2 forward,
+ * one step per pull past SL_WHEEL_TRIG_ON, re-armed only below
+ * SL_WHEEL_TRIG_OFF, seeded at the open (wheel_open). Called in the same place
+ * as the stick and R3, before the release and the TOGGLE press are decided, so
+ * a pull in the same poll as LB's release steps and then that release equips
+ * the item stepped to.
+ *
+ * ONLY THE PAD THAT OWNS THE GESTURE is stepped; any new pull on the active
+ * pad while the ring is open is the ring's all the same and is masked from the
+ * action layer until it is let back under OFF (g_wheel_trig_mask). This is
+ * what keeps every preset's triggers safe at once - DEFAULT's RT fire and LT
+ * aim, SOUTHPAW's LT fire and RT aim, anything bound in the editor - without
+ * knowing any of them. A trigger bound as the ring's own opener steps nothing. */
+static void wheel_triggers(SDL_GameController *pad)
+{
+    static const SDL_GameControllerAxis ax[2] = {
+        SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT
+    };
+    int i;
+    if (!g_wheel_on || pad == NULL)
+        return;
+    for (i = 0; i < 2; i++) {
+        int v = SDL_GameControllerGetAxis(pad, ax[i]);
+        if (wheel_opener_is_axis(ax[i])) {
+            g_wheel_trig_down[i] = v > SL_WHEEL_TRIG_OFF;
+            continue;
+        }
+        if (!g_wheel_trig_down[i]) {
+            if (v > SL_WHEEL_TRIG_ON) {
+                g_wheel_trig_down[i] = 1;
+                if (g_wheel_trig_pad != pad) g_wheel_trig_mask = 0;
+                g_wheel_trig_mask |= 1u << ax[i];
+                g_wheel_trig_pad = pad;
+                if (g_wheel_by == SL_WHEEL_BY_PAD && pad == g_wheel_pad)
+                    wheel_ring_step(i == 0 ? -1 : +1);
+            }
+        } else if (v < SL_WHEEL_TRIG_OFF) {
+            g_wheel_trig_down[i] = 0;
+        }
+    }
+}
+
+/* IS THIS SLOT WHAT IS IN HAND? The equipped entry alone cannot say for the
+ * gun side: a pair and the same gun alone share it. So an AKIMBO slot is in
+ * hand when its gun is equipped AND the left hand holds the partner it shows
+ * (the snapshot's current_left), and its gun slot then leaves the cue to it;
+ * the gun slot is in hand when its gun is equipped without that pair. Every
+ * other slot is in hand when its entry is the equipped one. Read from each
+ * poll's snapshot, so an equip made with the right-stick click while the ring
+ * stays open moves the cue as soon as the game has made it. */
+static int wheel_slot_held(int slot)
+{
+    int entry = wheel_slot_entry(slot), s;
+    if (entry < 0 || entry != g_weapon_items.current) return 0;
+    if (wheel_right_of(slot) >= 0) {
+        int left = wheel_slot_left(slot);
+        return left != 0 && g_weapon_items.current_left == (short) left;
+    }
+    for (s = 0; s < SL_WHEEL_SLOTS; s++)
+        if (wheel_right_of(s) == slot && wheel_slot_held(s))
+            return 0;
+    return 1;
+}
+
+int sl_input_weapon_wheel_open(void)
+{
+    return g_wheel_on;
+}
+
+int sl_input_weapon_wheel_get(sl_wheel_view *out)
+{
+    int s;
+    if (!g_wheel_on || out == NULL) return 0;
+    memset(out, 0, sizeof *out);
+    out->items = g_weapon_items;
+    out->x = g_wheel_x;
+    out->y = g_wheel_y;
+    out->selected_slot = g_wheel_slot;
+    for (s = 0; s < SL_WHEEL_SLOTS; s++) {
+        int left;
+        out->slot_entry[s] = wheel_slot_entry(s);
+        out->slot_pos[s] = (short) (g_wheel_cursor[s] >= 0 ? g_wheel_cursor[s] + 1 : 0);
+        out->slot_total[s] = (short) wheel_slot_total(s);
+        left = wheel_slot_left(s);
+        out->slot_left[s] = left > 0 ? wheel_entry_of_item(left) : -1;
+        out->slot_held[s] = (unsigned char) wheel_slot_held(s);
+    }
+    out->highlight_entry = wheel_highlight();
+    out->prev_entry = g_wheel_slot >= 0 ? wheel_neighbour(g_wheel_slot, -1) : -1;
+    out->next_entry = g_wheel_slot >= 0 ? wheel_neighbour(g_wheel_slot, +1) : -1;
+    return 1;
+}
 
 /* THE WHEEL DURING A CAPTURE (#46): notches that arrive while a binding
  * editor is waiting for a source are that capture's, not the menu's and not
@@ -1115,6 +2179,15 @@ static void read_mouse(sl_intent *in, int menu_mode)
      * republishing the previous poll's motion. */
     g_raw_dx = 0;
     g_raw_dy = 0;
+
+    if (g_wheel_on) {
+        wheel_point(dx, dy);
+        return;
+    }
+    if (g_wheel_skip_look) {
+        g_wheel_skip_look = 0;
+        return;
+    }
 
     /* THE WATCH, CAPTURED: the deltas are the pointer (#40). Consumed here so
      * they can neither reach the look channels nor be banked. */
@@ -1690,10 +2763,25 @@ static void read_pad(sl_intent *in, int layout)
     lt = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
     rt = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
 
+    /* THE RIGHT STICK AFTER THE RING (g_wheel_stick_hold): a ring that has
+     * just shut with the stick still out leaves that stick out of the game -
+     * look, or movement under a layout that moves with it - until it has
+     * come back inside SL_WHEEL_STICK_OFF. The picture below still shows the
+     * stick as it is; only the intent is held. */
+    if (g_wheel_was_on && !g_wheel_on
+        && wheel_stick_past(g_pad, SL_WHEEL_STICK_OFF, NULL, NULL))
+        g_wheel_stick_hold = 1;
+    g_wheel_was_on = g_wheel_on;
+    if (g_wheel_stick_hold
+        && !wheel_stick_past(g_pad, SL_WHEEL_STICK_OFF, NULL, NULL))
+        g_wheel_stick_hold = 0;
+
     in->move_forward += -ly;  if (!in->move_forward_step) in->move_forward_step = pad_step(-ly);
     in->move_strafe  +=  lx;  if (!in->move_strafe_step)  in->move_strafe_step  = pad_step(lx);
-    in->look_yaw     +=  rx;  if (!in->look_yaw_step)     in->look_yaw_step     = pad_step(rx);
-    in->look_pitch   += -ry;  if (!in->look_pitch_step)   in->look_pitch_step   = pad_step(-ry);
+    if (!g_wheel_stick_hold) {
+        in->look_yaw   +=  rx;  if (!in->look_yaw_step)   in->look_yaw_step   = pad_step(rx);
+        in->look_pitch += -ry;  if (!in->look_pitch_step) in->look_pitch_step = pad_step(-ry);
+    }
 
     /* The synthetic pad's read-back (SL_PAD_SCRIPT): what this poll read off
      * the device after a step, for three polls, so a log pairs the step
@@ -2210,6 +3298,65 @@ static void wheel_reset(void)
     g_wheel_dir   = 0;
 }
 
+/* OPEN THE RING. Defined here rather than beside the rest of the wheel block
+ * because it has to clear the MENU wheel's pulse queue, which is this one. */
+static void wheel_open(void)
+{
+    g_wheel_q_tap_at = 0;
+    g_wheel_toggle_q_open_at = 0;
+    g_wheel_on = 1;
+    g_wheel_x = g_wheel_y = 0;
+    g_wheel_slot = -1;
+    /* SEEDED, not zeroed: whatever is already down owns no edge, which is
+     * what A and D being the strafe keys makes worth stating - the ring is
+     * usually opened with one of them held.
+     *
+     * Zeroing it was not observably wrong, and that is the point. The line
+     * above parks the pointer at the hub, and wheel_ring_step does nothing
+     * there, so the stale edge that zeroing produced on the open frame was
+     * swallowed by the hub rather than prevented. The invariant held by
+     * coincidence of two unrelated lines; seeding makes it hold by
+     * construction, so opening the ring onto a highlighted slot - which the
+     * hub reset is the only thing now preventing - cannot reintroduce it. */
+    wheel_keys_sample(&g_wheel_key_l, &g_wheel_key_r);
+    /* The right stick likewise: a stick already deflected is not pointing. */
+    g_wheel_stick_armed = !wheel_stick_past(pad_active_handle(),
+                                            SL_WHEEL_STICK_OFF, NULL, NULL);
+    g_wheel_stick_pointing = 0;
+    /* The click likewise: one already down is no selection, and no earlier
+     * opening's selection carries over to this one. */
+    g_wheel_r3_prev = wheel_r3_down(pad_active_handle());
+    g_wheel_r3_took = 0;
+    /* The triggers likewise: one already past OFF is held, and steps nothing
+     * until it has been let back. */
+    {
+        SDL_GameController *pad = pad_active_handle();
+        g_wheel_trig_down[0] = pad != NULL
+            && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > SL_WHEEL_TRIG_OFF;
+        g_wheel_trig_down[1] = pad != NULL
+            && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > SL_WHEEL_TRIG_OFF;
+    }
+    wheel_layout();
+    wheel_reset();                 /* the menu wheel queue is not the ring's */
+    g_wheel_act_up = g_wheel_act_down = 0;
+}
+
+/* TAKE THE HIGHLIGHTED SLOT and close. `allowed` is this poll's gate: when it
+ * has gone - focus, a menu, the setting - the ring closes and equips nothing,
+ * so a release that is no longer the ring's cannot change what is in hand.
+ *
+ * AFTER A RIGHT-STICK SELECTION the close only closes: the player chose with
+ * the click (wheel_r3), and equipping again from whatever sector the release
+ * or the closing press happens over would be a second choice nobody made. */
+static void wheel_take(int allowed)
+{
+    if (allowed && !g_wheel_r3_took)
+        (void) wheel_equip_highlighted();
+    if (allowed) wheel_store_assignments();
+    g_wheel_on = 0;
+    g_wheel_skip_look = 1;
+}
+
 /* Sample the absolute pointer, once per poll. See the g_ptr_* block.
  *
  * `want` is the front end saying a cursor-driven menu is up. When it is not,
@@ -2627,6 +3774,247 @@ void sl_input_live_poll(void)
         ptr_mode = SL_PTR_FREE;
     set_pointer_mode(ptr_mode);
 
+    /* THE WEAPON WHEEL (optional; SL_SET_WEAPON_WHEEL, off by default). The
+     * WEAPON WHEEL row's source - middle mouse or Q, or LB / L1 on the pad -
+     * held past SL_WHEEL_HOLD_MS opens the class ring in live gameplay; a
+     * release equips the highlighted slot; two short Q presses switch to the
+     * previous item. Menus, the watch, a binding capture, an
+     * unfocused window, an uncaptured pointer (for the keyboard / mouse
+     * gesture only, see wheel_gate), a recorded stream and a headless run all
+     * leave it shut, and with the setting off this whole block does nothing
+     * at all.
+     *
+     * NEITHER GESTURE MAY EQUIP WHEN IT IS NOT THE WHEEL'S. Every write to
+     * the game thread below is guarded on `allowed`, which is why losing
+     * focus with the button down CLOSES the ring and equips nothing: the
+     * release the next poll sees is no longer the wheel's to act on. */
+    (void) sl_weapon_wheel_read(&g_weapon_items);
+    /* The pad presets' wheel form follows the setting before anything below
+     * reads the WEAPON WHEEL row (sl_bindings_wheel_sync; one compare when
+     * the setting has not moved). */
+    sl_bindings_wheel_sync();
+    {
+        /* The pad read_pad chose on the previous poll - the one the action
+         * layer and the N64 map read - so the ring and the game never
+         * disagree about which controller is playing. */
+        SDL_GameController *pad_now = pad_active_handle();
+        int kbm_ok = wheel_allowed(live, menu);
+        int pad_ok = wheel_pad_allowed(live, menu, pad_now);
+        int raw_kbm = wheel_source_held();
+        int raw_pad = wheel_pad_held(pad_now);
+        int allowed, raw_src, src_down, src_edge;
+        int toggle_mode = wheel_toggle_mode();
+        unsigned now = SDL_GetTicks();
+
+        /* THE OPENER PAD IS GONE: unplugged, or another pad is now the
+         * active one. Cancelled exactly as Escape cancels - nothing equips,
+         * no tap is taken, and nothing reopens until every opener is up - so
+         * a gesture can never complete on a controller that did not start
+         * it. */
+        if (g_wheel_by == SL_WHEEL_BY_PAD && pad_now != g_wheel_pad) {
+            if (g_wheel_on) { g_wheel_on = 0; g_wheel_skip_look = 1; }
+            g_wheel_down_at = 0;
+            g_wheel_cancelled = 1;
+            g_wheel_by = 0;
+            g_wheel_pad = NULL;
+        }
+        /* The OWNER's source and gate while a gesture is in progress; with
+         * none, either device's, and the one that is down claims it. */
+        if (g_wheel_by == SL_WHEEL_BY_KBM) {
+            allowed = kbm_ok;
+            raw_src = raw_kbm;
+        } else if (g_wheel_by == SL_WHEEL_BY_PAD) {
+            allowed = pad_ok;
+            raw_src = raw_pad;
+        } else {
+            allowed = kbm_ok || pad_ok;
+            raw_src = (kbm_ok && raw_kbm) || (pad_ok && raw_pad);
+        }
+        src_down = allowed && raw_src;
+        src_edge = src_down && !g_wheel_src_prev;
+        if (g_wheel_by == 0 && src_down) {
+            if (kbm_ok && raw_kbm) {
+                g_wheel_by = SL_WHEEL_BY_KBM;
+            } else {
+                g_wheel_by = SL_WHEEL_BY_PAD;
+                g_wheel_pad = pad_now;
+            }
+        }
+
+        /* SL_WHEEL_DBG: the gate itself, printed whenever it CHANGES. "The
+         * ring did not open" has eight possible causes and guessing between
+         * them costs a session; one line names the one that held. */
+        {
+            static int dbg = -1, last = -1;
+            int state = (live ? 1 : 0) | (menu ? 0 : 2) | (g_focused ? 4 : 0)
+                      | (g_grabbed ? 8 : 0)
+                      | (sl_bindings_capture_active() ? 16 : 0)
+                      | (wheel_enabled() ? 32 : 0)
+                      | (toggle_mode ? 64 : 0)
+                      | (raw_kbm ? 128 : 0) | (g_wheel_on ? 256 : 0)
+                      | (g_weapon_items.count > 0 ? 512 : 0)
+                      | (pad_now != NULL ? 1024 : 0) | (raw_pad ? 2048 : 0)
+                      | (g_wheel_by << 12);
+            if (dbg < 0) {
+                const char *e = getenv("SL_WHEEL_DBG");
+                dbg = (e != NULL && *e != '\0' && *e != '0');
+            }
+            if (dbg && state != last) {
+                last = state;
+                fprintf(stderr, "sl_wheel_input: live=%d nomenu=%d focus=%d "
+                                "grab=%d capture=%d setting=%d toggle=%d "
+                                "src=%d pad=%d padsrc=%d by=%d open=%d items=%d\n",
+                        live ? 1 : 0, menu ? 0 : 1, g_focused ? 1 : 0,
+                        g_grabbed ? 1 : 0, sl_bindings_capture_active() ? 1 : 0,
+                        wheel_enabled() ? 1 : 0, toggle_mode,
+                        raw_kbm, pad_now != NULL ? 1 : 0, raw_pad, g_wheel_by,
+                        g_wheel_on, g_weapon_items.count);
+            }
+        }
+
+        wheel_mru_note();
+        wheel_quick_note();
+        /* THE INVENTORY CHANGED UNDER THE WHEEL: a pickup or a loss advances
+         * the snapshot's serial, so the slots are re-seated and the pointer
+         * is re-centred rather than left aiming at a class whose membership
+         * has moved. The equip itself is still re-checked on the game thread
+         * against the (index, item) pair, so a change in the same frame as a
+         * release cannot equip the wrong thing. */
+        if (g_weapon_items.serial != g_wheel_serial || !g_wheel_on) {
+            g_wheel_serial = g_weapon_items.serial;
+            wheel_layout();
+            if (g_wheel_on) {
+                g_wheel_x = g_wheel_y = 0;
+                g_wheel_slot = -1;
+                g_wheel_stick_pointing = 0;
+            }
+        }
+
+        /* THE STICK BEFORE THE DECISIONS. A ring already open reads its
+         * stick here, ahead of the release, the TOGGLE press and the d-pad
+         * below, so all three act on the pointer as this poll leaves it: a
+         * stick that came back to the hub in the same poll as LB's release
+         * keeps what is in hand rather than equipping the sector the previous
+         * frame showed, and a d-pad edge in that poll steps nothing. A ring
+         * that opens later in this poll starts in the hub and has armed its
+         * stick from the live sample, so it has nothing to read yet. */
+        if (g_wheel_on) {
+            wheel_stick(pad_now);
+            wheel_r3(pad_now);
+            wheel_triggers(pad_now);
+        }
+
+        if (toggle_mode) {
+            /* TOGGLE opens on the first press. A second Q press within the
+             * double-tap window, while still at the hub, quick-switches and
+             * closes; a highlighted slot keeps the ordinary equip behavior.
+             * The ring may appear briefly between the two presses. */
+            if (src_edge) {
+                if (g_wheel_on) {
+                    if (allowed && g_wheel_toggle_q_open_at != 0
+                        && g_wheel_by == SL_WHEEL_BY_KBM && wheel_q_held()
+                        && now - g_wheel_toggle_q_open_at <= SL_WHEEL_DOUBLE_MS
+                        && g_wheel_slot < 0 && !g_wheel_r3_took) {
+                        wheel_quick_previous();
+                        g_wheel_on = 0;
+                        g_wheel_skip_look = 1;
+                    } else {
+                        wheel_take(allowed);
+                    }
+                    g_wheel_toggle_q_open_at = 0;
+                } else if (!g_wheel_cancelled && allowed
+                           && g_weapon_items.count > 0) {
+                    wheel_open();
+                    if (g_wheel_by == SL_WHEEL_BY_KBM && wheel_q_held())
+                        g_wheel_toggle_q_open_at = now != 0 ? now : 1u;
+                }
+            }
+            if (!src_down) g_wheel_cancelled = 0;
+            g_wheel_down_at = 0;
+            g_wheel_q_tap_at = 0;
+        } else if (!src_down) {
+            /* HOLD, released. A release with the ring open equips what is
+             * highlighted. One short press has no action; two short Q presses
+             * close together request the previous item. */
+            if (g_wheel_down_at != 0) {
+                if (g_wheel_on) {
+                    wheel_take(allowed);
+                } else if (allowed && !g_wheel_cancelled
+                           && now - g_wheel_down_at < SL_WHEEL_HOLD_MS
+                           && g_wheel_q_gesture) {
+                    if (g_wheel_q_tap_at != 0
+                        && now - g_wheel_q_tap_at <= SL_WHEEL_DOUBLE_MS) {
+                        wheel_quick_previous();
+                        g_wheel_q_tap_at = 0;
+                    } else {
+                        g_wheel_q_tap_at = now != 0 ? now : 1u;
+                    }
+                }
+            }
+            g_wheel_down_at = 0;
+            g_wheel_q_gesture = 0;
+            g_wheel_cancelled = 0;
+            if (g_wheel_on) { g_wheel_on = 0; g_wheel_skip_look = 1; }
+        } else {
+            /* HOLD, down. */
+            if (g_wheel_down_at == 0) {
+                g_wheel_down_at = now != 0 ? now : 1u;
+                g_wheel_q_gesture = g_wheel_by == SL_WHEEL_BY_KBM
+                    && wheel_q_held();
+                if (!g_wheel_q_gesture) g_wheel_q_tap_at = 0;
+            } else if (!g_wheel_on && !g_wheel_cancelled
+                       && now - g_wheel_down_at >= SL_WHEEL_HOLD_MS
+                       && g_weapon_items.count > 0) {
+                wheel_open();
+            }
+        }
+        g_wheel_src_prev = src_down;
+        if (!kbm_ok || (g_wheel_q_tap_at != 0
+            && now - g_wheel_q_tap_at > SL_WHEEL_DOUBLE_MS))
+            g_wheel_q_tap_at = 0;
+        /* The ring cannot outlive its own preconditions: focus, the capture,
+         * the setting, or having anything to show. This is also what closes
+         * it on focus loss in BOTH modes, and it equips nothing. */
+        if (g_wheel_on && (!allowed || g_weapon_items.count == 0)) {
+            g_wheel_on = 0;
+            g_wheel_skip_look = 1;
+            g_wheel_down_at = 0;
+        }
+        /* The gesture is over once the ring is shut and its opener is up
+         * (HOLD: no press being timed either); the next press may come from
+         * either device. */
+        if (!g_wheel_on && g_wheel_down_at == 0 && !src_down) {
+            g_wheel_by = 0;
+            g_wheel_pad = NULL;
+        }
+        if (g_wheel_on)
+            wheel_keys();
+        /* The ring's click stays out of the action layer until it is let go
+         * of - on the pad it was pressed on; a pad that went away or stopped
+         * being the active one takes the press with it. */
+        if (g_wheel_r3_mask
+            && (pad_now != g_wheel_r3_pad || !wheel_r3_down(pad_now))) {
+            g_wheel_r3_mask = 0;
+            g_wheel_r3_pad = NULL;
+        }
+        /* The ring's trigger pulls likewise, each until it is back under
+         * SL_WHEEL_TRIG_OFF - below the action layer's own threshold, so the
+         * release that unmasks it is never an edge - and all of them as soon
+         * as their pad is gone or no longer the active one. */
+        if (g_wheel_trig_mask != 0) {
+            if (pad_now != g_wheel_trig_pad) {
+                g_wheel_trig_mask = 0;
+            } else {
+                if (SDL_GameControllerGetAxis(pad_now, SDL_CONTROLLER_AXIS_TRIGGERLEFT) < SL_WHEEL_TRIG_OFF)
+                    g_wheel_trig_mask &= ~(1u << SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+                if (SDL_GameControllerGetAxis(pad_now, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) < SL_WHEEL_TRIG_OFF)
+                    g_wheel_trig_mask &= ~(1u << SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+            }
+            if (g_wheel_trig_mask == 0)
+                g_wheel_trig_pad = NULL;
+        }
+    }
+
     /* AFTER set_pointer_mode, because g_grabbed is one of its conditions: a pointer
      * sampled before the grab was released for a menu would be a captured,
      * recentred position. Gated on the FRONT END saying a cursor menu is up
@@ -2688,12 +4076,27 @@ void sl_input_live_poll(void)
          * captured and no menu is up; and a LEFT press a menu already spent
          * (g_lmb_menu_used) is not a press until the button comes back up. */
         dev.mouse_buttons = (g_grabbed && !menu) ? SDL_GetMouseState(NULL, NULL) : 0u;
+        /* THE RING'S OWN SOURCE needs no mask here: it is a registry row like
+         * any other, and the conflict policy already guarantees that whatever
+         * opens the ring is bound to nothing else. Its row is evaluated and
+         * reaches nobody - the game does not read it, and the publish below
+         * is off while the ring is open. */
         if (g_lmb_menu_used)
             dev.mouse_buttons &= ~SDL_BUTTON(SDL_BUTTON_LEFT);
+        /* A LEFT / RIGHT press the open ring consumed (wheel_click) is not a
+         * press until that button comes back up. */
+        dev.mouse_buttons &= ~g_wheel_mouse_mask;
         dev.wheel_up      = menu ? 0 : g_wheel_act_up;
         dev.wheel_down    = menu ? 0 : g_wheel_act_down;
         dev.wheel_ctx     = wheel_ctx;
         dev.pad           = pad_active_handle();
+        /* The right-stick click the weapon wheel consumed reads as up until
+         * it is released (g_wheel_r3_mask). */
+        dev.pad_ignore    = g_wheel_r3_mask
+                          ? (1u << SDL_CONTROLLER_BUTTON_RIGHTSTICK) : 0u;
+        /* ...and a trigger pull it consumed reads as at rest until it is let
+         * back (g_wheel_trig_mask). */
+        dev.pad_axis_ignore = g_wheel_trig_mask;
         g_wheel_act_up = 0;
         g_wheel_act_down = 0;
 
@@ -2708,13 +4111,15 @@ void sl_input_live_poll(void)
         g_cap_wheel_down = 0;
 
         sl_action_eval(&dev, act);
+        class_keys_poll(dev.keys, live && !menu && !g_wheel_on && g_focused
+                        && !sl_bindings_capture_blocking());
 
         /* HOLD / TOGGLE (#56): the CROUCH and SPRINT modes, on the evaluated
          * states and before anything reads them. `gameplay` is the same
          * predicate the publish below uses (live, no menu), so a press in
          * the watch or the front end can never flip a latch, and a control
          * held across a menu's close finds its raw memory already down. */
-        sl_action_modes_apply(act, live && !menu);
+        sl_action_modes_apply(act, live && !menu && !g_wheel_on);
 
         if (!menu) {
             if (act[SL_ACT_MOVE_FORWARD].held_kbm) { kbm.move_forward += 1.0f; kbm.move_forward_step = 1; }
@@ -2727,7 +4132,7 @@ void sl_input_live_poll(void)
         if (act[SL_ACT_FIRE].held_pad) pad.fire = 1;
         if (act[SL_ACT_AIM].held_pad)  pad.aim  = 1;
 
-        act_on = live && !menu;
+        act_on = live && !menu && !g_wheel_on;
         for (i = 0; i < SL_ACT_COUNT; i++) {
             if (act[i].held)    act_held    |= 1u << i;
             if (act[i].pressed) act_pressed |= 1u << i;
@@ -2765,6 +4170,14 @@ void sl_input_live_poll(void)
         memset(&kbm, 0, sizeof kbm);
         memset(&pad, 0, sizeof pad);
         g_confirm_polls = 0;
+    }
+    /* THE RING OWNS THE KEYBOARD AND THE PAD while it is open: its own
+     * LEFT / RIGHT must not also walk the game, and nothing else should
+     * reach the simulation during a gesture that is about to change what is
+     * in Bond's hands. */
+    if (g_wheel_on) {
+        memset(&kbm, 0, sizeof kbm);
+        memset(&pad, 0, sizeof pad);
     }
 
     /* Escape, raised by the SDL backend as an EVENT rather than read from the
@@ -3201,6 +4614,7 @@ void sl_input_live_focus(int has_focus)
          * before hover resumes rather than inheriting wherever the desktop
          * pointer wandered. */
         g_lmb_menu_used = 0;
+        g_wheel_mouse_mask = 0;
         g_confirm_polls = 0;
         g_ptr_valid = 0;
         g_ptr_have_last = 0;
@@ -3208,6 +4622,7 @@ void sl_input_live_focus(int has_focus)
         /* The action edge history goes with it: a key that was down when
          * focus left and is down again when it returns is a fresh press. */
         sl_action_reset();
+        memset(g_class_key_down, 0, sizeof g_class_key_down);
         g_wheel_act_up = 0;
         g_wheel_act_down = 0;
         g_cap_wheel_up = 0;
@@ -3229,6 +4644,20 @@ void sl_input_live_click(int button, int clicks)
      * before - the button index below narrows only the MENU confirm. */
     if (g_focused)
         g_capture_armed = 1;
+
+    /* THE OPEN RING TAKES LEFT AND RIGHT CLICKS as backward / forward steps
+     * of the highlighted slot (wheel_click), in HOLD and TOGGLE alike; a
+     * TOGGLE ring is closed by pressing its opener again, or cancelled with
+     * Escape. The press reaches no menu and no action: the poll blanks both
+     * intents while the ring is open, and the button stays masked from the
+     * action layer until its up event, so a ring that closes first cannot
+     * hand it to FIRE or AIM. A LEFT press is also marked menu-used, the same
+     * mark every other consumed left click carries. */
+    if (wheel_click(button)) {
+        if (button == SDL_BUTTON_LEFT)
+            g_lmb_menu_used = 1;
+        return;
+    }
 
     /* A CAPTURE WAITS (#46): the press is the editor's answer (the capture
      * poll reads the button state), never a menu confirm and never a watch
@@ -3296,7 +4725,10 @@ void sl_input_live_release(int button)
 {
     /* The up edge is what re-arms the next click, and it is the ONLY thing
      * that clears the menu mark. Holding the button down therefore confirms
-     * exactly once however long it is held, and cannot fire either. */
+     * exactly once however long it is held, and cannot fire either. The same
+     * up edge ends the weapon ring's hold on a button it consumed. */
+    if (button >= 1 && button <= 32)
+        g_wheel_mouse_mask &= ~SDL_BUTTON(button);
     if (button == SDL_BUTTON_LEFT) {
         g_lmb_menu_used = 0;
         g_lmb_held = 0;
@@ -3321,12 +4753,19 @@ int sl_input_pointer_lmb_held(void)
  * serial changes". Returns 0 whenever there is no live pointer at all. */
 int sl_input_pointer_owns(void)
 {
+    if (sl_pointer_replay_active()) {
+        int owner = 0;
+        return sl_pointer_replay_get(NULL, NULL, NULL, NULL, NULL, &owner)
+            && owner;
+    }
     return g_ptr_valid && g_ptr_owner;
 }
 
 int sl_input_pointer_get(int *x, int *y, int *win_w, int *win_h,
                          unsigned *motion_serial)
 {
+    if (sl_pointer_replay_active())
+        return sl_pointer_replay_get(x, y, win_w, win_h, motion_serial, NULL);
     if (!g_ptr_valid)
         return 0;
     if (x)             *x             = g_ptr_x;
@@ -3347,6 +4786,15 @@ extern void sl_bedit_request_back(void);
 
 void sl_input_live_escape(void)
 {
+    /* THE RING'S CANCEL: it shuts and equips nothing, and stays shut until
+     * the button rises, so the press that was cancelled cannot reopen it.
+     * Escape does not reach the watch or the front end on this press. */
+    if (g_wheel_on) {
+        g_wheel_on = 0;
+        g_wheel_cancelled = 1;
+        g_wheel_skip_look = 1;
+        return;
+    }
     /* A capture waits for a source: Escape is its cancel and nothing else
      * (#46). The key is not in the capturable table, so it can never become
      * the binding, and the watch / front end never see this press. */
@@ -3382,11 +4830,24 @@ void sl_input_live_start(void)
      * capture waits, when nothing may leave the editor under it. */
     if (sl_bindings_capture_active())
         return;
+    /* START IS SWALLOWED WHILE THE RING IS OPEN: the watch arriving on top of
+     * an open ring would leave two screens claiming the pointer. The ring is
+     * left alone - Escape is its cancel. */
+    if (g_wheel_on)
+        return;
     g_start_polls = SL_ESC_HOLD_POLLS;
 }
 
 void sl_input_live_wheel(int notches)
 {
+    /* THE RING TAKES THE NOTCHES WHOLE while it is open: one notch steps the
+     * highlighted class, or the ITEMS page, and nothing is left for the menu
+     * queue or the weapon-cycle action. Notch UP steps forward. */
+    if (g_wheel_on) {
+        if (notches > 0) wheel_ring_step(+1);
+        else if (notches < 0) wheel_ring_step(-1);
+        return;
+    }
     /* A capture takes the wheel whole (#46): the notch IS the answer. */
     if (sl_bindings_capture_active()) {
         if (notches > 0) g_cap_wheel_up   += notches;
@@ -3438,6 +4899,9 @@ void sl_input_live_shutdown(void)
 {
     g_capture_armed = 0;
     g_lmb_menu_used = 0;
+    g_wheel_mouse_mask = 0;
+    g_wheel_trig_mask = 0;
+    g_wheel_trig_pad = NULL;
     g_confirm_polls = 0;
     g_ptr_valid = 0;
     g_ptr_have_last = 0;

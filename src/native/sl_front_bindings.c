@@ -59,7 +59,7 @@
 #include "textrelated.h"
 #include "../platform/sl_bindings_editor.h"
 
-extern Gfx  *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, s32 second_font_table, s32 first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga);
+extern Gfx  *frontPrintText(Gfx *gdl, s32 *x, s32 *y, s8 *text, SL_HOST_ADDR second_font_table, SL_HOST_ADDR first_font_table, s32 arg6, s32 view_x, s32 view_y, s32 arg9, s32 arga);
 extern Gfx  *frontSetupMenuBackground(Gfx *DL);
 extern Gfx  *frontAddPreviousTabText(Gfx *DL);
 extern Gfx  *frontDrawCursor(Gfx *DL);
@@ -79,8 +79,8 @@ extern char *getenv(const char *);
 #define DEV_KBM 0
 #define DEV_PAD 1
 
-#define FONT_CHARS ((s32) ptrFontZurichBoldChars)
-#define FONT       ((s32) ptrFontZurichBold)
+#define FONT_CHARS ((SL_HOST_ADDR) ptrFontZurichBoldChars)
+#define FONT       ((SL_HOST_ADDR) ptrFontZurichBold)
 /* The TABLE is set in the front end's smaller face, BankGothic - the one the
  * difficulty page and the multiplayer stage list use (front.c:3888, :6540)
  * - because ZurichBold at ~9.5 units a glyph cannot fit a label, two slot
@@ -88,8 +88,8 @@ extern char *getenv(const char *);
  * PREVIOUS tab across 390 units (measured 2026-09-18: WHEEL DOWN ran into
  * the SECONDARY column and PREVIOUS WEAPON into PRIMARY). The tabs and the
  * footer stay ZurichBold like every other front-end control. */
-#define TFONT_CHARS ((s32) ptrFontBankGothicChars)
-#define TFONT       ((s32) ptrFontBankGothic)
+#define TFONT_CHARS ((SL_HOST_ADDR) ptrFontBankGothicChars)
+#define TFONT       ((SL_HOST_ADDR) ptrFontBankGothic)
 #define CONFIRM    (START_BUTTON | Z_TRIG | A_BUTTON)
 #define SHADE_DIM  0x70
 #define SHADE_ON   0xA00000FF

@@ -913,7 +913,29 @@ ALSoundState *sndPlaySfx(struct ALBankAlt_s *soundBank, s16 soundIndex, ALSoundS
     {
         ALKeyMap *keyMap;
 
-        sound = (soundBank->instArray[0]->soundArray[soundIndex]);
+        /* SFX IDs are one-based - the sound-effect ID list starts at 0001, and
+         * index 0 is rejected above - while soundArray is zero-based, so the
+         * element a request N selects is soundArray[N - 1].
+         *
+         * This indexing is NOT a change against the cartridge. The earlier
+         * ALInstrumentAlt overlay declared three s32 fields ahead of its
+         * soundArray, placing that array at offset 12, where the real
+         * ALInstrument (include/PR/libaudio.h) places it at 16, after twelve
+         * u8 fields and two s16. Measured with the build's own i686 and
+         * x86_64 gcc at -O2: on a 32-bit target - the N64/IDO build and the
+         * i686 build, pointer stride 4 - overlay[N] and real[N - 1] are the
+         * same byte 12 + 4*N for every N, and both expressions compile to one
+         * identical load, movl 12(base,index,4). On x86_64 the overlay's array
+         * also lands at 16 but the stride is 8, so overlay[N] reached one
+         * element too far: a neighbouring sound for N below soundCount, and
+         * past the end of the record at N == soundCount, since the bank
+         * decoder allocates exactly soundCount pointers
+         * (src/native/sl_decode_audio_bank.c).
+         *
+         * Neither form bounds-checks N against soundCount, and no caller does
+         * either - soundCount is read only in src/libultra/audio and in the
+         * native bank decoder. That is the original behaviour, and it stays. */
+        sound = soundBank->instArray[0]->soundArray[soundIndex - 1];
 
         newState = sndSetupSound(soundBank, sound);
 

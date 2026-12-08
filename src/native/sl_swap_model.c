@@ -33,12 +33,14 @@ static u16 sl_w16(u16 v)
 #define SW32(f) (*(u32 *) &(f) = sl_w32(*(u32 *) &(f)))
 #define SW16(f) (*(u16 *) &(f) = sl_w16(*(u16 *) &(f)))
 
+#ifndef _WIN64
 static void sl_coord3d_swap(coord3d *c)
 {
     SW32(c->f[0]);
     SW32(c->f[1]);
     SW32(c->f[2]);
 }
+#endif
 
 /* Whole-region word swap, for formats that are uniformly 32-bit words
  * (e.g. struct font: kerning table + fontchar records). */
@@ -62,6 +64,14 @@ void sl_swap_halfwords(void *p, u32 nhalves)
     for (i = 0; i < nhalves; i++)
         h[i] = sl_w16(h[i]);
 }
+
+#ifndef _WIN64
+/* The in-place promotion hooks below (header, node, rodata, collision
+ * vertices, children) serve sub_GAME_7F075A90 on x86, where every file
+ * field is 4 bytes wide in the file and in the struct. Win64 does not
+ * compile them: its ModelNode and ModelRoData pointers are 8 bytes, and
+ * sl_model_runtime_bind decodes the cartridge-order file into separate
+ * host-width records instead of rewriting it. */
 
 /* Model files bake the N64 ADDRESS of their compiled-in skeleton; the code
  * compares and dereferences header->Skeleton as a pointer, so natively the
@@ -391,6 +401,7 @@ void sl_model_rodata_swap(u32 type, union ModelRoData *data)
             break;
     }
 }
+#endif /* !_WIN64 */
 
 /*
  * Display lists: value-preserving word swap so gbi word reads and native DL
@@ -519,11 +530,11 @@ s32 sl_model_links_check(ModelFileHeader *header)
     return bad;
 }
 
-void sl_model_dls_swap(ModelFileHeader *header)
+void sl_model_dls_swap(ModelFileHeader *header, u8 *base)
 {
+#ifndef _WIN64
     ModelNode *node = NULL;
     Gfx *gdl = NULL;
-    u8 *base = (u8 *) header->Switches;
 
     sl_dl_seen_count = 0;
 
@@ -533,7 +544,14 @@ void sl_model_dls_swap(ModelFileHeader *header)
             break;
         sl_gfx_dl_swap(base + ((u32) gdl & 0xffffff), base);
     }
+#else
+    /* The Win64 model display-list loader expands the original big-endian
+     * eight-byte packets into pointer-width Gfx entries before use. Keep the
+     * file bytes in cartridge order for that conversion. */
+    (void) base;
+#endif
 
+#ifndef _WIN64
     sl_vtx_seen_n = 0;
     node = header->RootNode;
     while (node != NULL) {
@@ -602,6 +620,8 @@ void sl_model_dls_swap(ModelFileHeader *header)
         }
     }
 
+#endif
+    /* Win64's native model decoder already decoded vertices and point usage. */
     (void) sl_model_links_check(header);
 }
 

@@ -41,6 +41,22 @@ not modified. If it is in this portable folder, its remembered location
 moves with the folder. If it is elsewhere, keep it at the same path or
 choose it again after moving it.
 
+QUICK SETTINGS
+--------------
+On the launcher's Play page, Use Sightline Settings sets several options
+with one click:
+
+  Low      30 FPS cap, Original world detail
+  Medium   60 FPS cap, Enhanced world detail
+  High     120 FPS cap, Enhanced world detail
+  Max      240 FPS cap, Enhanced world detail
+
+Every preset also turns on Optimized rendering, Sprint and the Weapon
+Wheel. Nothing else changes: VSync, the window, artwork, field of view,
+controls and save-file options stay as you set them. If you change one of
+these options later, the launcher shows Custom until the settings match a
+preset again. Play or Save keeps your choice; Cancel discards it.
+
 OPTIONAL COMMUNITY HD ARTWORK
 -----------------------------
 Double-click Get-Textures.cmd in this folder. It downloads the Community HD
@@ -49,9 +65,20 @@ player-data\assets\texpacks. It may take several minutes. When it finishes,
 open or reopen the Sightline Launcher and choose Community HD under
 Starting presentation. If you do not run this, play with Original artwork.
 
-Community HD is optional and is not included in the ZIP. XBLA artwork is
-also optional, but Get-Textures.cmd does not obtain it. Sightline never
-downloads the XBLA files for you.
+Community HD is optional and is not included in the ZIP.
+
+OPTIONAL XBLA ARTWORK
+---------------------
+Double-click Prepare-XBLA.cmd in this folder. Choose your own compatible
+GoldenEye 007 USA .z64 file and your own XBLA artwork .7z archive when asked.
+The bundled converter prepares the artwork under player-data\assets. It
+shows progress and an estimate while it works. When it finishes, open or
+reopen the launcher and choose XBLA under Starting presentation.
+
+XBLA artwork and the game file are not included or downloaded. The converter
+does not change either input. Keep the whole extracted tools folder while
+preparing artwork. If preparation fails, its log is under
+player-data\cache\xbla-portable-control; earlier prepared artwork is kept.
 
 YOUR SAVES AND SETTINGS
 -----------------------
@@ -61,7 +88,7 @@ Everything this portable copy writes stays in player-data:
   player-data\config.ini          Game settings
   player-data\launcher.ini        Launcher choices and game file location
   player-data\assets\texpacks\   Prepared optional artwork
-  player-data\cache\             Community HD download cache
+  player-data\cache\             Download and artwork preparation logs/cache
 
 Keep player-data when you back up or replace this copy. To move Sightline,
 move the whole extracted folder. To update manually, extract the newer

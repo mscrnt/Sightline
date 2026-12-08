@@ -65,30 +65,40 @@
     SL_MSYS2_ROOT environment variable does the same thing.
 
 .PARAMETER OutDir
-    Where the object and the executable go. Defaults to build\win32 beside the
-    other fixtures; point it elsewhere to keep a run out of the build tree.
+    Where the object and the executable go. Defaults to build\win32 (x86) or
+    build\win64 (x64) beside the other fixtures; point it elsewhere to keep a
+    run out of the build tree.
+
+.PARAMETER Architecture
+    x86 (the default) or x64. The x64 build drives the Rip path and the
+    sixteen-nibble address format, including the `wide` mode's addresses
+    above 4 GB; the x86 build holds the eight-nibble format unchanged.
 #>
 [CmdletBinding()]
-param([string]$Msys2Root, [string]$OutDir)
+param([string]$Msys2Root, [string]$OutDir,
+      [ValidateSet('x86', 'x64')][string]$Architecture = 'x86')
 
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-if ($OutDir) { $OUT = $OutDir } else { $OUT = Join-Path $repo 'build\win32' }
+if ($OutDir) { $OUT = $OutDir }
+else { $OUT = Join-Path $repo $(if ($Architecture -eq 'x64') { 'build\win64' } else { 'build\win32' }) }
 
+$mingwDir = if ($Architecture -eq 'x64') { 'mingw64' } else { 'mingw32' }
+$ccName   = if ($Architecture -eq 'x64') { 'x86_64-w64-mingw32-gcc.exe' } else { 'i686-w64-mingw32-gcc.exe' }
 if (-not $Msys2Root) { $Msys2Root = $env:SL_MSYS2_ROOT }
 $roots = @()
 if ($Msys2Root) { $roots += $Msys2Root }
 $roots += @('C:\msys64', 'C:\msys2', "$env:SystemDrive\msys64")
 $mingwBin = $null
 foreach ($r in $roots) {
-    $cand = Join-Path $r 'mingw32\bin'
-    if (Test-Path (Join-Path $cand 'i686-w64-mingw32-gcc.exe')) { $mingwBin = $cand; break }
+    $cand = Join-Path $r "$mingwDir\bin"
+    if (Test-Path (Join-Path $cand $ccName)) { $mingwBin = $cand; break }
 }
 if ($null -eq $mingwBin) {
-    Write-Error "earlyfaulttest.ps1: no mingw32 toolchain found. Run tools\windows\setup.ps1."
+    Write-Error "earlyfaulttest.ps1: no $mingwDir toolchain found. Run tools\windows\setup.ps1."
 }
-$CC = Join-Path $mingwBin 'i686-w64-mingw32-gcc.exe'
+$CC = Join-Path $mingwBin $ccName
 
 New-Item -ItemType Directory -Force -Path $OUT | Out-Null
 $exe = Join-Path $OUT 'earlyfaulttest.exe'
@@ -189,15 +199,17 @@ if ($leaks.Count -gt 0) {
 }
 
 # ------------------------------------------------------------------ build ---
-# -m32 like the rest of the native build. -Wall -Wextra -Werror is stricter than
-# the product's src/platform flags, which carry -w.
-$flags = @('-m32', '-O2', '-Wall', '-Wextra', '-Werror',
+# -m32 / -m64 like the native build of that architecture, and -no-pie as it
+# links. -Wall -Wextra -Werror is stricter than the product's src/platform
+# flags, which carry -w.
+$flags = @($(if ($Architecture -eq 'x64') { '-m64' } else { '-m32' }), '-no-pie',
+           '-O2', '-Wall', '-Wextra', '-Werror',
            '-Werror=implicit-function-declaration',
            '-I' + (Join-Path $repo 'src\platform'))
 $sources = @('tools/profiling/native/test_sl_early_fault.c')
 
 $modes = @('parse', 'filter', 'arm', 'observe', 'cap', 'label', 'lifecycle',
-           'default', 'forged')
+           'default', 'forged', 'wide')
 
 $savedPath = $env:PATH
 $savedCwd  = (Get-Location).Path

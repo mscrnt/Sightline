@@ -41,9 +41,14 @@ baseline. A level that has passed is skipped until one of those changes, so
 adding levels costs only the new ones, and re-recording a level invalidates
 exactly that level. Running the gate over a finished set is free.
 
-`gate-results.json` is committed, and CI checks it: a recording that reaches
-the repository without a current gate result fails the build. Otherwise an
-ungated recording looks exactly like one that passed.
+`gate-results.json` is committed, and CI requires current full-run results for
+all campaign and observation recordings. The seven older `facility-*` captures
+named explicitly in `gate.py` are investigation diagnostics; CI reports them
+as ungated without treating them as campaign parity. `make trace-gate-status`
+reports every recording; `python3 tools/trace/gate.py --status --strict` fails
+if any diagnostic remains ungated. A newly added recording fails CI until
+gated or explicitly classified. The ledger check uses the recording contents
+and required run count, so one replay cannot stand in for the full gate.
 
 ## Levels
 

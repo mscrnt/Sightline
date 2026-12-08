@@ -119,7 +119,7 @@ OBJ_FLAGS = 0x08
 
 # TintedGlassRecord (src/bondtypes.h:3740) - inherits ObjectRecord (0x80), then
 #   s32 TintDist; s32 CullDist; s32 calculatedopacity; s32 portalnum; f32 unk90;
-# Corroborated by Rule 7: goldeneye_docs "object block types.txt" type 2F puts
+# Corroborated by goldeneye_docs "object block types.txt" type 2F, which puts
 # "distance to full illumination" at 0x80 and "distance before you can see
 # through window" at 0x84, both signed 4-byte.
 GLASS_TINTDIST = 0x80

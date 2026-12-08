@@ -13,6 +13,12 @@
 #include "ramrom.h"
 #include "snd.h"
 #include <macro.h>
+#if defined(_WIN64)
+#include <stdlib.h>
+#include "native/sl_host_alloc.h"
+#include "native/sl_music_wire.h"
+#include "native/sl_audio_addr.h"
+#endif
 
 /**
  * EU .data, offset from start of data_seg : 0x3570
@@ -40,7 +46,13 @@
  * Bytes allocated by call to mempAllocBytesInBank. This sets up a local heap,
  * the rest of the memory allocations in this file come from this heap.
  */
+#if defined(_WIN64)
+/* Native audio state and voice records contain pointer-width fields. The
+ * original 0x2e000-byte N64 heap runs out during channel/voice setup. */
+#define MUSIC_ALLOCATION_BYTES   0x80000
+#else
 #define MUSIC_ALLOCATION_BYTES   0x2E000
+#endif
 #define MUSIC_MEMP_BANK                6
 
 /**
@@ -470,6 +482,23 @@ s16 g_musicDefaultTrackVolume[MAX_NUM_MUSIC_TRACKS_W_NONE] = {
 };
 
 ALHeap g_musicHeap;
+#ifdef _WIN64
+enum { SL_AUDIO_WIRE_BASE = 0x10000 };
+
+u32 sl_audio_addr(const void *host)
+{
+    uintptr_t p = (uintptr_t)host;
+    uintptr_t base = (uintptr_t)g_musicHeap.base;
+    uintptr_t len = (uintptr_t)g_musicHeap.len;
+    if (base == 0 || p < base || p - base >= len ||
+        len > 0x1000000u - SL_AUDIO_WIRE_BASE) {
+        extern void sl_fatalf(const char *fmt, unsigned v);
+        sl_fatalf("sightline native: audio address outside heap (%u)\n",
+                  (unsigned)(p - base));
+    }
+    return (u32)(SL_AUDIO_WIRE_BASE + (p - base));
+}
+#endif
 #if defined(SL_ALHEAP_TRACE) && !defined(__sgi)
 unsigned long sl_mus_play_af, sl_mus_play_n;
 #endif
@@ -668,7 +697,18 @@ void musicSeqPlayerInit(void)
         return;
     }
 
+#if defined(_WIN64)
+    /* Win64's pointer-width audio objects exceed the cartridge's permanent
+     * pool. Keep this host-owned heap independent of the game memory banks. */
+    p = (u8 *)calloc(1, MUSIC_ALLOCATION_BYTES);
+    if (p == NULL) {
+        extern void sl_fatalf(const char *fmt, unsigned v);
+        sl_fatalf("sightline native: could not allocate %u-byte audio heap\n",
+                  MUSIC_ALLOCATION_BYTES);
+    }
+#else
     p = (u8 *)mempAllocBytesInBank(MUSIC_ALLOCATION_BYTES, MEMPOOL_PERMANENT);
+#endif
 
     mempAddress = p;
     do
@@ -676,7 +716,7 @@ void musicSeqPlayerInit(void)
         *p++ = 0;
     } while (p < mempAddress + MUSIC_ALLOCATION_BYTES);
 
-#ifndef __sgi
+#if !defined(__sgi) && !defined(_WIN64)
     /* Place the audio heap at the cartridge's own physical address, so the
      * buffer addresses that end up in the ACMD command words are the ones the
      * cartridge emitted. Derived in sl_audio.c; it also removes the
@@ -699,12 +739,19 @@ void musicSeqPlayerInit(void)
 
         sfxBank = alHeapAlloc(&g_musicHeap, 1, size);
         romCopy(sfxBank, &_sfxctlSegmentRomStart, size);
-#ifndef __sgi
+#if defined(_WIN64)
+        { extern ALBankFile *sl_decode_audio_bank(const void *, size_t, const u8 *, ALHeap *);
+          sfxBank = sl_decode_audio_bank(sfxBank, size,
+                                         (const u8 *)&_sfxtblSegmentRomStart,
+                                         &g_musicHeap); }
+#elif !defined(__sgi)
         /* the .ctl is big-endian ROM bytes and alBnkfNew is relocation-only;
          * normalise the structure graph exactly once, here, before it runs */
         { extern void sl_swap_bankfile(ALBankFile *f); sl_swap_bankfile(sfxBank); }
 #endif
+#if !defined(_WIN64)
         alBnkfNew(sfxBank, (u8 *)&_sfxtblSegmentRomStart);
+#endif
         g_musicSfxBufferPtr = sfxBank->bankArray[0];
     }
 
@@ -714,15 +761,59 @@ void musicSeqPlayerInit(void)
 
         instrumentBank = alHeapAlloc(&g_musicHeap, 1, size);
         romCopy(instrumentBank, &_instrumentsctlSegmentRomStart, size);
-#ifndef __sgi
+#if defined(_WIN64)
+        { extern ALBankFile *sl_decode_audio_bank(const void *, size_t, const u8 *, ALHeap *);
+          instrumentBank = sl_decode_audio_bank(instrumentBank, size,
+                                                (const u8 *)&_instrumentstblSegmentRomStart,
+                                                &g_musicHeap); }
+#elif !defined(__sgi)
         { extern void sl_swap_bankfile(ALBankFile *f); sl_swap_bankfile(instrumentBank); }
 #endif
+#if !defined(_WIN64)
         alBnkfNew(instrumentBank, (u8 *)&_instrumentstblSegmentRomStart);
+#endif
         g_musicInstrumentBufferPtr = instrumentBank->bankArray[0];
     }
 
     // this area based on auReadSeqFileHeader
 
+#ifdef _WIN64
+    {
+        u8 raw[4 + 8 * NUM_MUSIC_TRACKS + 15];
+        size_t count = 0;
+        size_t i;
+        size_t wirebytes = 4 + 8 * NUM_MUSIC_TRACKS;
+        uintptr_t rombase = (uintptr_t)&_musicsampletblSegmentRomStart;
+        extern void sl_fatalf(const char *fmt, unsigned v);
+
+        romCopy(raw, (void *)(uintptr_t)tblSegmentRomStartAddress,
+                ALIGN16_a(wirebytes));
+        if (!sl_music_wire_count(raw, wirebytes, &count) ||
+            count != NUM_MUSIC_TRACKS) {
+            sl_fatalf("sightline native: invalid music directory count (%u)\n",
+                      (unsigned)count);
+        }
+        g_musicDataTable = calloc(1, sizeof(RareALSeqBankFile) +
+                                     (count - 1) * sizeof(RareALSeqData));
+        if (g_musicDataTable == NULL) {
+            sl_fatalf("sightline native: could not allocate music directory (%u)\n",
+                      (unsigned)count);
+        }
+        g_musicDataTable->seqCount = (u16)count;
+        for (i = 0; i < count; i++) {
+            sl_music_wire_entry entry;
+            if (!sl_music_wire_read(raw, wirebytes, i, &entry)) {
+                sl_fatalf("sightline native: invalid music directory entry (%u)\n",
+                          (unsigned)i);
+            }
+            g_musicDataTable->seqArray[i].address =
+                (u8 *)(rombase + entry.offset);
+            g_musicDataTable->seqArray[i].uncompressed_len =
+                entry.uncompressed_bytes;
+            g_musicDataTable->seqArray[i].len = entry.compressed_bytes;
+        }
+    }
+#else
     // is this sizeof(RareALSeqBankFile) ? which implies the struct isn't right...
     size = 0x10;
     g_musicDataTable = alHeapAlloc(&g_musicHeap, 1, size);
@@ -764,6 +855,7 @@ void musicSeqPlayerInit(void)
     // end auReadSeqFileHeader
 
     musicSeqFileNew(g_musicDataTable, (u8*)&_musicsampletblSegmentRomStart);
+#endif
     
     size = TRACK_1_DATA_SEQ_SIZE_BYTES;
     g_musicXTrack1SeqData = alHeapAlloc(&g_musicHeap, 1, size);
@@ -884,7 +976,11 @@ void musicTrack1Play(s32 track)
     u8 *temp_a0;
     void *romAddress;
     u32 t3;
+#ifdef __sgi
     struct huft hlist;
+#else
+    struct huft hlist[SL_RZIP_HUFT_ENTRIES];
+#endif
 
     /* After the declarations: IDO is C89 and a statement above them is an
      * error, which the matching build catches and gcc does not. */
@@ -950,10 +1046,14 @@ void musicTrack1Play(s32 track)
     t3 = ALIGN16_a(g_musicTrackLength[g_musicXTrack1CurrentTrackNum]) + ALIGN16_a(NUM_MUSIC_TRACKS);
     trackSizeBytes = ALIGN16_a(g_musicTrackCompressedLength[g_musicXTrack1CurrentTrackNum]);
     thing.seqData = g_musicXTrack1SeqData;
+#ifdef __sgi
     temp_a0 = (u8*)((t3 + (s32)thing.seqData) - trackSizeBytes);
+#else
+    temp_a0 = (u8 *) thing.seqData + t3 - trackSizeBytes;
+#endif
 
     romCopy(temp_a0, romAddress, trackSizeBytes);
-    decompressdata(temp_a0, thing.seqData, &hlist);
+    decompressdata(temp_a0, thing.seqData, (struct huft *) &hlist);
 #ifndef __sgi
     /* The sequence header's 17 big-endian words become a parsed
      * ALCMidiHdr here; normalise once, before alCSeqNew reads them. */
@@ -1115,7 +1215,11 @@ void musicTrack2Play(s32 track)
     u8 *temp_a0;
     void *romAddress;
     u32 t3;
+#ifdef __sgi
     struct huft hlist;
+#else
+    struct huft hlist[SL_RZIP_HUFT_ENTRIES];
+#endif
 
     if (g_sndBootswitchSound)
     {
@@ -1151,10 +1255,14 @@ void musicTrack2Play(s32 track)
     t3 = ALIGN16_a(g_musicTrackLength[g_musicXTrack2CurrentTrackNum]) + ALIGN16_a(NUM_MUSIC_TRACKS);
     trackSizeBytes = ALIGN16_a(g_musicTrackCompressedLength[g_musicXTrack2CurrentTrackNum]);
     thing.seqData = g_musicXTrack2SeqData;
+#ifdef __sgi
     temp_a0 = (u8*)((t3 + (s32)thing.seqData) - trackSizeBytes);
+#else
+    temp_a0 = (u8 *) thing.seqData + t3 - trackSizeBytes;
+#endif
 
     romCopy(temp_a0, romAddress, trackSizeBytes);
-    decompressdata(temp_a0, thing.seqData, &hlist);
+    decompressdata(temp_a0, thing.seqData, (struct huft *) &hlist);
 #ifndef __sgi
     /* The sequence header's 17 big-endian words become a parsed
      * ALCMidiHdr here; normalise once, before alCSeqNew reads them. */
@@ -1316,7 +1424,11 @@ void musicTrack3Play(s32 track)
     u8 *temp_a0;
     void *romAddress;
     u32 t3;
+#ifdef __sgi
     struct huft hlist;
+#else
+    struct huft hlist[SL_RZIP_HUFT_ENTRIES];
+#endif
 
     if (g_sndBootswitchSound)
     {
@@ -1352,10 +1464,14 @@ void musicTrack3Play(s32 track)
     t3 = ALIGN16_a(g_musicTrackLength[g_musicXTrack3CurrentTrackNum]) + ALIGN16_a(NUM_MUSIC_TRACKS);
     trackSizeBytes = ALIGN16_a(g_musicTrackCompressedLength[g_musicXTrack3CurrentTrackNum]);
     thing.seqData = g_musicXTrack3SeqData;
+#ifdef __sgi
     temp_a0 = (u8*)((t3 + (s32)thing.seqData) - trackSizeBytes);
+#else
+    temp_a0 = (u8 *) thing.seqData + t3 - trackSizeBytes;
+#endif
 
     romCopy(temp_a0, romAddress, trackSizeBytes);
-    decompressdata(temp_a0, thing.seqData, &hlist);
+    decompressdata(temp_a0, thing.seqData, (struct huft *) &hlist);
 #ifndef __sgi
     /* The sequence header's 17 big-endian words become a parsed
      * ALCMidiHdr here; normalise once, before alCSeqNew reads them. */

@@ -5,6 +5,8 @@
 #include <bondtypes.h>
 #include <bondconstants.h>
 
+char *bgDebPrintROOMID(s32 roomId);
+
 struct levelentry
 {
     s32 levelID;
@@ -20,7 +22,11 @@ struct levelentry
 // cannonical name
 #define PORTMAX 200
 
+#ifdef _WIN64
+#define BG_SEG_TO_PTR(base, off) ((void *) ((uintptr_t) (base) + ((u32) (uintptr_t) (off) & 0x00ffffff)))
+#else
 #define BG_SEG_TO_PTR(base, off) ((void *) (((u32) (base)) + (((u32) (off)) + 0xF1000000)))
+#endif
 
 typedef struct RoomVtxBatchBounds {
     s16 gdlindex;    // 0x00
@@ -244,6 +250,121 @@ void bgRoomCalcBB(s32 room);
  * apart from the widened draw set. */
 u8  sl_roomIsOnScreen43(s32 roomID);
 s32 sl_clampBoxToView43(struct bbox2d *box);
+
+/* BACKGROUND-STATE JOURNAL (bg.c bgDetermineVisibleRooms). The seven words
+ * that decide whether room geometry is submitted, sampled once per frame,
+ * with the differences between consecutive samples recorded.
+ *
+ * WHAT AN ENTRY IS, AND WHAT IT IS NOT. The sampler compares this frame's
+ * sample against the previous one, so it records only values that DIFFERED
+ * BETWEEN TWO CONSECUTIVE SAMPLES. A word that changes and changes back
+ * inside one frame leaves no entry, and a legitimate transition not listed
+ * below would leave one. Entries are candidates to investigate; neither an
+ * entry nor an empty journal settles whether a write was stray.
+ *
+ * The storage is a true ring: the newest SL_BGW_RING changes are retained,
+ * older ones are overwritten, and sl_bgw_overwritten() counts the discarded
+ * ones exactly. sl_bgw_chrono() reads the retained ones in chronological
+ * order, oldest first, and sl_bgw_last holds the current value of every word.
+ *
+ * The push and the readout live in this header rather than in bg.c so that an
+ * offline test compiles the same bytes the game runs, which is the only way a
+ * test of ring wrap-around cannot drift from the shipped logic. Read by the
+ * bug-mark dump; nothing else consumes it. The order of the names is the
+ * order of the samples. */
+#define SL_BGW_N     7
+#define SL_BGW_RING 16   /* power of two: the slot index masks with RING-1 */
+
+struct sl_bgw_change {
+    s32 epoch;   /* level-load generation; a load changes words 1 and 2 */
+    s32 frame;
+    s32 word;    /* index into sl_bgw_names */
+    s32 was;
+    s32 now;
+};
+
+extern const char *const sl_bgw_names[SL_BGW_N];
+extern struct sl_bgw_change sl_bgw_ring[SL_BGW_RING];
+extern s32 sl_bgw_last[SL_BGW_N];
+extern s32 sl_bgw_total;   /* changes seen, including those overwritten */
+extern s32 sl_bgw_epoch, sl_bgw_primed;
+
+/* How many of the changes seen are still in the ring. */
+static s32 sl_bgw_retained(void)
+{
+    return (sl_bgw_total < SL_BGW_RING) ? sl_bgw_total : SL_BGW_RING;
+}
+
+/* How many were pushed out of it, exactly. */
+static s32 sl_bgw_overwritten(void)
+{
+    return sl_bgw_total - sl_bgw_retained();
+}
+
+/* The kth retained change in chronological order; k 0 is the oldest retained.
+ * The oldest retained change occupies slot sl_bgw_total & (RING-1) once the
+ * ring has wrapped, and slot 0 before it has. */
+static struct sl_bgw_change *sl_bgw_chrono(s32 k)
+{
+    s32 base = sl_bgw_total - sl_bgw_retained();
+    return &sl_bgw_ring[(base + k) & (SL_BGW_RING - 1)];
+}
+
+/* One per-frame sample of the seven words. Primes on the first call, treats a
+ * changed room count as a level load and bumps the epoch, then appends one
+ * entry per word that differs from the previous sample. Allocation-free: the
+ * cost is seven compares per frame plus a five-word store per change.
+ *
+ * sl_bgw_total is exact up to 2^31 changes. Reaching that needs all seven
+ * words to differ on every frame for over fifty days of continuous play; past
+ * it the counter wraps negative and the retained/overwritten split is wrong. */
+static void sl_bgw_observe(const s32 *now, s32 frame)
+{
+    struct sl_bgw_change *e;
+    s32 w;
+
+    if (!sl_bgw_primed)
+    {
+        sl_bgw_primed = 1;
+        for (w = 0; w < SL_BGW_N; w++) sl_bgw_last[w] = now[w];
+        return;
+    }
+
+    if (now[1] != sl_bgw_last[1]) sl_bgw_epoch++;   /* a level load */
+
+    for (w = 0; w < SL_BGW_N; w++)
+    {
+        if (now[w] == sl_bgw_last[w]) continue;
+
+        e = &sl_bgw_ring[sl_bgw_total & (SL_BGW_RING - 1)];
+        e->epoch = sl_bgw_epoch;
+        e->frame = frame;
+        e->word  = w;
+        e->was   = sl_bgw_last[w];
+        e->now   = now[w];
+        sl_bgw_total++;
+
+        sl_bgw_last[w] = now[w];
+    }
+}
+
+/* ROOM PASS (bg.c sub_GAME_7F0B3C8C). Three groups, deliberately separate.
+ *
+ *  - sl_rp_entered, rooms, bmin, bmax, iters, iters2, words: what the walk
+ *    did. iters and iters2 count the room matches of the forward and the
+ *    reverse loop.
+ *  - sl_rp_worldpass, bgdebug, objdebug: one snapshot of the three gates,
+ *    taken ONCE at walk entry. It is not what any individual branch read.
+ *  - sl_rp_open_*, sl_rp_try_*: the OUTCOME of each gate at the branch that
+ *    reads it, counted at the branch itself - open counts the evaluations
+ *    that were true, try the evaluations reached. Equal counts mean every
+ *    evaluation in the frame returned true; an open count below the try count
+ *    locates a gate that was closed for part of the walk. */
+extern s32 sl_rp_entered, sl_rp_rooms, sl_rp_bmin, sl_rp_bmax;
+extern s32 sl_rp_iters, sl_rp_iters2, sl_rp_words;
+extern s32 sl_rp_worldpass, sl_rp_bgdebug, sl_rp_objdebug;
+extern s32 sl_rp_open_obj, sl_rp_open_bg, sl_rp_open_world;
+extern s32 sl_rp_try_obj, sl_rp_try_bg, sl_rp_try_world;
 #endif
 
 #endif

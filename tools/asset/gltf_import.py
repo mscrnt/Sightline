@@ -170,7 +170,7 @@ ALLOWED_EXTENSIONS = {"KHR_materials_unlit"}
 #
 # --repo's original rule was categorical: a committed model carries NO
 # embedded pixels, only references to game textures. That rule exists to keep
-# ROM pixels out of the repository (project rule 2), and as a guard against
+# ROM pixels out of the repository, and as a guard against
 # ROM pixels it is exactly right and is NOT relaxed here.
 #
 # But it also refused pixels that were never the game's. A colour ramp drawn
@@ -339,8 +339,8 @@ def third_party_marker(*objs):
 # ==========================================================================
 # GAME TEXTURES: the registry, and why detection is CONTENT-ADDRESSED
 #
-# Project rule 2 - no ROM-derived assets in the repository, ever - is the
-# rule the project's whole distribution model rests on. A custom model that
+# No ROM-derived assets in the repository, ever: that is the rule the
+# project's whole distribution model rests on. A custom model that
 # reuses one of the game's own textures therefore cannot be shipped with those
 # pixels in it. Its GEOMETRY and MATERIALS are the author's own work and travel
 # fine; the pixels do not.
@@ -351,7 +351,7 @@ def third_party_marker(*objs):
 # (src/native/sl_texref.c).
 #
 # WHY CONTENT-ADDRESSING RATHER THAN A DECLARATION. The alternative is to trust
-# the author to say "this one came from the game". That makes rule 2 a matter
+# the author to say "this one came from the game". That makes the ban a matter
 # of discipline, and discipline is exactly what fails at 2am on the fortieth
 # import. Hashing every incoming texture and comparing it against the game
 # textures this tool can reach makes the rule MECHANICAL: an author cannot
@@ -381,7 +381,7 @@ def third_party_marker(*objs):
 # ON COMMITTING THOSE TWO DIGESTS. They are 32 and 4 bytes of one-way hash over
 # a 32x32 image. They cannot reconstruct a pixel, cannot be decoded, and cannot
 # be rendered; their ONLY function is to let this tool REFUSE the pixels and to
-# let the runtime prove it resolved the right ones. They make rule 2 stronger,
+# let the runtime prove it resolved the right ones. They make the ban stronger,
 # not weaker - without them the Nintendo texture can only be caught by an
 # author's declaration, and a player's own local .slmodel would quietly contain
 # ROM bytes. This is a judgment call and it is written down so it can be
@@ -1052,8 +1052,8 @@ def xform_normal(b, n):
 #              the winding replace them, the only normals the geometry can
 #              vouch for.
 #
-# This is a deriver (project rules, rule 3): the correction is computed from
-# the data, never hand-authored per model, and a package that arrives
+# This is a deriver: the correction is computed from the data, never
+# hand-authored per model, and a package that arrives
 # correct passes through unchanged.
 #
 # The two thresholds, MEASURED: the four boot logos agree at 0.877..1.000
@@ -1195,8 +1195,8 @@ def rebase_normals(positions, normals, indices):
 # so the face lies flat in the frame. The pivots' own layout (which button
 # sits where) is untouched; only the whole model turns.
 #
-# This is a deriver (project rules, rule 3), the same shape as the normals
-# check above: computed from the data, never hand-authored per model, and a
+# This is a deriver, the same shape as the normals check above: computed
+# from the data, never hand-authored per model, and a
 # package that arrives level passes through unchanged. Two face-level parts
 # are too few to fit a plane; the check needs three not on a line, which
 # both packages have (seven).

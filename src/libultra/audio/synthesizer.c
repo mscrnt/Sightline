@@ -31,6 +31,17 @@ extern u32 client_num, client_cnt, client_max, client_min;
 #   define MIN(a,b) (((a)<(b))?(a):(b))
 #endif
 
+#ifdef _WIN64
+/* The update pool is used as several parameter types. ALStartParamAlt
+ * contains a native pointer and is larger than ALParam on Win64. */
+typedef union {
+    ALParam param;
+    ALStartParamAlt start_alt;
+    ALStartParam start;
+    ALFreeParam free_voice;
+} ALParamSlot;
+#endif
+
 static s32 __nextSampleTime(ALSynth *drvr, ALPlayer **client);
 static s32 _timeToSamplesNoRound(ALSynth *ALSynth, s32 micros);
 
@@ -47,7 +58,11 @@ void alSynNew(ALSynth *drvr, ALSynConfig *c)
     ALHeap      *hp = c->heap;
     ALSave      *save;
     ALFilter    *sources;
+#ifdef _WIN64
+    ALParamSlot *params;
+#else
     ALParam     *params;
+#endif
     ALParam     *paramPtr;
     
     drvr->head            = NULL;
@@ -124,10 +139,18 @@ void alSynNew(ALSynth *drvr, ALSynConfig *c)
     /*
      * build the parameter update list
      */
+#ifdef _WIN64
+    params = alHeapAlloc(hp, c->maxUpdates, sizeof(ALParamSlot));
+#else
     params = alHeapAlloc(hp, c->maxUpdates, sizeof(ALParam));
+#endif
     drvr->paramList = 0;
     for (i = 0; i < c->maxUpdates; i++) {
-        paramPtr= &params[i];
+#ifdef _WIN64
+        paramPtr = &params[i].param;
+#else
+        paramPtr = &params[i];
+#endif
         paramPtr->next = drvr->paramList;
         drvr->paramList = paramPtr;
     }

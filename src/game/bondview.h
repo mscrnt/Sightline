@@ -197,7 +197,8 @@ struct hand
   f32 field_A3C;
   f32 field_A40;
   ALSoundState * audioHandle;
-  s32 field_A48;
+  /* sndPlaySfx writes a sound-state pointer through this second handle slot. */
+  ALSoundState *field_A48;
   s32 field_A4C;
   s32 field_A50;
   BeamRecord weapon_beam;
@@ -256,6 +257,12 @@ struct hand
   s32 field_C04;
   s32 volley;  // Number of bullets discharged in a row. For pistols, it's always 1 even if the fire button is held.
   coord3d item_related;
+#ifdef _WIN64
+  /* The N64's embedded 32-bit model and 32 runtime words do not have room
+   * for a host-width Model or host-width runtime records. */
+  Model native_weapon_model;
+  union ModelRwData *native_weapon_modeldatas[32];
+#endif
 };
 
 typedef struct InvItem {
@@ -343,11 +350,11 @@ struct player
    * Used as parameter to gbi macro.
    * Offset 0x005c.
    */
-  s32 field_5C;
+  Mtx *field_5C;
 
-  /* 0x0060 */ s32 field_60;
-  /* 0x0064 */ s32 field_64;
-  /* 0x0068 */ s32 field_68;
+  /* 0x0060 */ Mtx *field_60;
+  /* 0x0064 */ Mtx *field_64;
+  /* 0x0068 */ Mtx *field_68;
 
   /**
    * Collision / clipping related.
@@ -705,8 +712,8 @@ struct player
   s32 field_254;
 
   /**
-   * Some kind of adjustment applied before scaling to set pause_watch_related_scaled.
-   * Offset 0x0258.
+   * Legacy overlay of the watch Model's animframe1 at 0x230 + 0x28.
+   * Read through PLAYER_WATCH_ANIM_FRAME so Win64 uses its separate Model.
    */
   f32 pause_watch_related_adjust;
   s32 field_25C;
@@ -1154,8 +1161,8 @@ struct player
   Mtxf* viewtoworldmtxf;
   Mtx* projmatrix;
   Mtxf* projmatrixf;
-  s32 field_10E0; // ptr
-  s32 field_10E4; // ptr
+  Mtx* field_10E0;
+  LookAt* field_10E4;
   Mtxf* field_10E8;
   Mtxf* field_10EC;
   f32 c_scalelod60; // canonical name
@@ -1214,7 +1221,7 @@ struct player
   f32 swayoffset0;
   f32 swayoffset2;
   f32 field_1280;
-  s32 players_cur_animation;
+  SL_HOST_ADDR players_cur_animation;
   f32 field_1288;
 
   /**
@@ -2303,8 +2310,8 @@ struct player
   s16 registeredroom;
   f32 field_2A08;
   f32 field_2A0C;
-  s32 ptr_text_first_mp_award;
-  s32 ptr_text_second_mp_award;
+  SL_HOST_ADDR ptr_text_first_mp_award;
+  SL_HOST_ADDR ptr_text_second_mp_award;
   coord3d field_2A18[2];
   s32 field_2A30;
   s32 field_2A34;
@@ -2335,7 +2342,27 @@ struct player
   s32 field_2A74;
   s32 field_2A78;
   s32 field_2A7C;
+#ifdef _WIN64
+  /* The cartridge player overlays a 32-bit Model on the fields at 0x598.
+   * A native Model needs its own storage because its pointers are 64-bit. */
+  Model native_head_model;
+  /* The watch overlays a Model at 0x230 and 50 four-byte runtime slots at
+   * 0x2ec. Neither overlay can hold Win64 pointers. */
+  Model native_watch_model;
+  union ModelRwData *native_watch_modeldatas[50];
+#endif
 };
+
+#ifdef _WIN64
+#define PLAYER_HEAD_MODEL(player) (&(player)->native_head_model)
+#define PLAYER_WATCH_MODEL(player) (&(player)->native_watch_model)
+#define PLAYER_WATCH_DATA(player) ((u32 *)(player)->native_watch_modeldatas)
+#else
+#define PLAYER_HEAD_MODEL(player) (&(player)->model)
+#define PLAYER_WATCH_MODEL(player) ((Model *)&(player)->something_with_watch_object_instance)
+#define PLAYER_WATCH_DATA(player) ((u32 *)((u8 *)(player) + 0x2ec))
+#endif
+#define PLAYER_WATCH_ANIM_FRAME(player) (PLAYER_WATCH_MODEL(player)->animframe1)
 
 struct firing_anim_struct {
     struct weapon_firing_animation_table * pointer;
@@ -2411,7 +2438,7 @@ struct move_bond_temp_struct {
 //D:80036424
 extern s32 g_bondviewForceDisarm;
 //D:80036428
-extern s32 resolution;
+extern SL_HOST_ADDR resolution;
 //D:8003642C
 extern s32 cameraBufferToggle;
 //D:80036430
@@ -2634,9 +2661,9 @@ extern s32 status_bar_text_buffer_index;
 //D:8003689C
 extern s32 display_statusbar;
 //D:800368A0
-extern s32 copy_1stfonttable;
+extern struct font *copy_1stfonttable;
 //D:800368A4
-extern s32 copy_2ndfonttable;
+extern struct fontchar *copy_2ndfonttable;
 //D:800368A8
 extern s32 upper_text_buffer_index;
 //D:800368AC
@@ -2705,6 +2732,7 @@ extern s32 dword_CODE_bss_80079DA8[];
 
 
 PropRecord* getCurrentPlayerProp(void);
+coord3d *bondviewGetCurrentPlayersPosition3(void);
 
 f32 currentPlayerGetHealth(void);
 f32 currentPlayerGetArmor(void);
@@ -2753,7 +2781,7 @@ void jp_hudmsgBottomShow(char *string);
 // VERSION_US
 #define HUDMESSAGEBOTTOM hudmsgBottomShow
 void hudmsgBottomShow(char *string);
-void setFontTables(s32 arg0, s32 arg1);
+void setFontTables(struct fontchar *chars, struct font *font);
 #endif
 
 Gfx * bondviewRenderDebugBondView(Gfx *arg0);
@@ -2800,9 +2828,17 @@ f32 bondviewGetPlayerYawRadians(void);
 Mtxf *camGetWorldToScreenMtxf(void);
 void transformAndNormalizeByLength2Dto3D(struct coord2d *in, coord3d *out, f32 value);
 void bondviewTransformManyPosToViewMatrix(RenderPosView *arg0, s32 arg1);
-s32 sub_GAME_7F078474(void);
-s32 get_BONDdata_field_10E0(void);
+LookAt *sub_GAME_7F078474(void);
+Mtx *get_BONDdata_field_10E0(void);
+void sub_GAME_7F078464(LookAt *lookat);
+void set_BONDdata_field_10E0(Mtx *matrix);
 Mtx *currentPlayerGetProjectionMatrix(void);
+#ifndef __sgi
+/* Natively declared so callers (glassRenderShards) keep the whole returned
+ * pointer: without it the result is an implicit int, and Win64 keeps only its
+ * low half. Hidden from the cartridge build, whose source stays as it was. */
+Mtx *currentPlayerGetMatrix10C8(void);
+#endif
 Gfx *bondviewRenderProp(PropRecord *arg0, Gfx *arg1, s32 arg2);
 f32 getPlayer_c_lodscalez(void);
 f32 bondviewGetBondBreathing(void);

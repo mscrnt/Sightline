@@ -76,10 +76,16 @@ bool actor_aim_at_actor(ChrRecord *self, s32 attack_type, s32 b);
 bool actor_kneel_aim_at_actor(ChrRecord *self, s32 targettype, s32 targetid);
 bool check_set_actor_standing_still(ChrRecord *self, s32 faceentitytype, s32 faceentityid);
 bool chrGoToPad(ChrRecord *self, s32 padid, SPEED speed);
+#ifdef __sgi
 bool if_actor_able_set_on_path(ChrRecord *self, s32 pathid);
+#else
+/* The callers pass the PathRecord pathFindById returns. Natively it is a
+ * host pointer into the stage pool, so it is taken as one, at full width. */
+bool if_actor_able_set_on_path(ChrRecord *self, PathRecord *path);
+#endif
 f32 chrlvGetSubrotySideback(ChrRecord *arg0);
 f32 chrlvGetAimLimitAngle(f32 arg0);
-void chrlvUpdateAimendbackShoulders(ChrRecord *arg0, void *arg1, s32 same, s32 swap, f32 next);
+void chrlvUpdateAimendbackShoulders(ChrRecord *arg0, struct weapon_firing_animation_table *arg1, s32 same, s32 swap, f32 next);
 void chrSetFiring(ChrRecord *arg0, s32 hand, s32 firing);
 s32 sub_GAME_7F02D630(ChrRecord *arg0, GUNHAND hand, coord3d *arg2);
 void chrlvTriggerFireWeapon(ChrRecord *arg0);

@@ -42,6 +42,11 @@ void bheadSetdamp(f32 headdamp);
 void bheadFlipAnimation()
 {
     g_CurrentPlayer->animFlipFlag = !g_CurrentPlayer->animFlipFlag;
+#if defined(_WIN64)
+    /* On the original 32-bit player layout, animFlipFlag is the embedded
+     * head model's gunhand byte.  The native Win64 model has separate storage. */
+    PLAYER_HEAD_MODEL(g_CurrentPlayer)->gunhand = g_CurrentPlayer->animFlipFlag;
+#endif
 }
 
 void bheadUpdateIdleRoll()
@@ -214,7 +219,7 @@ void bheadUpdate(f32 percent_speed, f32 speedsideways)
     lookvel = headLookDirection;
     upvel = headUpDirection;
 
-    abs_anim_speed = modelGetAbsAnimSpeed(&g_CurrentPlayer->model);
+    abs_anim_speed = modelGetAbsAnimSpeed(PLAYER_HEAD_MODEL(g_CurrentPlayer));
 
     if (g_CurrentPlayer->headanim == 0)
     {
@@ -252,27 +257,27 @@ void bheadUpdate(f32 percent_speed, f32 speedsideways)
     g_CurrentPlayer->resetheadtick = FALSE;
 
     modelSetAnimMergingEnabled(0);
-    modelTickAnim(&g_CurrentPlayer->model, g_ClockTimer, 1);
+    modelTickAnim(PLAYER_HEAD_MODEL(g_CurrentPlayer), g_ClockTimer, 1);
     modelSetAnimMergingEnabled((s32) isMergable);
 
-    subcalcpos(&g_CurrentPlayer->model);
+    subcalcpos(PLAYER_HEAD_MODEL(g_CurrentPlayer));
     matrix_4x4_set_identity(&sp40);
 
     renderData.basemtx = &sp40;
     renderData.mtxlist = &g_CurrentPlayer->bondheadmatrices[0];
 
-    subcalcmatrices(&renderData, &g_CurrentPlayer->model);
+    subcalcmatrices(&renderData, PLAYER_HEAD_MODEL(g_CurrentPlayer));
 
     g_CurrentPlayer->headbodyoffset.f[0] = g_CurrentPlayer->standbodyoffset.x;
     g_CurrentPlayer->headbodyoffset.f[1] = g_CurrentPlayer->standbodyoffset.y;
     g_CurrentPlayer->headbodyoffset.f[2] = g_CurrentPlayer->standbodyoffset.z;
 
-    getsuboffset(&g_CurrentPlayer->model, (struct float3 *) &offset);
+    getsuboffset(PLAYER_HEAD_MODEL(g_CurrentPlayer), (struct float3 *) &offset);
 
     offset.f[0] -= g_CurrentPlayer->bondheadmatrices[0].m[3][0];
     offset.f[2] -= g_CurrentPlayer->bondheadmatrices[0].m[3][2];
 
-    setsuboffset(&g_CurrentPlayer->model, (coord3d *) &offset);
+    setsuboffset(PLAYER_HEAD_MODEL(g_CurrentPlayer), (coord3d *) &offset);
 
     if (abs_anim_speed > 0.0f)
     {
@@ -410,30 +415,34 @@ void bheadAdjustAnimation(f32 speed)
 
                 if (g_CurrentPlayer->headanim >= 0)
                 {
-                    startframe = (g_CurrentPlayer->field_5C0 - g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].loopframe)
+                    startframe = (modelGetAnimFrame(PLAYER_HEAD_MODEL(g_CurrentPlayer)) - g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].loopframe)
                         / (g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].endframe - g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].loopframe);
 
                     startframe = g_BondMoveAnimationSetup[i].loopframe + ((g_BondMoveAnimationSetup[i].endframe - g_BondMoveAnimationSetup[i].loopframe) * startframe);
                 }
 
                 modelSetAnimation(
-                    &g_CurrentPlayer->model,
+                    PLAYER_HEAD_MODEL(g_CurrentPlayer),
+#if defined(_WIN64)
+                    sl_anim_from_offset((uintptr_t)g_BondMoveAnimationSetup[i].anim_id),
+#else
                     // match hack: addu address backwards
                     (struct ModelAnimation *) ((s32)g_BondMoveAnimationSetup[i].anim_id + (s32)&ptr_animation_table->data),
+#endif
                     (s32) g_CurrentPlayer->animFlipFlag,
                     startframe,
                     0.5f,
                     12.0f);
 
-                modelSetAnimLooping(&g_CurrentPlayer->model, g_BondMoveAnimationSetup[i].loopframe, 0.0f);
-                modelSetAnimEndFrame(&g_CurrentPlayer->model, g_BondMoveAnimationSetup[i].endframe);
-                modelSetAnimFlipFunction(&g_CurrentPlayer->model, bheadFlipAnimation);
+                modelSetAnimLooping(PLAYER_HEAD_MODEL(g_CurrentPlayer), g_BondMoveAnimationSetup[i].loopframe, 0.0f);
+                modelSetAnimEndFrame(PLAYER_HEAD_MODEL(g_CurrentPlayer), g_BondMoveAnimationSetup[i].endframe);
+                modelSetAnimFlipFunction(PLAYER_HEAD_MODEL(g_CurrentPlayer), bheadFlipAnimation);
                 g_CurrentPlayer->headanim = i;
             }
 
             speed /= g_BondMoveAnimationSetup[i].speedMultiplier;
 
-            modelSetAnimSpeed(&g_CurrentPlayer->model, speed * 0.5f, 0.0f);
+            modelSetAnimSpeed(PLAYER_HEAD_MODEL(g_CurrentPlayer), speed * 0.5f, 0.0f);
             return;
         }
     }
@@ -451,7 +460,7 @@ void bheadAdjustAnimation(f32 speed)
  */
 void bheadStartDeathAnimation(struct ModelAnimation *animnum, s32 flip, f32 fstarttime, f32 speed)
 {
-    modelSetAnimation(&g_CurrentPlayer->model, animnum, flip, fstarttime, speed * 0.5f, 12.0f);
+    modelSetAnimation(PLAYER_HEAD_MODEL(g_CurrentPlayer), animnum, flip, fstarttime, speed * 0.5f, 12.0f);
     g_CurrentPlayer->headanim = -1;
 }
 
@@ -463,7 +472,7 @@ void bheadStartDeathAnimation(struct ModelAnimation *animnum, s32 flip, f32 fsta
  */
 void bheadSetSpeed(f32 speed)
 {
-    modelSetAnimSpeed(&g_CurrentPlayer->model, speed * 0.5f, 0.0f);
+    modelSetAnimSpeed(PLAYER_HEAD_MODEL(g_CurrentPlayer), speed * 0.5f, 0.0f);
 }
 
 
@@ -477,7 +486,7 @@ f32 bheadGetBreathingValue(void)
 	if (g_CurrentPlayer->headanim >= 0) {
         // bondviewGetBondBreathing() * (1/80) + (1/240)
 		f32 baseBreathing = bondviewGetBondBreathing() * 0.012500001f + 0.004166667f;
-		f32 animSpeed = modelGetAbsAnimSpeed(&g_CurrentPlayer->model);
+		f32 animSpeed = modelGetAbsAnimSpeed(PLAYER_HEAD_MODEL(g_CurrentPlayer));
 
 		if (animSpeed > 0) {
 			f32 calculatedBreathing = animSpeed / (g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].endframe - g_BondMoveAnimationSetup[g_CurrentPlayer->headanim].loopframe);

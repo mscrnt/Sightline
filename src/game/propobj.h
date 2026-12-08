@@ -24,6 +24,9 @@
 #endif
 
 extern f32 F_80030B14;
+Gfx *process_monitor_animation_microcode(Model *model, ModelNode *node,
+                                          MonitorRecord *screen, Gfx *gdl,
+                                          s32 arg4, s32 arg5);
 extern f32 F_80030B18;
 extern f32 g_AutogunPendingDamageTick;
 extern f32 g_AutogunDamageScalar;
@@ -133,6 +136,7 @@ bool                 check_if_toxic_gas_activated(void);
 HatRecord           *hatCreate(bool musthaveprop, bool musthavemodel, ModelFileHeader *modeldef);
 PropRecord*          objInitWithAutoModel(ObjectRecord* obj);
 PropRecord*          objInitWithModelDef(ObjectRecord* object, ModelFileHeader* header);
+PropRecord*          doorInit(DoorRecord* door, coord3d* pos, Mtxf* mtx, StandTile* stan, coord3d* coord, coord3d* centre);
 Embedment           *embedmentAllocate(void);
 void                 objDetach(PropRecord *prop);
 void                 objUpdateThrowKnifeSound(ObjectRecord *obj);

@@ -38,9 +38,15 @@ f32 get_007_accuracy_mod(void)
 void end_of_mission_briefing(void)
 {
     s16 var1;
+#ifndef __sgi
+    bool all_levels_was_earned;
+#endif
 
     if ((-1 < briefingpage) && selected_difficulty != DIFFICULTY_007 && g_AppendCheatSinglePlayer == FALSE)
     {
+#ifndef __sgi
+        all_levels_was_earned = fileIsAllLevelsEarnedForFolder(selected_folder_num);
+#endif
         var1 = solo_target_time_array[mission_folder_setup_entries[briefingpage].mission_num][selected_difficulty];
         fileUnlockStageInFolderAtDifficulty(selected_folder_num, mission_folder_setup_entries[briefingpage].mission_num, selected_difficulty, getMissiontimer() / 0x3c);
         if ((getMissiontimer() / GAME_TICKRATE) <= var1)
@@ -54,6 +60,11 @@ void end_of_mission_briefing(void)
         }
 #ifdef VERSION_US
         g_NewCheatUnlocked = FALSE;
+#endif
+#ifndef __sgi
+        if (!all_levels_was_earned && fileIsAllLevelsEarnedForFolder(selected_folder_num)) {
+            g_NewCheatUnlocked = TRUE;
+        }
 #endif
     }
 }

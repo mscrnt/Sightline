@@ -1,6 +1,7 @@
 #ifndef _ZLIB_H_
 #define _ZLIB_H_
 #include <ultra64.h>
+#include "rzip_workspace.h"
 
 extern u8 *rz_inbuf;
 extern u8 *rz_outbuf;

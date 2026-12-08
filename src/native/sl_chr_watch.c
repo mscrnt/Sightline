@@ -57,6 +57,7 @@
 #include "player.h"
 #include "gun.h"
 #include "chrobjdata.h"
+#include "sl_texword.h"
 
 extern int    fprintf(void *, const char *, ...);
 extern void  *stderr;
@@ -159,7 +160,8 @@ static void sl_cw_scan_heap(s32 frame)
  * live characters nearest the player - slot, chrnum, the body and head entries
  * of c_item_entries with their model file names, position, room and distance
  * - and, once per model file, that file's texture table: each entry's
- * TextureID word (after texLoad it is the decoded pointer) resolved through
+ * TextureID word (after texLoad, the texture word for the decoded data,
+ * src/native/sl_texword.h) resolved to its address and through
  * the texture provider's identity bridge to the N64 texture number and the
  * base size the pool recorded, beside the table's own declared size. That is
  * the identity a presentation provider would be asked about for the body and
@@ -223,7 +225,7 @@ static void sl_cw_pres_model(const char *what, int idx)
     for (i = 0; i < hd->numtextures && i < 64; i++) {
         const ModelFileTextures *t = &hd->Textures[i];
         unsigned w = 0, h = 0;
-        int id = sl_texprov_id_of((const void *) (unsigned long) t->TextureID, &w, &h);
+        int id = sl_texprov_id_of(sl_texword_addr(t->TextureID), &w, &h);
         fprintf(stderr, "sl_chrpres:   tex[%d] word=%08x id=%04x pool=%ux%u table=%ux%u type=%u depth=%u s=%u t=%u mips=%u\n",
                 i, (unsigned) t->TextureID, id >= 0 ? (unsigned) id : 0xFFFFu, w, h,
                 (unsigned) t->Width, (unsigned) t->Height, (unsigned) t->Type,

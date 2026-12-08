@@ -93,6 +93,33 @@ and `override_root()` (`tools/asset/gltf_import.py`):
 This is the same ladder `play.ps1` uses for the EEPROM. A model you import is
 player content and lives outside the tree for the same reason the save does.
 
+**Which launcher sets rung 1.** Rung 2 is the installed release's player
+folder. The installed release's launcher sets nothing and passes an inherited
+`SL_ASSET_OVERRIDE_DIR` through, so its game uses its own folder. The
+isolated launchers — installed preview, `-TestIdentity` test copies, portable
+and portable preview — set `SL_ASSET_OVERRIDE_DIR` to `<their data
+folder>\assets` (`prepare_asset_override_dir`,
+`tools/windows/launcher/sightline_launcher.c`) unless a non-empty value was
+inherited, which is kept as a deliberate override. Without it, such a copy
+read the installed release's model overrides (measured:
+`tools/windows/test-asset-override-isolation.ps1` loads a decoy placed at the
+rung-2 location on the previous launcher, in all three variants it starts).
+
+The game accepts a value only when it is at most 510 bytes in the narrow
+(ANSI) environment; a longer one is ignored and rung 2 used. An isolated
+launcher therefore refuses to start the game when the folder it would pass
+is longer, rather than letting the game fall back to the installed release's
+folder.
+
+**Boundary.** The isolation is a property of the launcher. Starting a
+preview, test or portable copy's `sightline-game.exe` directly sets none of
+`SL_CONFIG`, `SL_TEXPACK_ROOT`, `SL_WORLDASSET_ROOT` or
+`SL_ASSET_OVERRIDE_DIR`, so that game uses the installed release's folders
+for all four, as it always has. A data-folder path with characters the ANSI code
+page cannot represent reaches the game converted by that code page, as
+`SL_CONFIG` and the pack roots do: it is still rung 1, so the lookup does not
+fall to rung 2, but a model in that folder may not be found (not measured).
+
 ### 2. `data/asset-overrides/` — the committed models
 
 Models that ship with the repository. A fresh clone shows them with no import

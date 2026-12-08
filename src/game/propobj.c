@@ -29,12 +29,19 @@
 #include "chraction.h"
 #include "chrobjdata.h"
 #include "explosion.h"
+#include "dyn.h"
 #include "fr.h"
 #include "glass.h"
 #include "gun.h"
+#include "bondinv.h"
 #include "image_bank.h"
 #include "lv.h"
 #include "language.h"
+#ifndef __sgi
+/* setupFindObjForReuse (weaponCreate, hatCreate) returns an ObjectRecord
+ * pointer; without its declaration Win64 keeps only the low half. */
+#include "loadobjectmodel.h"
+#endif
 #include "math_floor.h"
 #include "math_asinfacosf.h"
 #include "math_atan2f.h"
@@ -75,6 +82,12 @@
 #define SL_DLW(p, i) (((u32 *) (p))[i])
 #define SL_DLH(p, i) (((u16 *) (p))[i])
 #define SL_DLB(p, i, j) (((u8 *) (p))[(i) * 4 + (j)])
+#elif defined(_WIN64)
+/* Model display lists are expanded to pointer-width Gfx records. Their two
+ * command words are 8 bytes apart, not adjacent u32s. */
+#define SL_DLW(p, i) ((u32) ((i) ? ((const Gfx *)(p))->words.w1 : ((const Gfx *)(p))->words.w0))
+#define SL_DLB(p, i, j) ((u8) (SL_DLW(p, i) >> (24 - 8 * (j))))
+#define SL_DLH(p, i) ((u16) (SL_DLW(p, (i) >> 1) >> (((i) & 1) ? 0 : 16)))
 #else
 #define SL_DLW(p, i) (((const u32 *) (p))[i])
 #define SL_DLB(p, i, j) ((u8) (SL_DLW(p, i) >> (24 - 8 * (j))))
@@ -230,10 +243,24 @@ f32 g_SoloAmmoMultiplier = 1.0;
 extern struct ModelAnimation *animation_table_ptrs2[];
 
 struct tvcmd {
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+    SlMonitorWord type;
+    SlMonitorWord time;
+    SlMonitorWord arg2;
+#else
     u32 type;
     s32 time;
     u32 arg2;
+#endif
 };
+
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+#define SL_MON_NUM(m) ((s32)(u32)(m)->time)
+#define SL_MON_PTR(m) ((SlMonitorWord *)(uintptr_t)(m)->time)
+#else
+#define SL_MON_NUM(m) ((m)->time)
+#define SL_MON_PTR(m) ((u32 *)(m)->time)
+#endif
 
 // Forward declarations.
 
@@ -842,8 +869,8 @@ void sub_GAME_7F04088C(ObjectRecord *baseobj, struct coord3d *pos, Mtxf *matrix,
     {
         ObjectRecord *roomObj;
         f32 distfromTileCenter;
-        f32 byrefA;
-        f32 byrefB;
+        struct rect4f *polygon;
+        s32 edges;
         f32 byrefC;
         f32 byrefD;
 
@@ -857,7 +884,7 @@ void sub_GAME_7F04088C(ObjectRecord *baseobj, struct coord3d *pos, Mtxf *matrix,
         if (roomObj)
         {
             PropRecord *roomObjProp = roomObj->prop;
-            chraiGetCollisionBounds(roomObjProp, &byrefA, &byrefB, &byrefC, &byrefD);
+            chraiGetCollisionBounds(roomObjProp, &polygon, &edges, &byrefC, &byrefD);
 
             if ((distfromTileCenter < byrefC) && (byrefD < ((mtxcopy.m[1][1] * (ymin - xmax)) + distfromTileCenter + 4.0f)))
             {
@@ -2463,7 +2490,7 @@ ModelRenderData D_80030B34 = {NULL,
 
 
 //[80030B74	00	Bond]
-u32 monAnim00Bond[] = {
+SlMonitorWord monAnim00Bond[] = {
     MONUSEIMAGE(IMGBOND),
     MONHORZSCROLL(0x400, 20),
     MONHOLDTIME(20),
@@ -2479,7 +2506,7 @@ u32 monAnim00Bond[] = {
 };
 
 //[80030C00	01	Desktops, Satellite]
-u32 monAnim01DesktopsSatellite[] = {
+SlMonitorWord monAnim01DesktopsSatellite[] = {
      MONUSEIMAGE(IMG2DMATH),
      MONHORZSCROLL(0x400, 20),
      MONHOLDTIME(20),
@@ -2528,7 +2555,7 @@ u32 monAnim01DesktopsSatellite[] = {
 };
 
 //[80030E24	02	10 screens: astrological]
-u32 monAnim02Astrological[] = {
+SlMonitorWord monAnim02Astrological[] = {
      MONUSEIMAGE(IMGSHUTTLE1), MONHOLDTIME(80),
      MONUSEIMAGE(IMGSHUTTLE2), MONHOLDTIME(80),
      MONUSEIMAGE(IMGEARTHFULL1), MONHOLDTIME(80),
@@ -2543,7 +2570,7 @@ u32 monAnim02Astrological[] = {
 };
 
 //[80030EC8	0F	7 screens: satellite, targetting, ]
-u32 monAnim0FSatelliteTargeting[] = {
+SlMonitorWord monAnim0FSatelliteTargeting[] = {
      MONUSEIMAGE(IMGEARTH), MONHOLDTIME(80),
      MONUSEIMAGE(IMGDESKTOPBANG), MONHOLDTIME(80),
      MONUSEIMAGE(IMGHEATMAP), MONHOLDTIME(80),
@@ -2556,7 +2583,7 @@ u32 monAnim0FSatelliteTargeting[] = {
 };
 
 //[80030F44	03	3 wave patterns]
-u32 monAnim03ThreeWavePattern[] = {
+SlMonitorWord monAnim03ThreeWavePattern[] = {
      MONRGBA(COLOR_MINESHAFT3, 1),
      MONUSEIMAGE(IMGSINE),
      MONHORZSCROLL(0x800, 120),
@@ -2580,7 +2607,7 @@ u32 monAnim03ThreeWavePattern[] = {
 };
 
 //[80031018	04	wave pattern]
-u32 monAnim04WavePattern[] = {
+SlMonitorWord monAnim04WavePattern[] = {
      MONRGBA(COLOR_MINESHAFT3, 1),
      MONUSEIMAGE(IMGSINE),
      MONZOOMWIDTH(0x80, 1),
@@ -2593,7 +2620,7 @@ u32 monAnim04WavePattern[] = {
 };
 
 //[80031074	05	green text up]
-u32 monAnim05GreenTextUp[] = {
+SlMonitorWord monAnim05GreenTextUp[] = {
      MONUSEIMAGE(IMGTEXT),
      MONRGBA(COLOR_BARELYGREENOPAQUE, 1),
      MONVERTSCROLL(0xFFFFFE00, 80),
@@ -2610,7 +2637,7 @@ u32 monAnim05GreenTextUp[] = {
 };
 
 //[800310F0	06	red text down]
-u32 monAnim06RedTextDown[] = {
+SlMonitorWord monAnim06RedTextDown[] = {
      MONUSEIMAGE(IMGTEXT),
      MONRGBA(COLOR_DIESEL, 1),
      MONVERTSCROLL(0x200, 80),
@@ -2630,7 +2657,7 @@ u32 monAnim06RedTextDown[] = {
 };
 
 //[8003118C	07	d. green text down]
-u32 monAnim07GreenTextDown[] = {
+SlMonitorWord monAnim07GreenTextDown[] = {
      MONUSEIMAGE(IMGTEXT),
      MONRGBA(COLOR_DEEPFIR, 1),
      MONVERTSCROLL(0x200, 80),
@@ -2649,7 +2676,7 @@ u32 monAnim07GreenTextDown[] = {
 };
 
 //[8003121C	08	red bar graph +]
-u32 monAnim08RedBarGraph[] = {
+SlMonitorWord monAnim08RedBarGraph[] = {
      MONUSEIMAGE(IMGBARS),
      MONRGBA(COLOR_VERDUNGREEN, 1),
      MONHORZSCROLL(0x280, 1),
@@ -2658,7 +2685,7 @@ u32 monAnim08RedBarGraph[] = {
 };
 
 //[80031248	09	blue bar graph +]
-u32 monAnim09BlueBarGraph[] = {
+SlMonitorWord monAnim09BlueBarGraph[] = {
      MONUSEIMAGE(IMGBARS),
      MONRGBA(COLOR_CYPRUS, 1),
      MONHORZSCROLL(0x280, 1),
@@ -2667,7 +2694,7 @@ u32 monAnim09BlueBarGraph[] = {
 };
 
 //[80031274	0A	green bar graph -]
-u32 monAnim0AGreenBarGraph[] = {
+SlMonitorWord monAnim0AGreenBarGraph[] = {
      MONUSEIMAGE(IMGBARS),
      MONRGBA(COLOR_TOMTHUMB, 1),
      MONHORZSCROLL(0xFFFFFD80, 1),
@@ -2676,19 +2703,19 @@ u32 monAnim0AGreenBarGraph[] = {
 };
 
 //[800312A0	subroutine	used by radar]
-u32 monAnimRadarSub1[] = {
+SlMonitorWord monAnimRadarSub1[] = {
      MONRGBA(COLOR_GREEN, 20),
      MONJUMPTO(monAnimRadarSub3)
 };
 
 //[800312B4	subroutine	used by radar]
-u32 monAnimRadarSub2[] = {
+SlMonitorWord monAnimRadarSub2[] = {
      MONRGBA(COLOR_SANFELIX, 20),
      MONJUMPTO(monAnimRadarSub3)
 };
 
 //[800312C8	subroutine	used by radar]
-u32 monAnimRadarSub3[] = {
+SlMonitorWord monAnimRadarSub3[] = {
      MONROTATEIMAGE(0xB6),
      MONHOLDTIME(1),
      MONJUMPCHANCE(monAnimRadarSub1, TWO_PERCENT_CHANCE),
@@ -2697,14 +2724,14 @@ u32 monAnimRadarSub3[] = {
 };
 
 //[800312F4	0B	radar]
-u32 monAnim0BRadar[] = {
+SlMonitorWord monAnim0BRadar[] = {
      MONUSEIMAGE(IMGTRIANGLE),
      MONRGBA(COLOR_ALMOSTDARKGREEN, 1),
      MONJUMPTO(monAnimRadarSub2)
 };
 
 //[80031310	0C	spinning cube]
-u32 monAnim0CSpinningCube[] = {
+SlMonitorWord monAnim0CSpinningCube[] = {
      MONUSEIMAGE(IMGCUBE1),
      MONRGBA(COLOR_MINSK, 30),
      MONHOLDTIME(5),
@@ -2718,7 +2745,7 @@ u32 monAnim0CSpinningCube[] = {
 };
 
 //[80031360	10	global map]
-u32 monAnim10GlobalMap[] = {
+SlMonitorWord monAnim10GlobalMap[] = {
      MONUSEIMAGE(IMGWORLDMAP),
      MONRGBA(COLOR_SEAGREEN, 30),
      MONHORZSCROLL(0xFFFFFC00, 1024),
@@ -2750,7 +2777,7 @@ u32 monAnim10GlobalMap[] = {
 };
 
 //[80031490	0D	3 screens: location, weapon armed, ]
-u32 monAnim0DLocWeapArmed[] = {
+SlMonitorWord monAnim0DLocWeapArmed[] = {
      MONRGBA(COLOR_BLACK, 1),
      MONRGBA(COLOR_SILVER, 400),
      MONUSEIMAGE(1),
@@ -2766,7 +2793,7 @@ u32 monAnim0DLocWeapArmed[] = {
 };
 
 //[800314F8	0E	red target]
-u32 monAnim0ERedTarget[] = {
+SlMonitorWord monAnim0ERedTarget[] = {
      MONZOOMSQUARE(0x400, 1),
      MONRGBA(COLOR_THUNDERBIRD, 1),
      MONUSEIMAGE(6),
@@ -2781,7 +2808,7 @@ u32 monAnim0ERedTarget[] = {
 };
 
 //[8003156C	11	Karl yelling]
-u32 monAnim11KarlYelling[] = {
+SlMonitorWord monAnim11KarlYelling[] = {
      MONRGBA(COLOR_DARKGREEN, 0),
      MONUSEIMAGE(IMGTALK1),
      MONHOLDTIME(5),
@@ -2797,7 +2824,7 @@ u32 monAnim11KarlYelling[] = {
 };
 
 //[800315CC	12	skateboard]
-u32 monAnim12Skateboard[] = {
+SlMonitorWord monAnim12Skateboard[] = {
      MONUSEIMAGE(IMGSKATEBOARD4),
      MONRGBA(COLOR_DARKGREEN, 0),
      MONHOLDTIME(3),
@@ -2866,7 +2893,7 @@ u32 monAnim12Skateboard[] = {
 };
 
 //[80031848	13	police guy]
-u32 monAnim13PoliceGuy[] = {
+SlMonitorWord monAnim13PoliceGuy[] = {
     MONRGBA(COLOR_DARKGREEN2, 0),
     MONUSEIMAGE(IMGFIST1),
     MONHOLDTIME(5),
@@ -2880,7 +2907,7 @@ u32 monAnim13PoliceGuy[] = {
 };
 
 //[80031898	14	'off']
-u32 monAnim14Off[] = {
+SlMonitorWord monAnim14Off[] = {
     MONUSEIMAGE(IMGSINE),
     MONRGBA(COLOR_BARELYGREEN, 1),
     MONHOLDTIME(5),
@@ -2888,7 +2915,7 @@ u32 monAnim14Off[] = {
 };
 
 //[800318B8	15	randomly select one of seven animations]
-u32 monAnim15RandomSeven[] = {
+SlMonitorWord monAnim15RandomSeven[] = {
     MONJUMPCHANCE(monAnim04WavePattern, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monAnim11KarlYelling, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monAnim08RedBarGraph, TEN_PERCENT_CHANCE),
@@ -2901,7 +2928,7 @@ u32 monAnim15RandomSeven[] = {
 };
 
 //[8003191C	16	randomly select random screens + random effects or boring]
-u32 monAnim16RandomFour[] = {
+SlMonitorWord monAnim16RandomFour[] = {
     MONJUMPCHANCE(monAnim03ThreeWavePattern, TWO_PERCENT_CHANCE),
     MONJUMPCHANCE(monAnim08RedBarGraph, TWO_PERCENT_CHANCE),
     MONJUMPCHANCE(monAnim05GreenTextUp, TWO_PERCENT_CHANCE),
@@ -2910,7 +2937,7 @@ u32 monAnim16RandomFour[] = {
 };
 
 //[80031950	17	Base Function for random screens + random effects]
-u32 monAnim17RandImageEffect[] = {
+SlMonitorWord monAnim17RandImageEffect[] = {
     MONJUMPCHANCE(monRandEffectChanceSHUTTLE1, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monRandEffectChanceSHUTTLE2, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monRandEffectChanceEARTHFULL1, TEN_PERCENT_CHANCE),
@@ -2926,77 +2953,77 @@ u32 monAnim17RandImageEffect[] = {
 };
 
 //[800319D4	18	random screens + random effects - set image]
-u32 monRandEffectChanceSHUTTLE1[] = {
+SlMonitorWord monRandEffectChanceSHUTTLE1[] = {
     MONUSEIMAGE(IMGSHUTTLE1),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[800319F0	19	random screens + random effects - set image]
-u32 monRandEffectChanceSHUTTLE2[] = {
+SlMonitorWord monRandEffectChanceSHUTTLE2[] = {
     MONUSEIMAGE(IMGSHUTTLE2),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031A0C	1A	random screens + random effects - set image]
-u32 monRandEffectChanceEARTHFULL1[] = {
+SlMonitorWord monRandEffectChanceEARTHFULL1[] = {
     MONUSEIMAGE(IMGEARTHFULL1),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031A28	1B	random screens + random effects - set image]
-u32 monRandEffectChanceEARTHFULL2[] = {
+SlMonitorWord monRandEffectChanceEARTHFULL2[] = {
     MONUSEIMAGE(IMGEARTHFULL2),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031A44	1C	random screens + random effects - set image]
-u32 monRandEffectChanceBLUESTARS[] = {
+SlMonitorWord monRandEffectChanceBLUESTARS[] = {
     MONUSEIMAGE(IMGBLUESTARS),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031A60	1D	random screens + random effects - set image]
-u32 monRandEffectChanceGALAXY1[] = {
+SlMonitorWord monRandEffectChanceGALAXY1[] = {
     MONUSEIMAGE(IMGGALAXY1),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031A7C	1E	random screens + random effects - set image]
-u32 monRandEffectChanceGALAXY2[] = {
+SlMonitorWord monRandEffectChanceGALAXY2[] = {
     MONUSEIMAGE(IMGGALAXY2),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031A98	1F	random screens + random effects - set image]
-u32 monRandEffectChanceEARTHTEXT[] = {
+SlMonitorWord monRandEffectChanceEARTHTEXT[] = {
     MONUSEIMAGE(IMGEARTHTEXT),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031AB4	20	random screens + random effects - set image]
-u32 monRandEffectChanceTARGETEARTH[] = {
+SlMonitorWord monRandEffectChanceTARGETEARTH[] = {
     MONUSEIMAGE(IMGTARGETEARTH),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031AD0	21	random screens + random effects - set image]
-u32 monRandEffectChanceGALAXY3[] = {
+SlMonitorWord monRandEffectChanceGALAXY3[] = {
     MONUSEIMAGE(IMGGALAXY3),
     MONHOLDTIME(20),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, HUNDRED_PERCENT_CHANCE)
 };
 
 //[80031AEC	22	random screens + random effects - colourizer]
-u32 monRandChanceScrollOrZoomRandRGBN[] = {
+SlMonitorWord monRandChanceScrollOrZoomRandRGBN[] = {
     MONJUMPCHANCE(monRandChanceScrollOrZoomRed, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monRandChanceScrollOrZoomGreen, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monRandChanceScrollOrZoomBlue, TEN_PERCENT_CHANCE),
@@ -3005,22 +3032,22 @@ u32 monRandChanceScrollOrZoomRandRGBN[] = {
 };
 
 //[80031B24	23	random screens + random effects - colourizer]
-u32 monRandChanceScrollOrZoomRed[] = {
+SlMonitorWord monRandChanceScrollOrZoomRed[] = {
     MONRGBA(COLOR_PERSIANRED, 60),
     MONJUMPTO(monRandChanceScrollOrZoom)
 };
 
-u32 monRandChanceScrollOrZoomGreen[] = {
+SlMonitorWord monRandChanceScrollOrZoomGreen[] = {
     MONRGBA(COLOR_APPLE, 60),
     MONJUMPTO(monRandChanceScrollOrZoom)
 };
 
-u32 monRandChanceScrollOrZoomBlue[] = {
+SlMonitorWord monRandChanceScrollOrZoomBlue[] = {
     MONRGBA(COLOR_GOVERNORBAY, 60),
     MONJUMPTO(monRandChanceScrollOrZoom)
 };
 
-u32 monRandChanceScrollOrZoom[] = {
+SlMonitorWord monRandChanceScrollOrZoom[] = {
     MONHOLDTIME(50),
     MONJUMPCHANCE(monAnim27RandomEffectScrollRight, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monAnim28RandomEffectScrollUpFast, TEN_PERCENT_CHANCE),
@@ -3033,28 +3060,28 @@ u32 monRandChanceScrollOrZoom[] = {
 
 
 //[80031BB4	27	random screens + random effects - scroll right]
-u32 monAnim27RandomEffectScrollRight[] = {
+SlMonitorWord monAnim27RandomEffectScrollRight[] = {
     MONHORZSCROLL(0x800, 120),
     MONHOLDTIME(120),
     MONJUMPTO(monAnim2CRandEffectWaitRoute)
 };
 
 //[80031BD0	28	random screens + random effects - scroll up fast]
-u32 monAnim28RandomEffectScrollUpFast[] = {
+SlMonitorWord monAnim28RandomEffectScrollUpFast[] = {
     MONVERTSCROLL(0x2000, 50),
     MONHOLDTIME(200),
     MONJUMPTO(monAnim2CRandEffectWaitRoute)
 };
 
 //[80031BEC	29	random screens + random effects - scroll up]
-u32 monAnim29RandomEffectScrollUp[] = {
+SlMonitorWord monAnim29RandomEffectScrollUp[] = {
     MONVERTSCROLL(0x2000, 200),
     MONHOLDTIME(200),
     MONJUMPTO(monAnim2CRandEffectWaitRoute)
 };
 
 //[80031C08	2A	random screens + random effects - scroll and zoom]
-u32 monAnim2ARandEffectScrollZoom1[] = {
+SlMonitorWord monAnim2ARandEffectScrollZoom1[] = {
     MONHORZSCROLLNA(0x288, 300),
     MONVERTSCROLLNA(0x3AA, 300),
     MONZOOMSQUARE(0x80, 200),
@@ -3067,7 +3094,7 @@ u32 monAnim2ARandEffectScrollZoom1[] = {
 };
 
 //[80031C80	2B	random screens + random effects - scroll and zoom]
-u32 monAnim2ARandEffectScrollZoom2[] = {
+SlMonitorWord monAnim2ARandEffectScrollZoom2[] = {
     MONHORZSCROLLNA(0x320, 400),
     MONVERTSCROLLNA(0x190, 400),
     MONZOOMSQUARE(0x80, 200),
@@ -3084,7 +3111,7 @@ u32 monAnim2ARandEffectScrollZoom2[] = {
 };
 
 //[80031D30	2C	random screens + random effects - wait and route]
-u32 monAnim2CRandEffectWaitRoute[] = {
+SlMonitorWord monAnim2CRandEffectWaitRoute[] = {
     MONHOLDTIME(50),
     MONJUMPCHANCE(monRandChanceScrollOrZoomRandRGBN, TEN_PERCENT_CHANCE),
     MONJUMPCHANCE(monAnim2DRandEffectFlash, TWENTY_PERCENT_CHANCE),
@@ -3092,7 +3119,7 @@ u32 monAnim2CRandEffectWaitRoute[] = {
 };
 
 //[80031D58	2D	random screens + random effects - flash]
-u32 monAnim2DRandEffectFlash[] = {
+SlMonitorWord monAnim2DRandEffectFlash[] = {
     MONHOLDTIME(50),
     MONRGBA(COLOR_WHITE, 10),
     MONRGBA(COLOR_BLACK, 5),
@@ -3104,7 +3131,7 @@ u32 monAnim2DRandEffectFlash[] = {
 };
 
 //[80031DA8	2E	red brightening screen]
-u32 monAnim2ERedBrightening[] = {
+SlMonitorWord monAnim2ERedBrightening[] = {
      MONUSEIMAGE(IMGKEYBOARDKEY),
      MONZOOMSQUARE(0x200, 0),
      MONRGBA(COLOR_ALIZARINCRIMSON, 60),
@@ -3115,7 +3142,7 @@ u32 monAnim2ERedBrightening[] = {
 };
 
 //[80031DF4	2F	green brightening screen]
-u32 monAnim2FGreenBrightening[] = {
+SlMonitorWord monAnim2FGreenBrightening[] = {
      MONUSEIMAGE(IMGKEYBOARDKEY),
      MONZOOMSQUARE(0x200, 0),
      MONRGBA(COLOR_APPLE, 60),
@@ -3126,7 +3153,7 @@ u32 monAnim2FGreenBrightening[] = {
 };
 
 //[80031E40	30	grey solid]
-u32 monAnim30GreySolid[] = {
+SlMonitorWord monAnim30GreySolid[] = {
      MONUSEIMAGE(IMGKEYBOARDKEY),
      MONZOOMSQUARE(0x200, 0),
      MONRGBA(COLOR_MINESHAFT2, 10),
@@ -3135,7 +3162,7 @@ u32 monAnim30GreySolid[] = {
 };
 
 //[80031E78	31	red solid]
-u32 monAnim31RedSolid[] = {
+SlMonitorWord monAnim31RedSolid[] = {
      MONUSEIMAGE(IMGKEYBOARDKEY),
      MONZOOMSQUARE(0x200, 0),
      MONRGBA(COLOR_ALIZARINCRIMSON, 10),
@@ -3144,7 +3171,7 @@ u32 monAnim31RedSolid[] = {
 };
 
 //[80031EB0	32	green solid]
-u32 monAnim32GreenSolid[] = {
+SlMonitorWord monAnim32GreenSolid[] = {
      MONUSEIMAGE(IMGKEYBOARDKEY),
      MONZOOMSQUARE(0x200, 0),
      MONRGBA(COLOR_APPLE, 10),
@@ -3153,14 +3180,14 @@ u32 monAnim32GreenSolid[] = {
 };
 
 //[80031EE8	33	black solid]
-u32 monAnim33BlackSolid[] = {
+SlMonitorWord monAnim33BlackSolid[] = {
      MONUSEIMAGE(0),
      MONRGBA(COLOR_BLACK, 0),
      MONSTOPANIM()
 };
 
 //[80031F00	34	???	Not Included in Normal List - linked @ 0x9544]
-u32 monAnim34[] = {
+SlMonitorWord monAnim34[] = {
      MONZOOMSQUARE(0x400, 0),
      MONHOLDTIME(1),
      MONZOOMSQUARE(0x1000, 20),
@@ -3169,7 +3196,7 @@ u32 monAnim34[] = {
 };
 
 //[80031F44	35	Taser	Not Included in Normal List!]
-u32 monAnim35Taser[] = {
+SlMonitorWord monAnim35Taser[] = {
      MONUSEIMAGE(IMGBOND),
      MONHORZSCROLL(0x400, 20), MONHOLDTIME(20),
      MONVERTSCROLL(0x400, 20), MONRGBA(COLOR_BLACK, 20), MONHOLDTIME(20),
@@ -3920,7 +3947,6 @@ s32 sub_GAME_7F0448A8(struct PropRecord *argProp)
     f32 radius;
     f32 ground;
     PropRecord *propss;
-    ObjectRecord *temp_v0_2;
     struct rect4f *polygon;
     s32 edges;
     f32 top;
@@ -3946,8 +3972,9 @@ s32 sub_GAME_7F0448A8(struct PropRecord *argProp)
         {
             if ((prop->type == PROP_TYPE_VIEWER) || (prop->type == PROP_TYPE_CHR))
             {
-                temp_v0_2 = prop->obj;
-                if ((temp_v0_2 == NULL) || !((s32) temp_v0_2->model & 0x400))
+                // Character and viewer props hold a ChrRecord here. The old
+                // ObjectRecord alias only read chrflags by accident on 32-bit.
+                if ((prop->chr == NULL) || !(prop->chr->chrflags & CHRFLAG_HIDDEN))
                 {
                     chrpropGetCollisionBounds(prop, &radius, &height, &arbitratyNumber);
 
@@ -5875,7 +5902,7 @@ s32 objTick(struct PropRecord *prop)
 #ifndef __sgi
 		/* B-051 PROBE, native only, inert unless SL_GLASS_DBG names it.
 		 *
-		 * This is the mechanism the playtest report is about. Rule 7,
+		 * This is the mechanism the playtest report is about. Per goldeneye_docs
 		 * 'object block types.txt' type 2F: offset 0x80 is "distance to
 		 * full illumination" and 0x84 "distance before you can see
 		 * through window", both signed 4-byte, and a NEGATIVE first
@@ -6739,7 +6766,11 @@ void save_ptr_monitor_ani_code_to_obj_ani_slot(MonitorRecord *mon, void *image)
 
 void monitorSetImageByNum(MonitorRecord *mon, s32 monAnimID)
 {
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__sgi)
+    SlMonitorWord *image = monAnim00Bond;
+#else
     s32 *image = &monAnim00Bond;
+#endif
     switch (monAnimID)
     {
          default:
@@ -6921,7 +6952,7 @@ Gfx *process_monitor_animation_microcode(Model *model, ModelNode *node, MonitorR
 {
     if (node && (node->Opcode & 0xff) == MODELNODE_OPCODE_DLCOLLISION) 
     {
-        Vertex *vertices = dynAllocateVertices(4);
+        Vertex *vertices = (Vertex *)dynAllocate(4 * sizeof(Vertex));
         Gfx *savedgdl = gdl++;
         union ModelRoData *rodata = node->Data;
         union ModelRwData *rwdata = modelGetNodeRwData(model, node);
@@ -6943,46 +6974,46 @@ Gfx *process_monitor_animation_microcode(Model *model, ModelNode *node, MonitorR
                 screen->xmidfrac = 0.0f;
                 screen->xmidinc = 1.0f / m->arg2;
                 screen->xmidold = screen->xmid;
-                screen->xmidnew = screen->xmid + m->time * (1.0f / 1024.0f);
+                screen->xmidnew = screen->xmid + SL_MON_NUM(m) * (1.0f / 1024.0f);
                 screen->offset += 3;
                 break;
             case TVCMD_SCROLLRELY:
                 screen->ymidfrac = 0.0f;
                 screen->ymidinc = 1.0f / m->arg2;
                 screen->ymidold = screen->ymid;
-                screen->ymidnew = screen->ymid + m->time * (1.0f / 1024.0f);
+                screen->ymidnew = screen->ymid + SL_MON_NUM(m) * (1.0f / 1024.0f);
                 screen->offset += 3;
                 break;
             case TVCMD_SCROLLABSX:
                 screen->xmidfrac = 0.0f;
                 screen->xmidinc = 1.0f / m->arg2;
                 screen->xmidold = screen->xmid;
-                screen->xmidnew = m->time * (1.0f / 1024.0f);
+                screen->xmidnew = SL_MON_NUM(m) * (1.0f / 1024.0f);
                 screen->offset += 3;
                 break;
             case TVCMD_SCROLLABSY:
                 screen->ymidfrac = 0.0f;
                 screen->ymidinc = 1.0f / m->arg2;
                 screen->ymidold = screen->ymid;
-                screen->ymidnew = m->time * (1.0f / 1024.0f);
+                screen->ymidnew = SL_MON_NUM(m) * (1.0f / 1024.0f);
                 screen->offset += 3;
                 break;
             case TVCMD_SCALEABSX:
                 screen->xscalefrac = 0.0f;
                 screen->xscaleinc = 1.0f / m->arg2;
                 screen->xscaleold = screen->xscale;
-                screen->xscalenew = m->time * (1.0f / 1024.0f);
+                screen->xscalenew = SL_MON_NUM(m) * (1.0f / 1024.0f);
                 screen->offset += 3;
                 break;
             case TVCMD_SCALEABSY:
                 screen->yscalefrac = 0.0f;
                 screen->yscaleinc = 1.0f / m->arg2;
                 screen->yscaleold = screen->yscale;
-                screen->yscalenew = m->time * (1.0f / 1024.0f);
+                screen->yscalenew = SL_MON_NUM(m) * (1.0f / 1024.0f);
                 screen->offset += 3;
                 break;
             case TVCMD_SETTEXTURE:
-                save_img_index_to_obj_ani_slot(screen, m->time);
+                save_img_index_to_obj_ani_slot(screen, SL_MON_NUM(m));
                 screen->offset += 2;
                 break;
             case TVCMD_PAUSE:
@@ -7002,20 +7033,20 @@ Gfx *process_monitor_animation_microcode(Model *model, ModelNode *node, MonitorR
                 else 
                 {
                     #ifdef DEBUG
-                    assert(m->time>0);
+                    assert(SL_MON_NUM(m)>0);
                     #endif
 
                     yielding = TRUE;
-                    screen->pause60 = m->time;
+                    screen->pause60 = SL_MON_NUM(m);
                 }
                 break;
             case TVCMD_SETCMDLIST:
-                save_ptr_monitor_ani_code_to_obj_ani_slot(screen, (u32 *) m->time);
+                save_ptr_monitor_ani_code_to_obj_ani_slot(screen, SL_MON_PTR(m));
                 break;
             case TVCMD_RANDSETCMDLIST:
                 if ((randomGetNext() >> 16) < m->arg2) 
                 {
-                    save_ptr_monitor_ani_code_to_obj_ani_slot(screen, (u32 *) m->time);
+                    save_ptr_monitor_ani_code_to_obj_ani_slot(screen, SL_MON_PTR(m));
                 } 
                 else 
                 {
@@ -7033,25 +7064,25 @@ Gfx *process_monitor_animation_microcode(Model *model, ModelNode *node, MonitorR
                 screen->colinc = 1.0f / m->arg2;
 
                 screen->redold = screen->red;
-                screen->rednew = ((u32)m->time >> 24) & 0xff;
+                screen->rednew = ((u32)SL_MON_NUM(m) >> 24) & 0xff;
 
                 screen->greenold = screen->green;
-                screen->greennew = ((u32)m->time >> 16) & 0xff;
+                screen->greennew = ((u32)SL_MON_NUM(m) >> 16) & 0xff;
 
                 screen->blueold = screen->blue;
-                screen->bluenew = ((u32)m->time >> 8) & 0xff;
+                screen->bluenew = ((u32)SL_MON_NUM(m) >> 8) & 0xff;
 
                 screen->alphaold = screen->alpha;
-                screen->alphanew = m->time & 0xff;
+                screen->alphanew = SL_MON_NUM(m) & 0xff;
 
                 screen->offset += 3;
                 break;
             case TVCMD_ROTATEABS:
-                screen->rot = m->time * M_TAU_F / M_U16_MAX_VALUE_F;
+                screen->rot = SL_MON_NUM(m) * M_TAU_F / M_U16_MAX_VALUE_F;
                 screen->offset += 2;
                 break;
             case TVCMD_ROTATEREL:
-                screen->rot += MONITOR_TIMER_DELTA * m->time * M_TAU_F / M_U16_MAX_VALUE_F;
+                screen->rot += MONITOR_TIMER_DELTA * SL_MON_NUM(m) * M_TAU_F / M_U16_MAX_VALUE_F;
 
                 if (screen->rot >= M_TAU_F) 
                 {
@@ -7170,9 +7201,26 @@ Gfx *process_monitor_animation_microcode(Model *model, ModelNode *node, MonitorR
         vertices[2] = rodata->DisplayListCollisions.Vertices[2];
         vertices[3] = rodata->DisplayListCollisions.Vertices[3];
 
-        if ((u32)screen->tconfig < 100) 
+        /* The 0x88 slot is a two-domain tag: either an image number into
+         * monitorimages[] or a host pointer to an image declaration
+         * ("Objects and Attributes/Data and Features/0A 0B Monitors/monitor
+         * animations.txt": command 00000007 000000xx, "xx is image number in
+         * global image list, starting with 0=BOND"; and bondtypes.h's own
+         * "monitor image# or p->image header").  The two writers are the
+         * TVCMD_SETTEXTURE arm of the loop above, which stores a number, and
+         * gunfire.c's rocket-launcher arm, which stores crosshairimage.
+         *
+         * The domains are disjoint only at the FULL WIDTH of the slot.  The
+         * numbers are bounded by the 50 declarations of the bank's monitor
+         * table (s_monitorimages .. s_skywaterimages is 0x258 bytes of 0xC);
+         * a host pointer is never below the first mapped page.  A test on the
+         * LOW HALF decides nothing above 4 GB: a pointer whose low 32 bits
+         * land in 0..99 would be read as an image number and silently index
+         * the table.  SL_HOST_UADDR is u32 in the cartridge view, so the
+         * cartridge keeps the same single-word test. */
+        if ((SL_HOST_UADDR)screen->tconfig < 100)
         {
-            tconfig = &monitorimages[(s32)screen->tconfig];
+            tconfig = &monitorimages[(SL_HOST_ADDR)screen->tconfig];
         } 
         else 
         {
@@ -7331,8 +7379,7 @@ void sub_GAME_7F04AC20(PropRecord *prop, ModelRenderData *mrData, s32 arg2)
 
         if (destroyed)
         {
-            destroyed = get_BONDdata_field_10E0();
-            destroyed = destroyed != 0;
+            destroyed = get_BONDdata_field_10E0() != NULL;
         }
 
         gdl = mrData->gdl;
@@ -8063,7 +8110,11 @@ void objDeform(ObjectRecord *obj, E_EXPLOSIONTYPE explosiontype)
         {
             for (i = 0, offset = 0; i < rodata->numVertices; i++, offset += sizeof(Vertex))
             {
+#ifdef _WIN64
+                newverts[i] = (*vtxslot)[i];
+#else
                 *((Word4 *) (((u8 *) newverts) + offset)) = *((Word4 *) (((u8 *) (*vtxslot)) + offset));
+#endif
             }
 
             sub_GAME_7F09C044(*vtxslot);
@@ -8072,7 +8123,11 @@ void objDeform(ObjectRecord *obj, E_EXPLOSIONTYPE explosiontype)
         {
             for (i = 0, offset = 0; i < ((0, rodata))->numVertices; i++, offset += sizeof(Vertex))
             {
+#ifdef _WIN64
+                newverts[i] = rodata->Vertices[i];
+#else
                 *((Word4 *) (((u8 *) newverts) + offset)) = *((Word4 *) (((u8 *) rodata->Vertices) + offset));
+#endif
             }
         }
         
@@ -8119,7 +8174,7 @@ void objDeform(ObjectRecord *obj, E_EXPLOSIONTYPE explosiontype)
     {
         i = 0;
         offset = 0;
-        
+        /* Host Vertex can be wider than the original 16-byte record. */
         do
         {
             if (((Vertex *) (((u8 *) (*vtxslot)) + offset))->coord.y < ymin)
@@ -8135,7 +8190,7 @@ void objDeform(ObjectRecord *obj, E_EXPLOSIONTYPE explosiontype)
             i++;
             offset += sizeof(Vertex);
             
-        } while (offset < (rodata->numVertices << 4));
+        } while (i < rodata->numVertices);
     }
     
     i = 0;
@@ -8798,7 +8853,7 @@ BoundVec D_8003207C = {-0x8000, -0x8000, -0x8000};
 coord3d  D_80032088 = {0, 0, 0};
 
 
-bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *gdl2, Vertex *vertices, struct HitThing *hitthing)
+bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *gdl2, Vertex *vertices, s32 vertex_count, struct HitThing *hitthing)
 {
     Vertex *vtxbase;
     HitThing hitbuf;
@@ -8829,6 +8884,12 @@ bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *
     s32 i;
     s32 op;
     s32 texnum;
+#ifdef _WIN64
+    s32 vtxbase_index = 0;
+    bool have_vtx = FALSE;
+#else
+    (void) vertex_count;
+#endif
     
     bestDist = M_U32_MAX_VALUE_F;
     result[0] = 0;
@@ -8858,7 +8919,17 @@ bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *
         {
             op = SL_DLB(gdl, 0, 1) & 0xf;
             padC = SL_DLW(gdl, 1) & 0x00ffffff;
+#ifdef _WIN64
+            /* The command offset is in 16-byte wire vertices. The decoded
+             * Vertex array has a larger host stride because it contains a
+             * pointer union. Convert the offset to an index before walking. */
+            if ((padC & 15) != 0 || vertices == NULL) return FALSE;
+            vtxbase_index = (padC >> 4) - op;
+            vtxbase = vertices;
+            have_vtx = TRUE;
+#else
             vtxbase = (Vertex *) ((((s32) vertices) + padC) - (op << 4));
+#endif
             gdl++;
 
             continue;
@@ -8866,12 +8937,21 @@ bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *
 
         if (op == (s8)G_TRI1)
         {
+#ifdef _WIN64
+            if (!have_vtx) return FALSE;
+#endif
             bboxMin = D_8003204C;
             bboxMax = D_80032058;
 
             idx[0] = SL_DLB(gdl, 1, 1) / 10;
             idx[1] = SL_DLB(gdl, 1, 2) / 10;
             idx[2] = SL_DLB(gdl, 1, 3) / 10;
+#ifdef _WIN64
+            for (i = 0; i < 3; i++) {
+                idx[i] += vtxbase_index;
+                if (idx[i] < 0 || idx[i] >= vertex_count) return FALSE;
+            }
+#endif
 
             for (i = 0; i < 3; i++)
             {
@@ -8935,9 +9015,13 @@ bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *
                     }
                     else
                     {
+#ifndef _WIN64
                         padC = ((u32 *) tcmd)[1] - 8;
+#endif
 #ifdef __sgi
                         texnum = *((u16 *) (padC | 0x80000000));
+#elif defined(_WIN64)
+                        texnum = *((u16 *)((uintptr_t)tcmd->words.w1 - 8));
 #else
                         /* B-073.  The same defect as bg.c:3448 and the same repair.  image.c:2593
                          * patches this word with osVirtualToPhysical(tex->data), the identity
@@ -8976,6 +9060,9 @@ bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *
         }
         else if (op == (s8)G_TRI4)
         {
+#ifdef _WIN64
+            if (!have_vtx) return FALSE;
+#endif
             s2 = 0;
             do
             {
@@ -9006,6 +9093,12 @@ bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *
                     idx2[1] = SL_DLW(gdl, 1) >> 28;
                     idx2[2] = ((u32) SL_DLH(gdl, 1)) >> 12;
                 }
+#ifdef _WIN64
+                for (i = 0; i < 3; i++) {
+                    idx2[i] += vtxbase_index;
+                    if (idx2[i] < 0 || idx2[i] >= vertex_count) return FALSE;
+                }
+#endif
 
                 for (i = 0; i < 3; i++)
                 {
@@ -9069,9 +9162,13 @@ bool bgTestHitOnObj(coord3d *arg0, coord3d *arg1, coord3d *arg2, Gfx *gdl, Gfx *
                         }
                         else
                         {
+#ifndef _WIN64
                             padC = ((u32 *) tcmd)[1] - 8;
+#endif
 #ifdef __sgi
                             texnum = *((u16 *) (padC | 0x80000000));
+#elif defined(_WIN64)
+                            texnum = *((u16 *)((uintptr_t)tcmd->words.w1 - 8));
 #else
                             /* B-073.  The same defect as bg.c:3448 and the same repair.  image.c:2593
                              * patches this word with osVirtualToPhysical(tex->data), the identity
@@ -9127,11 +9224,13 @@ bool propobjFindHit(Model *model, ModelNode *startNode, coord3d *rayPos, coord3d
     bool done;
     ModelNode *node;
     Vertex *vertices;
+    s32 vertex_count;
 
     spd0 = NULL;
     done = FALSE;
     node = startNode;
     vertices = NULL;
+    vertex_count = 0;
 
     while (node && !done)
     {
@@ -9148,6 +9247,10 @@ bool propobjFindHit(Model *model, ModelNode *startNode, coord3d *rayPos, coord3d
 
                     if (rwdata->gdl != NULL)
                     {
+#ifdef _WIN64
+                        s3 = rwdata->gdl;
+                        s5 = rodata->Secondary;
+#else
                         if (rwdata->gdl == rodata->Primary)
                         {
                             s3 = (Gfx *)((uintptr_t)rodata->BaseAddr + ((u32)rodata->Primary & 0xffffff));
@@ -9161,8 +9264,10 @@ bool propobjFindHit(Model *model, ModelNode *startNode, coord3d *rayPos, coord3d
                         {
                             s5 = (void *)((uintptr_t)rodata->BaseAddr + ((u32)rodata->Secondary & 0xffffff));
                         }
+#endif
 
                         vertices = rwdata->Vertices;
+                        vertex_count = rodata->numVertices;
                     }
                 }
                 break;
@@ -9173,6 +9278,11 @@ bool propobjFindHit(Model *model, ModelNode *startNode, coord3d *rayPos, coord3d
 
                     if (rodata->Primary != NULL)
                     {
+#ifdef _WIN64
+                        s3 = rodata->Primary;
+                        s5 = rodata->Secondary;
+                        vertices = rodata->Vertices;
+#else
                         s3 = (Gfx *)((uintptr_t)rodata->BaseAddr + ((u32)rodata->Primary & 0xffffff));
 
                         if (rodata->Secondary != NULL)
@@ -9181,6 +9291,8 @@ bool propobjFindHit(Model *model, ModelNode *startNode, coord3d *rayPos, coord3d
                         }
 
                         vertices = (void *)(uintptr_t)rodata->BaseAddr;
+#endif
+                        vertex_count = rodata->numVertices;
                     }
                 }
                 break;
@@ -9232,7 +9344,7 @@ bool propobjFindHit(Model *model, ModelNode *startNode, coord3d *rayPos, coord3d
                 spe0.z = spd4.z * 32767.0f + spec.z;
             }
 
-            if (bgTestHitOnObj(&spec, &spe0, &spd4, s3, s5, vertices, hitthing))
+            if (bgTestHitOnObj(&spec, &spe0, &spd4, s3, s5, vertices, vertex_count, hitthing))
             {
                 *dstmtxindex = mtxindex;
                 *dstnode = node;
@@ -9861,7 +9973,7 @@ dummy_label_995911:
                     }
                 }
 
-                chrpropAddBulletHit(hitinfo, prop, -pos.z, hitpart, node, &hit, mtxindex, (s32) hitnode, model, penetrates, (obj->flags2 & PROPFLAG2_00100000) != FALSE);
+                chrpropAddBulletHit(hitinfo, prop, -pos.z, hitpart, node, &hit, mtxindex, (SL_HOST_ADDR) hitnode, model, penetrates, (obj->flags2 & PROPFLAG2_00100000) != FALSE);
             }
         }
     }
@@ -12922,7 +13034,8 @@ void doorBuildClippedVertices(DoorRecord *inDoor)
             cutoff = door->bbox.Bounds.xmin + 0.5f;
         }
 
-        ((struct ModelRwData_DisplayList_CollisionRecord *)inDoor)->Vertices = dynAllocateVertices(src->numVertices);
+        ((struct ModelRwData_DisplayList_CollisionRecord *)inDoor)->Vertices =
+            (Vertex *)dynAllocate(src->numVertices * sizeof(Vertex));
 
         for (i = 0; i < src->numVertices / 4; i++)
         {
@@ -13853,8 +13966,9 @@ f32 chrobjFogVisRangeRelated(PropRecord *prop, f32 size)
      * A "scale the band by output height / 240" variant was considered and
      * rejected: it moves the switch outward but the artefact remains.
      *
-     * KILL SWITCH (project rule 5): SL_PROP_FADE=1 restores the cartridge's
-     * translucent distance fade exactly. Default 0 is the B-133 ruling.
+     * KILL SWITCH, which any intentional behaviour change carries:
+     * SL_PROP_FADE=1 restores the cartridge's translucent distance fade
+     * exactly. Default 0 is the B-133 ruling.
      *
      * STATE: the return value feeds objAlpha / chrfadealpha, i.e. the render
      * path, the DL's env colour and the draw-pass flags, and nothing that is
@@ -15065,7 +15179,14 @@ void sub_GAME_7F056690(void)
                 if (sub_GAME_7F04B590(s1->model->obj, t0) != 0)
                 {
                     new_var = &s3->datas[s0->RwDataIndex];
-                    if ((s32)s0->Vertices != (s32)*new_var)
+                    /* An identity test between two host pointers: the
+                     * collision record's vertex block and the rw-data slot the
+                     * model allocated for it. Narrowing both to s32 can only
+                     * fail one way - two different allocations whose low 32
+                     * bits agree read as the same block, and the prop is not
+                     * freed. SL_HOST_ADDR keeps the cartridge's s32 and
+                     * compares the whole address natively. */
+                    if ((SL_HOST_ADDR)s0->Vertices != (SL_HOST_ADDR)*new_var)
                     {
                         objFreePermanently(s1, 1);
                         return;

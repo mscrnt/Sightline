@@ -63,13 +63,18 @@ u32 decompressdata(u8 *src, u8 *dst, struct huft *huffman_table)
   rz_wp = 0;
   rz_inptr = 0;
     
-  zlib_inflate();
+  if (zlib_inflate() != 0)
+    return 0;
 
   return rz_wp;
 }
 
 
+#ifdef _WIN64
+u8 *rzipGetSomething(void) {
+#else
 s32 rzipGetSomething(void) {
+#endif
     return (rz_inbuf + rz_inptr);
 }
 

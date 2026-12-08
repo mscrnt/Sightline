@@ -16,7 +16,7 @@
 
 void cleanupObjects(s32 stage)
 {
-    u32 *obj = (u32)g_CurrentSetup.propDefs;
+    u32 *obj = (u32 *) g_CurrentSetup.propDefs;
     
     if (obj)
     {
@@ -78,7 +78,7 @@ void cleanupObjects(s32 stage)
                 
             }
 
-            obj =  obj + sizepropdef(obj) ;
+            obj = (u32 *) setupPropNext((PropDefHeaderRecord *) obj);
         }
     }
 }

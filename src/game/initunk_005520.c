@@ -39,6 +39,17 @@ void modelmgrAllocateModelSlots(s32 numobjs)
 
     for (i = 0; i < g_MaxModelSlots; i++)
     {
+#ifdef _WIN64
+        g_ModelSlots[i].model.obj = NULL;
+        g_ModelSlots[i].model.datas = NULL;
+        g_ModelSlots[i].model.rwdatalen = -1;
+
+        if (i >= numobjs)
+        {
+            g_ModelSlots[i].model.datas = mempAllocBytesInBank(MODEL_SPARE_RWDATALEN * sizeof(void *), MEMPOOL_STAGE);
+            g_ModelSlots[i].model.rwdatalen = MODEL_SPARE_RWDATALEN;
+        }
+#else
         g_ModelSlots[i].unk08 = 0;
 
         if (i < numobjs)
@@ -50,6 +61,7 @@ void modelmgrAllocateModelSlots(s32 numobjs)
             g_ModelSlots[i].unk10 = mempAllocBytesInBank(MODEL_SPARE_RWDATALEN * sizeof(u32), MEMPOOL_STAGE);
             g_ModelSlots[i].unk02 = MODEL_SPARE_RWDATALEN;
         }
+#endif
     }
 }
 
@@ -66,10 +78,25 @@ void modelmgrAllocateAnimModelSlots(s32 numanimated)
 
     // mips2c says: g_AnimModelSlots = mempAllocBytesInBank(temp_t6 * 0xC0, 4);
     // however, the pointer is incremented by 0xbc in the loop below.
+#ifdef _WIN64
+    g_AnimModelSlots = mempAllocBytesInBank(g_MaxAnimModelSlots * sizeof(struct AnimModelSlot), MEMPOOL_STAGE);
+#else
     g_AnimModelSlots = mempAllocBytesInBank(g_MaxAnimModelSlots * (4 + sizeof(struct AnimModelSlot)), MEMPOOL_STAGE);
+#endif
 
     for (i = 0; i < g_MaxAnimModelSlots; i++)
     {
+#ifdef _WIN64
+        g_AnimModelSlots[i].model.obj = NULL;
+        g_AnimModelSlots[i].model.datas = NULL;
+        g_AnimModelSlots[i].model.rwdatalen = -1;
+
+        if (i >= numanimated)
+        {
+            g_AnimModelSlots[i].model.datas = mempAllocBytesInBank(ANIM_MODEL_SPARE_RWDATALEN * sizeof(void *), MEMPOOL_STAGE);
+            g_AnimModelSlots[i].model.rwdatalen = ANIM_MODEL_SPARE_RWDATALEN;
+        }
+#else
         g_AnimModelSlots[i].unk08 = 0;
 
         if (i < numanimated)
@@ -81,5 +108,6 @@ void modelmgrAllocateAnimModelSlots(s32 numanimated)
             g_AnimModelSlots[i].unk10 = mempAllocBytesInBank(ANIM_MODEL_SPARE_RWDATALEN * sizeof(u32), MEMPOOL_STAGE);
             g_AnimModelSlots[i].unk02 = ANIM_MODEL_SPARE_RWDATALEN;
         }
+#endif
     }
 }

@@ -4,6 +4,8 @@
 #include <bondgame.h>
 #include <bondconstants.h>
 
+char *frontGetPlayersFavoriteWeaponInHand(int player, int hand);
+
 
 #define TABS_LEFT_EDGE 390.0f
 #define TABS_RIGHT_EDGE 411
@@ -295,7 +297,7 @@ extern s32 spectrum_related_flag;
 extern s32 is_emulating_spectrum;
 extern s32 is_cheat_menu_available;
 extern u8 * ptr_logo_and_walletbond_DL;
-extern s32 ptr_menu_videobuffer;
+extern SL_HOST_ADDR ptr_menu_videobuffer;
 extern  Model * walletinst[];
 extern Lights1 gelogolight;
 extern Lights1 ninlogolight;

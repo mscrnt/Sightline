@@ -308,6 +308,40 @@ enum sl_setting {
      * eligibility and is NOT reached by this row in either position.
      * Missing / malformed / out-of-range -> 1. */
     SL_SET_OPTIMIZED_RENDERING,
+    /* WEAPON WHEEL: 0 = off (the default), 1 = on. ONE row for the whole
+     * optional control - the held middle button's class ring, its WEAPONS /
+     * ITEMS tabs, Q double-tap return, and the slow
+     * motion that runs only while the ring is held open. Off is the original
+     * path in every respect: no overlay, no tap, no change to pacing, and
+     * the middle button is whatever the binding registry says it is (the
+     * compiled table binds it to nothing - sl_bindings.c g_defaults). Read
+     * by the game through sl_weapon_wheel_enabled (sl_settings_apply.c), by
+     * the input model and by the pacer. An INACTIVE store - replay, headless,
+     * the matching build - answers this row's default, 0, so none of it can
+     * reach a recorded trace. Missing / malformed / out-of-range -> 0. */
+    SL_SET_WEAPON_WHEEL,
+    /* WEAPON WHEEL MODE: 0 HOLD (the default), 1 TOGGLE. HOLD opens the ring
+     * while the control is held and equips what is highlighted on release.
+     * One short press does nothing; two short Q presses switch to the previous
+     * item. TOGGLE opens on a press and takes the highlighted slot on the
+     * next press of the same control (a left click steps the highlighted
+     * slot backward in both modes). At the hub, a second Q press within
+     * 300 ms switches to the previous item and closes the ring. Inert
+     * while the row above is off. Missing / malformed / out-of-range -> 0. */
+    SL_SET_WEAPON_WHEEL_MODE,
+    /* THE FOUR ASSIGNABLE WHEEL SLOTS, each holding the ITEM ID the player
+     * last left in it, or 0 for "never assigned". They are UI state and
+     * nothing else: the item id is a label for a slot, the game never reads
+     * them, nothing derived from them enters the simulation, and they are
+     * written HERE - config.ini - and never into the save, which holds the
+     * cartridge's own bytes and no setting of ours. An id the player does not
+     * own in the current mission simply does not appear, and the slot shows
+     * its default for that session while the assignment is kept.
+     * Missing / malformed / out-of-range -> 0. */
+    SL_SET_WHEEL_SLOT_1,
+    SL_SET_WHEEL_SLOT_2,
+    SL_SET_WHEEL_SLOT_3,
+    SL_SET_WHEEL_SLOT_4,
     SL_SET_COUNT
 };
 

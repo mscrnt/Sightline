@@ -457,6 +457,23 @@ save_data * fileGetSaveForFoldernum(u32 folder)
     return NULL;
 }
 
+#ifndef __sgi
+/* Dam Agent's 10-bit best time is in seconds (goldeneye_docs/notes/
+ * GE Documentation/Gameplay and Misc/Goldeneye eeprom saves.txt). A missing slot or
+ * zero time is incomplete; 1:00 qualifies, 1:01 does not. Deriving this from
+ * the existing record also makes earlier qualifying saves work without a new
+ * EEPROM bit or any save migration. */
+bool fileIsAllLevelsEarnedForFolder(s32 foldernum)
+{
+    save_data *save = fileGetSaveForFoldernum(foldernum);
+    s32 best_time;
+
+    if (save == NULL) return FALSE;
+    best_time = fileGetSaveStageDifficultyTime(save, SP_LEVEL_DAM, DIFFICULTY_AGENT);
+    return best_time > 0 && best_time <= 60;
+}
+#endif
+
 /**
  * See if any save has 0x80 flag
  *

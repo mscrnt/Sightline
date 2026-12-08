@@ -22,6 +22,7 @@
 #ifndef __sgi
 
 #include <ultra64.h>
+#include "sl_host_alloc.h"          /* getenv: the decomp stdlib.h omits it */
 #include <bondgame.h>
 #include <boss.h>
 #include "bondview.h"
@@ -32,6 +33,8 @@
 #include "propobj.h"
 #include "bg.h"
 #include "gun.h"
+#include "lv.h"
+#include "debugmenu_handler.h"
 #include <math.h>
 
 /**
@@ -93,9 +96,9 @@ s32 sl_game_aim_mode(s32 player_num)
  * remembered across runs by the native settings store (src/platform/
  * sl_settings.c, #41), which applies it at every stage start through
  * sl_settings_apply.c rather than through this entry point; this one stays as
- * the read/write pair's writer for any platform caller. Rule 5 is satisfied
- * because nothing about the game's behaviour changes - the player's own choice
- * is simply still there next time.
+ * the read/write pair's writer for any platform caller. Nothing about the
+ * game's behaviour changes - the player's own choice is simply still there
+ * next time.
  */
 s32 sl_game_set_control_style(s32 player_num, s32 style)
 {
@@ -512,14 +515,28 @@ s32 sl_cam_probe_frame(s32 frame)
  * its .txt, which is the worst possible failure for a facility whose entire
  * job is to be trustworthy on a single key press.
  *
- * THE GAME FUNCTION IS NOT TOUCHED (rule 5): faulting there is Rare's
+ * THE GAME FUNCTION IS NOT TOUCHED: faulting there is Rare's
  * behaviour and every in-level caller satisfies its preconditions. The guard
  * belongs to the READER, so this restates the accessor's own two branches and
  * checks the pointer each one is about to follow. Returns -1 for "no tile to
- * ask", which the record prints as UNKNOWN rather than as a room number. */
+ * ask", which the record prints as UNKNOWN rather than as a room number.
+ *
+ * NULL IS ONLY THE FIRST-BOOT CASE. MEASURED 2026-12-05 (B-B1RIM): a mark on
+ * the title stage AFTER a mission had ended faulted reading
+ * 0x0000003cffb1001a at sl_mark_player_room_safe+0x61, 3 of 3 times on the
+ * v0.6.0 test binary and again on a build of c1d6f629, crash-stage 90. Every
+ * stage load resets MEMPOOL_STAGE and then builds the player records in it
+ * (boss.c:458-478); for LEVELID_TITLE that is ONE placeholder record
+ * (init_player_data_ptrs_construct_viewports(0), player.c:99), and
+ * initBONDdataforPlayer never writes field_488 (player.c:117-520), nor does
+ * mempAllocBytesInBank clear what it hands out (memp.c:152). On a cold boot the
+ * bank is still zero, so the tile reads NULL; after a level it holds whatever
+ * that level left at the same offset. The title stage has no tile to ask, so
+ * the stage is checked before the pointer, as sl_game_in_level and
+ * sl_mission_dbg already do. */
 static s32 sl_mark_player_room_safe(struct player *pl)
 {
-    if (pl == NULL)
+    if (pl == NULL || bossGetStageNum() == LEVELID_TITLE)
         return -1;
     if (pl->cameramode == 1 && pl->cameratile != NULL)
         return (s32) pl->cameratile->room;
@@ -658,6 +675,20 @@ s32 sl_mark_game_render(char *out, s32 n)
              "  Nothing below this line would be a position; none is invented.\n"
              "\n[projection]\nunavailable without a player.\n"
              "\n[rooms]\nunavailable without a player.\n");
+        return at;
+    }
+    /* The title stage's record is the placeholder described at
+     * sl_mark_player_room_safe: its tile, room and pose fields were never set
+     * for this stage and may hold a previous level's bytes, so a mark there
+     * reads none of them. */
+    if (!sl_game_in_level()) {
+        MCAT("[camera]\nNO LEVEL RUNNING - the mark was taken on stage %d, the"
+             " title/front end.\n"
+             "  Its player record is the front end's placeholder, whose room\n"
+             "  and pose fields are not set there; none is read or invented.\n"
+             "\n[projection]\nunavailable without a level.\n"
+             "\n[rooms]\nunavailable without a level.\n",
+             (int) bossGetStageNum());
         return at;
     }
 
@@ -879,10 +910,126 @@ s32 sl_mark_game_render(char *out, s32 n)
     {
         s32 proom = sl_mark_player_room_safe(pl);
         MCAT("\n[rooms]\n"
+             "stage-id            %d   (lvlGetCurrentStageToLoad)\n"
              "player-room         %s%d   (bondviewGetCurrentPlayersRoom)\n"
              "registered-room     %d   (player->registeredroom)\n",
+             (int) lvlGetCurrentStageToLoad(),
              proom < 0 ? "UNKNOWN, tile pointer is NULL: " : "", (int) proom,
              (int) pl->registeredroom);
+    }
+
+    /* These values are sampled at the frame boundary. They identify a
+     * disabled world pass or debug room filter, but do not prove which value
+     * was in force earlier while this frame's display list was assembled. */
+    {
+        extern s32 D_8004485C;
+        extern s32 D_80044858;
+        extern s32 dword_CODE_bss_8007FF88;
+        extern s32 sl_room_want, sl_room_drew, sl_room_noload, sl_room_budget0;
+        extern s32 sl_sec_want, sl_sec_drew, sl_sec_nogeom, sl_sec_noload;
+        MCAT("room-draw-gates     bg-mode=%d world-pass=%d bg-debug=%d room-filter=%d selected-mod10=%d\n"
+             "                    watch-state=%d pausing=%d (frame-boundary sample)\n"
+             "                    bg-mode 1 uses a whole-level list; 2 walks visible rooms\n",
+             (int) dword_CODE_bss_8007FF88,
+             (int) sub_GAME_7F0BD8F0(), (int) get_debug_do_draw_bg(),
+             (int) D_8004485C, (int) D_80044858,
+             (int) pl->watch_animation_state, (int) pl->pausing_flag);
+        MCAT("room-render-counts  primary want=%d drew=%d no-load=%d budget-0=%d\n"
+             "                    secondary want=%d drew=%d no-geom=%d no-load=%d\n"
+             "                    (current counters; compare with submitted lists)\n",
+             (int) sl_room_want, (int) sl_room_drew,
+             (int) sl_room_noload, (int) sl_room_budget0,
+             (int) sl_sec_want, (int) sl_sec_drew,
+             (int) sl_sec_nogeom, (int) sl_sec_noload);
+    }
+
+    /* THE ROOM PASS ITSELF (bg.c sub_GAME_7F0B3C8C), which the frame-boundary
+     * sample above cannot supply: nothing there records whether the walk ran,
+     * how far it got, or what its gates decided while the list was being
+     * assembled.
+     *
+     * THREE DIFFERENT KINDS OF NUMBER, labelled apart on purpose.
+     *   what the walk did     entered, rooms, draw-order, pass-1/pass-2 room
+     *                         matches, words appended.
+     *   entry snapshot        the three gates read ONCE at walk entry, before
+     *                         either loop. NOT what any branch read.
+     *   gate outcomes         counted at the branches themselves: evaluated
+     *                         is how many times a branch reached that gate,
+     *                         open how many of those returned true.
+     *
+     * HOW TO READ IT against the submitted lists below.
+     *   entered=0                 the walk never ran; nothing downstream of it
+     *                             can explain a missing room
+     *   rooms=N pass-1=0          the walk ran and matched no draw-order band,
+     *                             so no room and no prop was reached
+     *   open below evaluated      that gate was closed for part of the walk;
+     *                             the entry snapshot would have reported only
+     *                             whichever value it happened to start with
+     *   bg-debug open=0           room lists suppressed, prop lists not
+     *   world-pass open=0         room AND prop lists both suppressed
+     *   words=0 with rooms>0      the walk appended nothing whatsoever, which
+     *                             no gate can cause: the matrices, fog and
+     *                             scissor per room are unconditional
+     *
+     * The outcome counters cover the five room and prop branches inside the
+     * two loops. The separate world-pass branch that guards the scorch and
+     * impact buffers is outside them and is not counted. */
+    {
+        MCAT("room-pass           entered=%d rooms=%d draw-order=%d..%d"
+             " pass-1-rooms=%d pass-2-rooms=%d\n"
+             "                    words-appended=%d\n"
+             "                    entry snapshot (sampled once at walk entry):"
+             " world-pass=%d bg-debug=%d obj-debug=%d\n"
+             "                    gate outcomes at the branches (open/evaluated):"
+             " obj-debug=%d/%d bg-debug=%d/%d world-pass=%d/%d\n",
+             (int) sl_rp_entered, (int) sl_rp_rooms, (int) sl_rp_bmin,
+             (int) sl_rp_bmax, (int) sl_rp_iters, (int) sl_rp_iters2,
+             (int) sl_rp_words,
+             (int) sl_rp_worldpass, (int) sl_rp_bgdebug, (int) sl_rp_objdebug,
+             (int) sl_rp_open_obj, (int) sl_rp_try_obj,
+             (int) sl_rp_open_bg, (int) sl_rp_try_bg,
+             (int) sl_rp_open_world, (int) sl_rp_try_world);
+    }
+
+    /* THE BACKGROUND-STATE JOURNAL (bg.c). Seven words that decide whether
+     * room geometry is submitted, sampled once per frame, with the newest
+     * SL_BGW_RING differences between consecutive samples retained.
+     *
+     * WHAT IT MEASURES. Four of the seven are not expected to change within a
+     * level, and two have no writer any native input can reach, so a change
+     * during play is worth investigating: a stray write is invisible in a
+     * recorded input stream, survives no replay, and would make missing world
+     * geometry depend on session length. It is NOT a proof instrument in
+     * either direction. The sampler sees only values that differed between
+     * two consecutive per-frame samples, so a change and a revert inside one
+     * frame is never recorded, and an entry does not name its writer. Entries
+     * are candidates, not proof, and an empty journal is not proof that
+     * nothing wrote these words. */
+    {
+        s32 k, kept = sl_bgw_retained();
+        MCAT("\nbg-state-journal    %d change(s) seen, newest %d retained,"
+             " %d overwritten (ring %d), epoch %d\n"
+             "                    a level load changes max-rooms and bg-mode and bumps\n"
+             "                    the epoch; entries are per-frame sample differences,\n"
+             "                    oldest retained first\n",
+             (int) sl_bgw_total, (int) kept, (int) sl_bgw_overwritten(),
+             (int) SL_BGW_RING, (int) sl_bgw_epoch);
+        if (sl_bgw_total == 0)
+        {
+            MCAT("                    (no difference between consecutive samples"
+                 " was recorded)\n");
+        }
+        for (k = 0; k < kept; k++)
+        {
+            struct sl_bgw_change *e = sl_bgw_chrono(k);
+            MCAT("  epoch %-3d frame %-8d %-18s %d -> %d\n",
+                 (int) e->epoch, (int) e->frame, sl_bgw_names[e->word],
+                 (int) e->was, (int) e->now);
+        }
+        MCAT("  current state  ");
+        for (k = 0; k < SL_BGW_N; k++)
+            MCAT("%s=%d ", sl_bgw_names[k], (int) sl_bgw_last[k]);
+        MCAT("\n");
     }
 
     /* 1. THE VISIBILITY PACKET - labelled for exactly what it is.
@@ -920,8 +1067,8 @@ s32 sl_mark_game_render(char *out, s32 n)
         extern s_bound_info dword_CODE_bss_8007FFA0[];
         s32 nd = g_BgNumberOfRoomsDrawn;
         s32 nsec = 0;
-        MCAT("\nrequested-primary   %d room(s) passed to bgRenderRoomPrimary\n"
-             "                    (bg.c:700, over dword_CODE_bss_8007FFA0)\n"
+        MCAT("\nrequested-primary   %d candidate room(s) in the render list\n"
+             "                    (bg.c:700; gates may skip bgRenderRoomPrimary)\n"
              "                    rooms:", (int) nd);
         if (nd <= 0) MCAT(" (none)");
         for (i = 0; i < nd && i < 64; i++)

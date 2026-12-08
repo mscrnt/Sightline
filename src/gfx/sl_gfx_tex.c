@@ -70,7 +70,7 @@
  * ---------------------------------------------------------------------------
  * WHERE THE FORMAT COMES FROM
  *
- * Notes, consulted first per project rule 7 (root: the goldeneye_docs
+ * Notes, consulted before the decomp (root: the goldeneye_docs
  * clone, notes/GE Documentation):
  *
  *   images text and font/Huffman/huffman compression types.txt
@@ -455,8 +455,8 @@ int sl_tex_decode(const void *src, unsigned srcbytes,
 /* Self-test. Build and run with:
  *     gcc -m32 -std=gnu89 -Wall -DSL_TEX_SELFTEST src/gfx/sl_gfx_tex.c \
  *         -o build/native/sl_tex_selftest && build/native/sl_tex_selftest
- * Every fixture below is SYNTHESIZED in code. No ROM bytes, ever - see
- * project rules, non-negotiable 2.
+ * Every fixture below is SYNTHESIZED in code. No ROM bytes, ever: no
+ * ROM-derived data may be distributed with this repository.
  */
 #ifdef SL_TEX_SELFTEST
 

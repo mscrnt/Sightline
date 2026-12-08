@@ -11,8 +11,8 @@
     PROVIDER - this script locates its mingw32 compiler and puts it on PATH
     for its own child processes, and restores PATH on the way out.
 
-    Objects live in build\win32\ so they can never mix with the ELF objects in
-    build\native\ - the link globs *.o and would happily swallow both.
+    Objects live in build\win32\ or build\win64\ so neither architecture can
+    mix with the other or with ELF objects in build\native\.
 
     Replaces tools/windows/build.sh (retired 2026-09-02). Every measured
     rationale from that script is carried forward in the comments below;
@@ -24,6 +24,11 @@
 .PARAMETER Msys2Root
     Where MSYS2 lives, if it is not in one of the usual places. The
     SL_MSYS2_ROOT environment variable does the same thing.
+
+.PARAMETER Architecture
+    x86 preserves the shipping PE32 build. x64 builds into build\win64 and
+    requires an x86-64 MinGW toolchain and x86-64 SDL2. It is a porting target,
+    not a release package until its runtime and validation gates pass.
 
 .NOTES
     Environment overrides, all optional:
@@ -40,6 +45,7 @@ param(
     [switch]$Clean,
     [switch]$Demo,
     [string]$Msys2Root,
+    [ValidateSet('x86', 'x64')][string]$Architecture = 'x86',
     # A SEPARATE OUTPUT TREE for a diagnostic build, as a single directory name
     # under build\diag. Empty - the default - builds into build\win32 exactly as
     # before, so a run that does not pass this is byte-for-byte the build it was
@@ -64,7 +70,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$OUT  = Join-Path $repo 'build\win32'
+$OUT  = Join-Path $repo $(if ($Architecture -eq 'x64') { 'build\win64' } else { 'build\win32' })
 $SHARED_OUT = $OUT
 
 # THE DIAGNOSTIC OUTPUT TREE, resolved and bounded before anything is written.
@@ -89,7 +95,8 @@ if ($DiagOut -ne '') {
                      "'$resolvedRoot'. Refusing: a diagnostic build may not write outside " +
                      "its own tree.")
     }
-    if ($resolved.Equals(((Resolve-Path -LiteralPath $SHARED_OUT).ProviderPath.TrimEnd('\')),
+    if ((Test-Path -LiteralPath $SHARED_OUT) -and
+        $resolved.Equals(((Resolve-Path -LiteralPath $SHARED_OUT).ProviderPath.TrimEnd('\')),
                          [StringComparison]::OrdinalIgnoreCase)) {
         Write-Error ("build.ps1: -DiagOut resolved to the shared output directory. Refusing: " +
                      "that tree holds the binaries and DLLs earlier measurements are pinned to.")
@@ -147,8 +154,8 @@ function Invoke-ToolCaptureStderr {
     return New-Object PSObject -Property @{ ExitCode = $p.ExitCode; StdErr = $err }
 }
 
-function Find-Mingw32Bin {
-    param([string]$Override)
+function Find-MingwBin {
+    param([string]$Override, [string]$Arch)
     # Probe, never hardcode. A repository file must not carry one developer's
     # install path, so the candidate list is generic and SL_MSYS2_ROOT is the
     # documented escape hatch.
@@ -168,12 +175,14 @@ function Find-Mingw32Bin {
             if ($r) { $roots.Add($r) }
         }
     }
+    $subdir = if ($Arch -eq 'x64') { 'mingw64\bin' } else { 'mingw32\bin' }
+    $driver = if ($Arch -eq 'x64') { 'x86_64-w64-mingw32-gcc.exe' } else { 'i686-w64-mingw32-gcc.exe' }
     foreach ($r in $roots) {
-        $bin = Join-Path $r 'mingw32\bin'
-        if (Test-Path (Join-Path $bin 'i686-w64-mingw32-gcc.exe')) { return $bin }
+        $bin = Join-Path $r $subdir
+        if (Test-Path (Join-Path $bin $driver)) { return $bin }
     }
     if ($explicit) { return $null }
-    $onPath = Get-Command 'i686-w64-mingw32-gcc.exe' -ErrorAction SilentlyContinue
+    $onPath = Get-Command $driver -ErrorAction SilentlyContinue
     if ($null -ne $onPath) { return (Split-Path -Parent $onPath.Source) }
     return $null
 }
@@ -187,15 +196,19 @@ function Sort-Ordinal {
 
 # ------------------------------------------------------------- toolchain ---
 
-$mingwBin = Find-Mingw32Bin -Override $Msys2Root
+$mingwBin = Find-MingwBin -Override $Msys2Root -Arch $Architecture
+$driver = if ($Architecture -eq 'x64') { 'x86_64-w64-mingw32-gcc.exe' } else { 'i686-w64-mingw32-gcc.exe' }
+$targetPrefix = if ($Architecture -eq 'x64') { 'x86_64-*' } else { 'i686-*' }
+$archFlag = if ($Architecture -eq 'x64') { '-m64' } else { '-m32' }
+$peFormat = if ($Architecture -eq 'x64') { 'pe-x86-64' } else { 'pe-i386' }
 if ($null -eq $mingwBin) {
-    Write-Error ("build.ps1: no i686-w64-mingw32-gcc.exe found.`n" +
+    Write-Error ("build.ps1: no $driver found.`n" +
                  "  Run .\tools\windows\setup.ps1 for a full diagnosis, or set`n" +
                  "  SL_MSYS2_ROOT to your MSYS2 installation root.")
     exit 1
 }
 $msysRoot = Split-Path -Parent (Split-Path -Parent $mingwBin)
-$CC       = Join-Path $mingwBin 'i686-w64-mingw32-gcc.exe'
+$CC       = Join-Path $mingwBin $driver
 
 # MEASURED, never assumed: an x86_64 driver silently emits PE32+ and every
 # 32-bit assumption in this tree would then be wrong.
@@ -204,8 +217,8 @@ if ($LASTEXITCODE -ne 0) {
     Write-Error "build.ps1: '$CC -dumpmachine' failed."
     exit 1
 }
-if ($target -notlike 'i686-*') {
-    Write-Error "build.ps1: $CC targets $target, not i686. Refusing."
+if ($target -notlike $targetPrefix) {
+    Write-Error "build.ps1: $CC targets $target, not $Architecture. Refusing."
     exit 1
 }
 
@@ -408,7 +421,7 @@ try {
     # -fno-toplevel-reorder and -fno-common stay for the layout reasons above.
     $OPTFLAGS_NATIVE = @('-O2', '-fno-strict-aliasing')
 
-    $CFLAGS = @('-m32', '-g', '-mno-ms-bitfields', '-std=gnu89',
+    $CFLAGS = @($archFlag, '-g', '-mno-ms-bitfields', '-std=gnu89',
                 '-fno-toplevel-reorder', '-fms-extensions', '-fno-builtin',
                 '-fno-common', '-w', '-msse2', '-mfpmath=sse')
 
@@ -417,7 +430,8 @@ try {
     # the kseg2 window at 0xC0000000 at all; with it the ceiling is 0xfffeffff
     # under WOW64 and the reservation returns the requested base. Measured both
     # ways. -mconsole for the reason in docs/decisions/windows-sdl-main.md.
-    $LDFLAGS = @('-m32', '-no-pie', '-mconsole', '-Wl,--large-address-aware')
+    $LDFLAGS = @($archFlag, '-no-pie', '-mconsole')
+    if ($Architecture -eq 'x86') { $LDFLAGS += '-Wl,--large-address-aware' }
 
     # ------------------------------------------------------------ stamps ---
 
@@ -478,6 +492,9 @@ try {
             # crash.c is excluded, as it is in the Linux native build.
             if ($f.Name -eq 'crash.c') { continue }
             $rel = "$d/$($f.Name)"
+            # Win64 decodes setup records into native slots in prop.c; the
+            # in-place 32-bit swapper is only valid for the Win32 image.
+            if ($Architecture -eq 'x64' -and $rel -eq 'src/native/sl_swap_setup.c') { continue }
             $b   = ($rel -replace '/', '_') -replace '\.c$', ''
             $obj = Join-Path $OUT "$b.o"
             [void]$keep.Add("$b.o")
@@ -520,7 +537,7 @@ try {
                 # the DL interpreter, the measured 87% of the Nintendo frame,
                 # was being built at -O0 through a code path that reading
                 # $CFLAGS alone would never reveal.
-                Invoke-Tool $CC (@('-m32', '-w', '-mno-ms-bitfields',
+                Invoke-Tool $CC (@($archFlag, '-w', '-mno-ms-bitfields',
                                    '-Werror=implicit-function-declaration',
                                    '-msse2', '-mfpmath=sse',
                                    "-I$OUT") + $OPTFLAGS_NATIVE + $SDL_CFLAGS +
@@ -552,9 +569,10 @@ try {
     # modelhit_pool.o must exist BEFORE the harvest link, not after: it defines
     # g_ModelHitEntries, and a harvest without it stubs that symbol out so the
     # real link then sees both the stub and the pool.
-    Invoke-Tool $python @('tools/windows/pe_asm.py', 'tools/native/modelhit_pool.s',
+    Invoke-Tool $python @('tools/windows/pe_asm.py', '--arch', $Architecture,
+                          'tools/native/modelhit_pool.s',
                           "$OUT/modelhit_pool.s") 'pe_asm.py (modelhit_pool)'
-    Invoke-Tool $CC @('-m32', '-c', "$OUT/modelhit_pool.s",
+    Invoke-Tool $CC @($archFlag, '-c', "$OUT/modelhit_pool.s",
                       '-o', "$OUT/modelhit_pool.o") 'assemble modelhit_pool.s'
 
     # ------------------------------------------------------ exe icon ---
@@ -589,7 +607,7 @@ try {
                    ((Get-Item $ico).LastWriteTimeUtc -gt $rt)
     }
     if ($needRes) {
-        Invoke-Tool $windres @('-F', 'pe-i386', "--include-dir=$rcDir",
+        Invoke-Tool $windres @('-F', $peFormat, "--include-dir=$rcDir",
                                '-i', $rc, '-o', $resO) 'windres sightline.rc'
     }
 
@@ -612,7 +630,7 @@ try {
     }
     if ($unres.Count -eq 0 -and $harvest.ExitCode -ne 0) {
         throw ("build.ps1: the harvest link failed but produced no undefined-symbol" +
-               " lines. See build\win32\link1.err.")
+               " lines. See $OUT\link1.err.")
     }
 
     $unresSorted = Sort-Ordinal @($unres)
@@ -620,9 +638,10 @@ try {
 
     Invoke-Tool $python @('tools/native/gen_segments.py', $mapFile,
                           "$OUT/unresolved.txt", "$OUT/segments.elf.s") 'gen_segments.py'
-    Invoke-Tool $python @('tools/windows/pe_asm.py', "$OUT/segments.elf.s",
+    Invoke-Tool $python @('tools/windows/pe_asm.py', '--arch', $Architecture,
+                          "$OUT/segments.elf.s",
                           "$OUT/segments.s") 'pe_asm.py (segments)'
-    Invoke-Tool $CC @('-m32', '-c', "$OUT/segments.s",
+    Invoke-Tool $CC @($archFlag, '-c', "$OUT/segments.s",
                       '-o', "$OUT/segments.o") 'assemble segments.s'
 
     # Two measured hazards, both silent, both handled explicitly here rather
@@ -667,7 +686,7 @@ try {
         [void]$sb.Append("  return 0; }`n")
     }
     Write-TextFileLf (Join-Path $OUT 'stubs.c') ($sb.ToString() -replace "`r`n", "`n")
-    Invoke-Tool $CC @('-m32', '-w', '-c', "$OUT/stubs.c",
+    Invoke-Tool $CC @($archFlag, '-w', '-c', "$OUT/stubs.c",
                       '-o', "$OUT/stubs.o") 'compile stubs.c'
 
     Remove-Item -Force (Join-Path $OUT 'link1.tmp') -ErrorAction SilentlyContinue

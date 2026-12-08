@@ -113,7 +113,9 @@ struct sl_chr_draw {
                                                 body's built-in head is not
                                                 drawn */
     unsigned char fade;                      /* 255; below it, the game's own
-                                                fade of the player's body */
+                                                fade of a character (PropType
+                                                8), on its body, head, held
+                                                weapons and worn hat alike */
     struct sl_door_cut cut;                  /* THE DYNAMIC DOOR: the body is
                                                 cut at this half-space (on) */
     float seat[6];                           /* THE WORN HAT: the per-head
@@ -215,6 +217,15 @@ int sl_chr_derive(const void *asset, const struct sl_chr_tree *tree,
 /* Native side (src/native/sl_chr_asset.c). Is this pointer a record the
  * seam handed out, and still current? */
 int sl_chr_draw_ok(const void *p);
+
+/* Native side (src/native/sl_chr_asset.c). Write one bridge command - the
+ * character, rigid-prop and view-model seams all emit through this - into the
+ * display-list slot `gdl` (a Gfx): w0 = the bridge's magic word, w1 = the
+ * record's FULL host address. Gfx.words.w1 is uintptr_t, and the rings are
+ * statics, which sit above 4 GB in the fixed-base Win64 image; the renderer
+ * reads the whole word as the operand and the seam's validator compares the
+ * whole pointer, so a 32-bit store here refuses every bridge draw on Win64. */
+void sl_asset_bridge_emit(void *gdl, unsigned w0, const void *record);
 
 /* =========================================================================
  * THE STAGE'S RIGID PROPS (#71) - a prop model (P<item>Z: a mainframe, a
@@ -589,6 +600,145 @@ int sl_door_cut_of(int door_type, const float box[6], struct sl_door_cut *out);
 #define SL_DOOR_MAX_VERTS           8192
 #define SL_DOOR_MAX_INDICES         16384
 int sl_door_item_fits(const void *asset);
+
+/* =========================================================================
+ * THE STUCK ITEM'S LIFT - a thrown object the game stuck to a prop whose
+ * model an item stands in for, drawn on the item's surface.
+ *
+ * THE GAME'S PLACEMENT. A thrown object that sticks (a remote mine, plastique,
+ * a bug) is placed by sub_GAME_7F0439B8 (propobj.c): its up axis turned to the
+ * hit normal and its model's bbox ymin laid on the hit point, so the model
+ * point (0, ymin, 0) IS the contact. objEmbed then parents it to the prop it
+ * hit, and every frame its matrix is that prop's node matrix times the fixed
+ * embedment (sub_GAME_7F0442DC). The hit is propobjFindHit against the prop
+ * model's own triangles, so under the game's own lists it sits flush by
+ * construction. objEmbed after sub_GAME_7F0439B8 at propobj.c's sticky
+ * projectile stop is the only call of objEmbed in src/game
+ * (grep -rn "objEmbed(" src/game/).
+ *
+ * THE GAP. An item's surface is the remaster's, not the cartridge's: inside
+ * the same box its facets stand off the original ones by a few units and turn
+ * by a few degrees (measured on Facility's gas tank: +2.26 units in front of
+ * the original facet at a stuck mine, turned 10.5 degrees), so the stuck
+ * object is drawn partly inside the item.
+ *
+ * THE LIFT. When the child is a thrown object (type 8) with
+ * RUNTIMEBITFLAG_EMBEDDED, its parent is ELIGIBLE, and the child itself draws
+ * the game's own lists: a ray from
+ * the contact point along the child's up axis, both in eye space, is cast
+ * against the item's triangles through the same joint matrix the renderer
+ * draws it with (sl_prop_lift). The nearest hit, in front or behind, within
+ * the child's own size and on a face within 60 degrees of the axis, is the
+ * lift; no hit is no lift.
+ *
+ * THE TURN. The face that ray meets is turned against the original by the
+ * same few degrees, so a lift alone leaves the child's base crossing it -
+ * one side of the rim inside the item, the other standing off. The child is
+ * therefore also turned, about its contact point, by the shortest arc that
+ * carries its up axis onto that face's normal (sl_prop_lift_turn): its base
+ * plane, which the game laid on the original facet through the contact,
+ * then lies in the item's face, and nothing turns about the face's normal,
+ * so the child keeps its twist. The normal is the hit triangle's own, in eye
+ * space through the joint matrix the item is drawn with, turned to the
+ * child's side. Where faces as near as the hit (SL_LIFT_TIE) disagree - a
+ * ray through an edge or a corner between faces turned apart by more than
+ * SL_LIFT_AGREE_COS - the face is undecided and the child is lifted without
+ * a turn; where they lie on both sides of the contact the side is undecided
+ * and there is no lift. A turn under SL_LIFT_MIN_TURN_COS is not drawn.
+ * Every drawn point p of the child's lists becomes
+ *
+ *   p' = (p - at) R + at + t * up      (eye space, row vectors)
+ *
+ * which keeps the contact on the face and puts the base in its plane.
+ *
+ * ELIGIBLE. The parent's own seam, in a drawing walk (not a sorting one) of
+ * THIS frame (sl_gfx_dl_frame), chose a one-joint item for it, undestroyed,
+ * and some drawing walk of this frame has emitted that item - this walk, or
+ * an earlier one (the opaque walk, for a child drawn again in the translucent
+ * walk). The seam records per parent the frame, the item and whether it was
+ * shown; a parent culled or not visited this frame, destroyed, no longer
+ * replaced, or whose item no walk of this frame has emitted yet (a
+ * translucent-only item seen from the opaque walk, an item with no pass)
+ * gives no lift. The child is drawn inside its parent's object render, after
+ * the parent's seam (propobj.c, the child loop after subdraw), so the
+ * parent's record is at most one walk old.
+ *
+ *   w0 = 0x02 'S' 'E' 4..12    SL_LIFT_DL_W0 | k: w1 = R's element k-4
+ *                               (row-major, row-vector form) as float bits;
+ *                               present only for a turned lift, before 1..3
+ *   w0 = 0x02 'S' 'E' 1..3     w1 = component k-1 of T = at + t*up - at R
+ *                               (t*up without a turn) as float bits; k 3
+ *                               opens the lift
+ *   w0 = 0x02 'S' 'E' 0         closes it (the seam's prop end)
+ *
+ * The open is written by the child's own prop begin and the close by its own
+ * prop end, which propobj.c calls in the same object render around the
+ * child's subdraw with no return between: the bracket holds exactly the
+ * child's own lists, not its impacts or its own children, and a child the
+ * walk skips writes neither. The renderer applies p R + T to every vertex the
+ * G_VTX loads put in eye space between the two, before depth and fog, and
+ * turns the normals it lights them with by R; nothing else. A lift never
+ * spans walks (reset at each walk's start); an open with a non-finite or
+ * oversized vector, or with some but not all of R's words, or an R that is
+ * not a rotation (SL_LIFT_ORTHO_TOL), is ignored; the close always restores,
+ * and spends every pending vector and turn word, so a bracket cut short
+ * and closed leaves nothing for the next open.
+ * The seam writes a lift only where the frame's display list has room for
+ * it and SL_LIFT_DL_RESERVE commands besides. Everything is in the display
+ * list: nothing is
+ * kept between frames, so a moving or turning parent, the camera and the
+ * presentation are read afresh at every draw.
+ *
+ * RENDER ONLY. The child's position, matrix, collision, hit tests, detonation
+ * and every game field are untouched; ORIGINAL and COMMUNITY HD draw no item,
+ * so they never lift. Limits: the base is put in the face's PLANE - a child
+ * wider than the face it lands on, or on a curved part of an item, still
+ * crosses the neighbouring faces; a generated texture (G_TEXTURE_GEN) on the
+ * child is generated from its unturned normal; the game's bullet-impact
+ * decals on the child are drawn after the lift closes, at the game's place;
+ * an item of more than one joint (a parted door, a vehicle), an item of
+ * more than SL_LIFT_MAX_TRIS triangles, a destroyed parent and a child that
+ * is itself drawn from an item get no lift. SL_PROP_LIFT=0 takes it away;
+ * SL_PROP_LIFT_TURN=0 draws the lift without its turn (both developer
+ * diagnostics, not settings).
+ * SL_PROP_LIFT_DBG=<frame> is a read-only developer witness: at that
+ * sl_gfx_dl_frame it prints each replaced prop's model file, map, game matrix
+ * and the camera's view-to-world, and at every frame each stuck child's ray,
+ * lift and turn - what an offline check needs to repeat sl_prop_lift on a
+ * real item. */
+#define SL_LIFT_DL_W0               0x02534500u   /* 0x02 'S' 'E' k */
+#define SL_LIFT_DL_W0_MASK          0xFFFFFF00u
+#define SL_LIFT_W_LAST              12u           /* k 0..12 are the lift's */
+#define SL_LIFT_MAX_TRIS            16384
+#define SL_LIFT_MAX_EYE             4096.0f       /* the renderer refuses past this */
+#define SL_LIFT_TIE                 0.01f         /* eye units: faces as near as the hit */
+#define SL_LIFT_AGREE_COS           0.99939083    /* cos 2 degrees: tied faces agree */
+#define SL_LIFT_MIN_TURN_COS        0.99999962    /* cos 0.05 degrees: no turn below */
+#define SL_LIFT_ORTHO_TOL           1e-3f         /* the renderer's test that R turns */
+#define SL_LIFT_DL_RESERVE          256           /* display-list commands kept free */
+/* The lift along `up` (eye space, unit length) from `at` (eye space) to the
+ * item's surface, the item riding `game` through `map` as the renderer draws
+ * it, and the face it lands on. 1: *t (eye units, positive along `up`) for
+ * the nearest hit within |t| <= limit on a face within 60 degrees of the
+ * axis, and nrm (if not NULL) that face's unit normal in eye space on up's
+ * side. 2: *t as for 1, but faces as near disagree on the normal (nrm 0).
+ * 0 and *t = 0: no hit, as near on both sides, a map of more than one joint,
+ * a malformed item or one over SL_LIFT_MAX_TRIS. Meshes gated by switches or
+ * kept for an alternate state are not tested. Renderer side, pure; bounded
+ * by twice the item's triangles. */
+int sl_prop_lift(const void *asset, const struct sl_chr_map *map,
+                 const float (*game)[16], int game_count,
+                 const float at[3], const float up[3], float limit, float *t,
+                 float nrm[3]);
+/* The shortest-arc turn carrying `up` onto `nrm` (eye space, unit, within
+ * 60 degrees), row-vector form: up * r = nrm. 1 and r; 0 and the identity
+ * for a turn under SL_LIFT_MIN_TURN_COS or inputs out of range. Pure. */
+int sl_prop_lift_turn(const float up[3], const float nrm[3], float r[9]);
+/* The frames the renderer has been handed (sl_gfx_frame_dl calls, a witness
+ * or presentation re-walk not counted, a headless run counted): constant
+ * while the game builds one frame's lists, so the seam's frame identity for
+ * a parent's eligibility (src/native/sl_chr_asset.c). */
+unsigned sl_gfx_dl_frame(void);
 
 /* =========================================================================
  * THE FIRST-PERSON VIEW MODEL (#70) - the player's weapon and the hand that

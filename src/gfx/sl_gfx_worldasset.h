@@ -64,7 +64,7 @@
  * quietly make a session look mixed. The normal launch never sets it.
  *
  * THE RUNTIME FORMAT ("SLWA"). The tree links no model loader and none is
- * added (project rules: no dependency without asking) - and the runtime does
+ * added (no dependency is added without asking) - and the runtime does
  * not parse the private source container either. A preparation tool converts
  * the user's own source, once, outside the engine, into this trivially parsed
  * Sightline-owned form, and the runtime reads only this. Little-endian

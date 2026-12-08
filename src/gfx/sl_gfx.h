@@ -55,6 +55,8 @@ int  sl_gfx_active(void);             /* 1 when a real window is up */
  *                    before the first extra frame, else a re-walk
  *   backbuffer_hash  diagnostic: FNV-1a of the back buffer (a full read-back) */
 int  sl_gfx_pres_ready(void);
+/* A wheel refresh can re-walk the current frame without a camera pair. */
+int  sl_gfx_wheel_pres_ready(void);
 void sl_gfx_present_extra(double alpha, int interp, unsigned *hash);
 void sl_gfx_restore_regular(void);
 unsigned sl_gfx_backbuffer_hash(void);

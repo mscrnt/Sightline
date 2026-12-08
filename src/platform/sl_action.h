@@ -104,6 +104,22 @@ enum sl_action {
      * key is a STORED identity and renaming it would silently discard a
      * player's own binding. The label they read did change. */
     SL_ACT_PRESENTATION_CYCLE,
+    /* THE WEAPON WHEEL's own control. Appended last, so no published bit
+     * moves. Like the presentation cycle it is NOT a gameplay semantic and
+     * the game never reads it: it is consumed in sl_input.c, which opens the
+     * ring while a source of this row is held (HOLD) or on its press edge
+     * (TOGGLE). It lives in the registry rather than as a hard-wired button
+     * so that it is re-bindable, labelled by the same tables every other
+     * control is, and - the reason that matters most here - so that the
+     * conflict policy owns the button: nothing else can be bound to whatever
+     * opens the ring, and binding something else to it takes it away
+     * cleanly instead of two features fighting over one press.
+     *
+     * The whole feature is still behind the WEAPON WHEEL setting. With that
+     * off this row is evaluated like any other and nothing consumes it, so
+     * its default source does exactly what it did before the ring existed:
+     * nothing. */
+    SL_ACT_WEAPON_WHEEL,
     SL_ACT_COUNT
 };
 
@@ -132,6 +148,20 @@ typedef struct {
     int       wheel_down;         /* notches this poll, >= 0                 */
     int       wheel_ctx;          /* enum sl_wheel_ctx                       */
     void     *pad;                /* SDL_GameController*, or NULL            */
+    /* Pad buttons this poll reads as UP whatever the device says: bit
+     * (1u << SDL_GameControllerButton). 0 - what a zeroed snapshot holds -
+     * masks nothing. The weapon wheel sets the right-stick click here once
+     * the open ring has consumed a press of it, until that press is released,
+     * so the click can neither leak a level nor raise an edge for whatever
+     * action it is also bound to (sl_input.c g_wheel_r3_mask). */
+    unsigned  pad_ignore;
+    /* Pad axes this poll reads as at rest whatever the device says: bit
+     * (1u << SDL_GameControllerAxis). 0 masks nothing. The weapon wheel sets
+     * a trigger here once the open ring has consumed a pull of it, until the
+     * trigger is let back past its release threshold, so a pull that stepped
+     * the ring can neither leak a level nor raise an edge for FIRE, AIM or
+     * anything else bound to it (sl_input.c g_wheel_trig_mask). */
+    unsigned  pad_axis_ignore;
 } sl_action_devices;
 
 typedef struct {

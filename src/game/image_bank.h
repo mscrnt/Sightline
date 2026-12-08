@@ -25,10 +25,16 @@ extern struct sImageTableEntry *flareimage5;
 extern u8* img_curpos;
 extern s32 img_bitcount;
 extern s32 *pGlobalimagetable;
-extern s32 globalbank_rdram_offset;
+/* the segment-2 base of the global image bank, a host address as a number
+ * (SL_HOST_ADDR, PR/ultratypes.h) */
+extern SL_HOST_ADDR globalbank_rdram_offset;
 
 void texReset(void);
 u32 texReadBits(s32 bitCount);
+#ifdef _WIN64
+void texSetBitstring(u8 *pos);
+#else
 void texSetBitstring(s32 pos);
+#endif
 
 #endif

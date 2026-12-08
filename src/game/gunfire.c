@@ -29,6 +29,13 @@
 #include "textrelated.h"
 #include "chrai.h"
 #include "model.h"
+#include "dyn.h"
+#include "language.h"
+#ifdef _WIN64
+#define SL_HAND_MODEL(hand) (&(hand)->native_weapon_model)
+#else
+#define SL_HAND_MODEL(hand) ((Model *)&(hand)->field_B68)
+#endif
 #include "options.h"
 #include "mpmenu.h"
 #include "joy.h"
@@ -618,11 +625,15 @@ void gunUpdateAndFire(GUNHAND handnum)
                 osSyncPrintf("Increase GUNSAVESIZE to %d!!! ", mdlhdr->numRecords);
         }
 #endif
-        model = (Model *) (&hand->field_B68);
+        model = SL_HAND_MODEL(hand);
 
         if (mdlhdr->Switches);
 
+#ifdef _WIN64
+        modelInit(model, mdlhdr, (u32 *) hand->native_weapon_modeldatas);
+#else
         modelInit(model, mdlhdr, (s32 *) (&hand->modeldatas));
+#endif
         sub_GAME_7F05E978(model, 1);
         sub_GAME_7F05EA94(model, hand->field_87E);
         node = mdlhdr->Switches[1];
@@ -631,7 +642,11 @@ void gunUpdateAndFire(GUNHAND handnum)
         {
             if (&node->Data->Switch);
 
+#ifdef _WIN64
+            flashvisptr = (s32 *)&hand->native_weapon_modeldatas[node->Data->Switch.RwDataIndex];
+#else
             flashvisptr = ((s32 *) (&hand->modeldatas)) + node->Data->Switch.RwDataIndex;
+#endif
         }
 
         if (mdlhdr->Switches[3] != NULL)
@@ -640,6 +655,11 @@ void gunUpdateAndFire(GUNHAND handnum)
         }
 
         hand->mtxlist = rwmtx;
+#ifdef _WIN64
+        /* In the cartridge layout mtxlist overlays Model.render_pos. The
+         * separate Win64 model needs that link explicitly. */
+        model->render_pos = (RenderPosView *)rwmtx;
+#endif
 
         if ((bondwalkItemCheckBitflags(item, WEAPONSTATBITFLAG_MIRROR_DUAL) != 0) && (handnum == GUNLEFT))
         {
@@ -1514,6 +1534,7 @@ void gunAdvanceBeamTimer(BeamRecord* beam)
  * the same order. That is what identifies the viewmodel inside an F8 record. */
 static void sl_gun_probe(const Gfx *from, const Gfx *to, s32 hands_drawn)
 {
+    extern char *getenv(const char *);
     extern int fprintf(void *, const char *, ...);
     extern void *stderr;
     extern unsigned sl_frames_completed(void);
@@ -1584,11 +1605,11 @@ void gunRenderFirstPersonGunModels(Gfx **gdlptr)
  
         gSPPerspNormalize(gdl++, matrix_4x4_calc_depth_scale(0.0f, 300.0f));
  
-        if ((*(Model *)&handptr->field_B68).obj->numSwitches >= 0x11 && (*(Model *)&handptr->field_B68).obj->Switches[16] != NULL)
+        if (SL_HAND_MODEL(handptr)->obj->numSwitches >= 0x11 && SL_HAND_MODEL(handptr)->obj->Switches[16] != NULL)
         {
             union ModelRwData *rwdata;
-            model = (Model *)&handptr->field_B68;
-            rwdata = modelGetNodeRwData(model, (*(Model *)&handptr->field_B68).obj->Switches[17]);
+            model = SL_HAND_MODEL(handptr);
+            rwdata = modelGetNodeRwData(model, SL_HAND_MODEL(handptr)->obj->Switches[17]);
  
             if (rwdata != NULL) 
             {
@@ -1598,11 +1619,11 @@ void gunRenderFirstPersonGunModels(Gfx **gdlptr)
             if (item == ITEM_ROCKETLAUNCH) 
             {
                 save_img_index_to_obj_ani_slot(&g_UnknownAnimController, crosshairimage);
-                gdl = process_monitor_animation_microcode(model, (*(Model *)&handptr->field_B68).obj->Switches[16], &g_UnknownAnimController, gdl, 0, 4);
+                gdl = process_monitor_animation_microcode(model, SL_HAND_MODEL(handptr)->obj->Switches[16], &g_UnknownAnimController, gdl, 0, 4);
             } 
             else 
             {
-                gdl = process_monitor_animation_microcode(model, (*(Model *)&handptr->field_B68).obj->Switches[16], &g_TaserAnimController, gdl, 0, 1);
+                gdl = process_monitor_animation_microcode(model, SL_HAND_MODEL(handptr)->obj->Switches[16], &g_TaserAnimController, gdl, 0, 1);
             }
         }
  
@@ -1649,10 +1670,10 @@ void gunRenderFirstPersonGunModels(Gfx **gdlptr)
          * (src/sl_chr_asset.h). Render-only; the walk below is unchanged. */
         {
             extern void sl_vm_asset_begin(int hand, void *model, ModelRenderData *mr);
-            sl_vm_asset_begin(handnum, &handptr->field_B68, &renderdata);
+            sl_vm_asset_begin(handnum, SL_HAND_MODEL(handptr), &renderdata);
         }
 #endif
-        subdraw(&renderdata, (Model *)&handptr->field_B68);
+        subdraw(&renderdata, SL_HAND_MODEL(handptr));
 #ifndef __sgi
         {
             extern void sl_vm_asset_end(void);
@@ -1666,7 +1687,7 @@ void gunRenderFirstPersonGunModels(Gfx **gdlptr)
             gSPClearGeometryMode(gdl++, G_CULL_BOTH);
         }
  
-        bondviewTransformManyPosToViewMatrix((*(Model *)&handptr->field_B68).render_pos, (*(Model *)&handptr->field_B68).obj->numMatrices);
+        bondviewTransformManyPosToViewMatrix(SL_HAND_MODEL(handptr)->render_pos, SL_HAND_MODEL(handptr)->obj->numMatrices);
         matrix_4x4_7F058C88();
  
         gSPPerspNormalize(gdl++, viGetPerspNorm());
@@ -1691,8 +1712,13 @@ Gfx *set_enviro_fog_for_items_in_solo_watch_menu(Gfx *gdl, ITEM_IDS itemid, Mtxf
 #else
     ModelRenderData renderdata = sl_gun_renderdata_template;    /* B-028 */
 #endif
+#ifdef _WIN64
+    Model model;
+    union ModelRwData **spb8;
+#else
     ModelHeader model;
     u8 spb8[0x80];
+#endif
     s32 padb4;
     Mtxf sp74;
     Mtxf *matrices;
@@ -1735,7 +1761,31 @@ Gfx *set_enviro_fog_for_items_in_solo_watch_menu(Gfx *gdl, ITEM_IDS itemid, Mtxf
     i = 0;
     ((Model *) &model)->render_pos = matrices;
     modelCalculateRwDataLen(bodymodel);
-    modelInit((Model *) &model, bodymodel, spb8);
+#ifdef _WIN64
+    spb8 = dynAllocate(bodymodel->numRecords * sizeof(*spb8));
+#endif
+    modelInit((Model *) &model, bodymodel, (u32 *)spb8);
+#ifdef _WIN64
+    /* RE-ASSIGNED AFTER modelInit, which clears render_pos on a 64-bit build
+     * (model.c:6401) because the cartridge's union overlay that keeps mtxlist
+     * and render_pos in step does not exist there. The assignment above is
+     * therefore discarded on this target, and modelFindNodeMtx then returns
+     * &((RenderPosView *) NULL)[0] - address zero - for matrix index 0, which
+     * matrix_4x4_rotate_vector reads: an access violation at address 0
+     * whenever the item in the right hand carries a MODELNODE_OPCODE_BSP
+     * node, since only those reach modelUpdateReorderRelations
+     * (model.c:2247). Measured from a 64-bit crash dump 2026-12-01 -
+     * render_pos NULL with obj, datas and scale all correctly initialised,
+     * which is modelInit having run after the assignment.
+     *
+     * The other two Models built this way in this file already assign AFTER
+     * modelInit (:2031 and :5731) and need nothing; this is the one site in
+     * src/ that assigns before it (searched tree-wide for `render_pos =`
+     * against every modelInit / animInit call site). Kept as a second write
+     * rather than a move so the matching build's instruction sequence is
+     * untouched. */
+    ((Model *) &model)->render_pos = matrices;
+#endif
     sub_GAME_7F05E978((Model *) &model, 0);
     sub_GAME_7F05EA94((Model *) &model, 1);
 
@@ -1792,9 +1842,9 @@ Gfx *set_enviro_fog_for_items_in_solo_watch_menu(Gfx *gdl, ITEM_IDS itemid, Mtxf
     {
         for (j = 0; j != 20; j += 4)
         {
-            if ((*((ModelNode **) ((((u8 *) bodymodel->Switches) + j) + 0x48))) != NULL)
+            if (bodymodel->Switches[18 + j / 4] != NULL)
             {
-                rwdata = modelGetNodeRwData((Model *) &model, *((ModelNode **) ((((u8 *) bodymodel->Switches) + j) + 0x48)));
+                rwdata = modelGetNodeRwData((Model *) &model, bodymodel->Switches[18 + j / 4]);
 
                 if (rwdata != NULL)
                 {
@@ -1802,9 +1852,9 @@ Gfx *set_enviro_fog_for_items_in_solo_watch_menu(Gfx *gdl, ITEM_IDS itemid, Mtxf
                 }
             }
 
-            if ((*((ModelNode **) ((((u8 *) bodymodel->Switches) + j) + 0x5c))) != NULL)
+            if (bodymodel->Switches[23 + j / 4] != NULL)
             {
-                rwdata = modelGetNodeRwData((Model *) &model, *((ModelNode **) ((((u8 *) bodymodel->Switches) + j) + 0x5c)));
+                rwdata = modelGetNodeRwData((Model *) &model, bodymodel->Switches[23 + j / 4]);
 
                 if (rwdata != NULL)
                 {
@@ -1922,12 +1972,20 @@ void sub_GAME_7F06351C(struct coord3d* arg0, Mtxf* arg1, Mtxf* arg2, Mtxf* arg3,
 Gfx* watchRenderController(Gfx* gdl, Mtxf* basemtx, s32 envcolour, bool animatebuttons, WatchContButtonPositions* buttonpositions, s8* contpadnum)
 {
     ModelRenderData renderdata;
+#ifdef _WIN64
+    Model modelstack;
+#else
     struct ModelHeader modelstack;
+#endif
     s32 i;
     s32 j;
     s32 offset;
     f32 angle;
+#ifdef _WIN64
+    union ModelRwData **rwdata;
+#else
     u32 rwdata[26];
+#endif
     u32 pad2;
     Mtxf sp41c;
     Mtxf sp3dc;
@@ -1984,10 +2042,13 @@ Gfx* watchRenderController(Gfx* gdl, Mtxf* basemtx, s32 envcolour, bool animateb
     objheader = g_CurrentPlayer->copy_of_body_obj_header;
     matrices = dynAllocate(objheader->numMatrices * (sizeof(Mtxf)));
     modelCalculateRwDataLen(objheader);
+#ifdef _WIN64
+    rwdata = dynAllocate(objheader->numRecords * sizeof(*rwdata));
+#endif
 
     if (objheader);
 
-    modelInit(&modelstack, objheader, rwdata);
+    modelInit((Model *)&modelstack, objheader, (u32 *)rwdata);
     modelstack.render_pos = (RenderPosView*) matrices;
     matrix_4x4_copy(basemtx, &matrices[0]);
     
@@ -2034,7 +2095,7 @@ Gfx* watchRenderController(Gfx* gdl, Mtxf* basemtx, s32 envcolour, bool animateb
 
     for (i = 0; i < objheader->numMatrices; i++)
     {
-        matrix_4x4_copy((u32)modelstack.render_pos + i * sizeof(Mtxf), &sp41c);
+        matrix_4x4_copy(&modelstack.render_pos[i].pos, &sp41c);
         matrix_4x4_f32_to_s32(&sp41c, &modelstack.render_pos[i]);
     }
 
@@ -2269,7 +2330,7 @@ Gfx* watchRenderController(Gfx* gdl, Mtxf* basemtx, s32 envcolour, bool animateb
 
         for (i = 0; i < objheader->numMatrices; i++)
         {
-            matrix_4x4_copy((u32)modelstack.render_pos + i * sizeof(Mtxf), &sp41c);
+            matrix_4x4_copy(&modelstack.render_pos[i].pos, &sp41c);
             matrix_4x4_f32_to_s32(&sp41c, &modelstack.render_pos[i]);
         }
 
@@ -2666,7 +2727,7 @@ void gunTickHandState(enum GUNHAND hand, s32 triggerOn)
     struct PropRecord *temp_v0_8;
     Weapon1PTransformKeyframe *sp74;
     f32 temp_f0_2;
-    u32 var_a0_2;
+    SL_HOST_UADDR var_a0_2;
     f32 temp_v1_9;
     struct hand *temp_v1_5;
     f32 un_f32_num = 0.0f;
@@ -2722,7 +2783,7 @@ void gunTickHandState(enum GUNHAND hand, s32 triggerOn)
     Weapon1PTransformKeyframe *sp74;
     struct PropRecord *temp_v0_8;
     f32 temp_f0_2;
-    u32 var_a0_2;
+    SL_HOST_UADDR var_a0_2;
     f32 temp_v1_9;
     struct hand *temp_v1_5;
     f32 un_f32_num = 0.0f;
@@ -2777,7 +2838,7 @@ void gunTickHandState(enum GUNHAND hand, s32 triggerOn)
     Weapon1PTransformKeyframe *sp74;
     struct PropRecord *temp_v0_8;
     f32 temp_f0_2;
-    u32 var_a0_2;
+    SL_HOST_UADDR var_a0_2;
     f32 temp_v1_9;
     struct hand *temp_v1_5;
     f32 un_f32_num = 0.0f;
@@ -3224,10 +3285,10 @@ void gunTickHandState(enum GUNHAND hand, s32 triggerOn)
                             sndDeactivate(handptr->audioHandle);
                         }
 
-                        if (((struct ALSoundState *)handptr->field_A48 != 0)
-                            && (sndGetPlayingState((struct ALSoundState *) handptr->field_A48) != 0))
+                        if ((handptr->field_A48 != NULL)
+                            && (sndGetPlayingState(handptr->field_A48) != 0))
                         {
-                            sndDeactivate((struct ALSoundState *) handptr->field_A48);
+                            sndDeactivate(handptr->field_A48);
                         }
 
                         if (bondwalkItemGetSound(var_s1) != 0)
@@ -3236,9 +3297,9 @@ void gunTickHandState(enum GUNHAND hand, s32 triggerOn)
                             {
                                 sndPlaySfx((struct ALBankAlt_s *) g_musicSfxBufferPtr, bondwalkItemGetSound(var_s1), (struct ALSoundState *) &handptr->audioHandle);
                             }
-                            else if ((struct ALSoundState *)handptr->field_A48 == 0)
+                            else if (handptr->field_A48 == NULL)
                             {
-                                sndPlaySfx((struct ALBankAlt_s *) g_musicSfxBufferPtr, bondwalkItemGetSound(var_s1), (struct ALSoundState *) &handptr->field_A48);
+                                sndPlaySfx((struct ALBankAlt_s *) g_musicSfxBufferPtr, bondwalkItemGetSound(var_s1), (ALSoundState *) &handptr->field_A48);
                             }
 
                             handptr->field_A50 = g_GlobalTimer;
@@ -3995,6 +4056,12 @@ void gunTickHandState(enum GUNHAND hand, s32 triggerOn)
             }
         }
 
+        /* var_a0_2 carries a HOST ADDRESS - one of gun.c's two knife-slash
+         * keyframe tables - which gunSample1PTransform then dereferences, so
+         * its type is SL_HOST_UADDR: the decomp's u32 on the cartridge,
+         * uintptr_t natively. The tables are statics, and the Win64 image has
+         * no DYNAMIC_BASE under a 0x140000000 base, so they always sit above
+         * 4 GB there and a u32 would keep only an unmapped low half. */
         if ((handptr->weapon_action_state == GUN_ANIM_STATE_KNIFE_SLASH1_BEGIN)
             || (handptr->weapon_action_state == GUN_ANIM_STATE_KNIFE_SLASH1_STRIKE)
             || (handptr->weapon_action_state == GUN_ANIM_STATE_KNIFE_SLASH1_RECOVER))
@@ -5036,19 +5103,12 @@ CasingRecord* casingCreate(ModelFileHeader* header, Mtxf* mtx)
 #endif
 
 
-#if VERSION_EU
-#define THROWMTX_OFFSET      0xAD0
-#define THROWPOS_OFFSET      0xB00
-#define THROWPOS_PREV_OFFSET 0xB40
-#else
-#define THROWMTX_OFFSET      0xAD8
-#define THROWPOS_OFFSET      0xB08
-#define THROWPOS_PREV_OFFSET 0xB48
-#endif
- 
-#define THROWMTX     ((Mtxf *) ((u8 *) g_CurrentPlayer + handoffset + THROWMTX_OFFSET))
-#define THROWPOS(k)  (((f32 *) ((u8 *) g_CurrentPlayer + handoffset + THROWPOS_OFFSET))[k])
-#define THROWPREV(k) (((f32 *) ((u8 *) g_CurrentPlayer + handoffset + THROWPOS_PREV_OFFSET))[k])
+/* These names preserve the original hand matrices on Win32 and follow the
+ * wider player/hand layout on Win64. The old offsets pointed into unrelated
+ * fields after pointers in struct player and struct hand grew to 64 bits. */
+#define THROWMTX     (&g_CurrentPlayer->hands[handnum].throw_item_pos_related)
+#define THROWPOS(k)  (g_CurrentPlayer->hands[handnum].throw_item_pos_related.m[3][(k)])
+#define THROWPREV(k) (g_CurrentPlayer->hands[handnum].throw_item_pos_related_prev.m[3][(k)])
  
 extern const f32 g_CasingSwitchScale;
 extern const f32 g_PistolCasingHorizontalSpeed;
@@ -6086,9 +6146,17 @@ Gfx *generate_ammo_total_microcode(Gfx *gdl)
     s32 rightx;
     s32 reserveammo;
     s32 magammo;
+#ifdef __sgi
     u32 imageoffset_r;
+#else
+    uintptr_t imageoffset_r;   /* segment-2 offset, then the host address: image_bank.h */
+#endif
     s32 textwidth_r;
+#ifdef __sgi
     u32 imageoffset_l;
+#else
+    uintptr_t imageoffset_l;
+#endif
     s32 textwidth_l;
 
     if (g_CurrentPlayer->gunammooff == 0)
@@ -6262,7 +6330,11 @@ Gfx *gunDrawWatchAmmoDisplay(Gfx *gdl)
     s32 ammotype;
     s32 reserveammo;
     s32 magammo;
+#ifdef __sgi
     u32 imageoffset;
+#else
+    uintptr_t imageoffset;     /* segment-2 offset, then the host address: image_bank.h */
+#endif
     s32 textwidth;
     s32 pad;
 
@@ -6355,9 +6427,9 @@ void gunSetSightVisible(s32 reason, bool visible)
 }
 
 
-void gunDrawSight(s32 *gdl) {
+void gunDrawSight(Gfx **gdl) {
 
-    s32 sp54;
+    Gfx *sp54;
     f32 xypos[2];
     f32 halfedxy[2];
 

@@ -10,6 +10,10 @@ Results are keyed to the CONTENT of a recording - input stream, cartridge
 snapshot and baseline trace. A level that has passed is skipped until one of
 those changes, so adding levels costs only the new levels, and re-recording
 one invalidates exactly that one. Re-running a finished set is free.
+
+The release ledger requires campaign and observation replays. Seven explicitly
+listed Facility investigation captures are retained as diagnostics and shown
+separately; --strict still audits all recordings.
 """
 
 from __future__ import annotations
@@ -38,6 +42,28 @@ PY_ = sys.executable
 #: and at 77 of them it would add ~10 hours to every gate.
 def is_observation(level: str) -> bool:
     return "-sweep-" in level
+
+
+# These live Facility captures were made to investigate specific rendering
+# questions. They are preserved as diagnostic evidence, but are not campaign
+# or observation replays. Keep the list explicit: a new recording must fail
+# the release ledger until it is gated or deliberately classified.
+DIAGNOSTIC_LEVELS = frozenset({
+    "facility-pane-debug", "facility-pane", "facility-pane-close",
+    "facility-props", "facility-tank-visibility", "facility-gas",
+    "facility-props2",
+})
+
+
+def required_runs(level: str, campaign_runs: int, sweep_runs: int) -> int:
+    return sweep_runs if is_observation(level) else campaign_runs
+
+
+def is_current(level: str, record: dict | None, campaign_runs: int,
+               sweep_runs: int) -> bool:
+    return bool(record and record.get("fingerprint") == fingerprint(level)
+                and record.get("runs", 0) >= required_runs(
+                    level, campaign_runs, sweep_runs))
 
 
 def _sha1(p: Path) -> str:
@@ -160,6 +186,8 @@ def main() -> int:
     ap.add_argument("--status", action="store_true", help="report and exit")
     ap.add_argument("--strict", action="store_true",
                     help="with --status, exit non-zero if any level is ungated")
+    ap.add_argument("--strict-release", action="store_true",
+                    help="with --status, require campaign and observation replays; report diagnostic captures separately")
     a = ap.parse_args()
 
     ledger = load_ledger()
@@ -179,21 +207,30 @@ def main() -> int:
             rec = ledger.get(lvl)
             state = "not gated"
             if rec:
-                state = ("passed" if rec.get("fingerprint") == fingerprint(lvl)
-                         else "STALE - recording changed since")
+                state = ("passed" if is_current(lvl, rec, a.runs, a.sweep_runs)
+                         else "STALE - recording changed or too few runs")
             print(f"{lvl:12} {rec.get('runs', '-') if rec else '-':>4}  {state}")
         ungated = [l for l in levels
-                   if ledger.get(l, {}).get("fingerprint") != fingerprint(l)]
-        parity = [l for l in levels if not is_observation(l)]
+                   if not is_current(l, ledger.get(l), a.runs, a.sweep_runs)]
+        parity = [l for l in levels
+                  if not is_observation(l) and l not in DIAGNOSTIC_LEVELS]
         obs = [l for l in levels if is_observation(l)]
+        diagnostics = [l for l in levels if l in DIAGNOSTIC_LEVELS]
         par_ok = len([l for l in parity if l not in ungated])
         obs_ok = len([l for l in obs if l not in ungated])
         print(f"\nPhase 0 parity: {par_ok}/{len(parity)} campaign levels passing")
         if obs:
             print(f"observation sweeps: {obs_ok}/{len(obs)} passing "
                   f"(reference data, not part of the criterion)")
-        if ungated and a.strict:
-            print("\nungated: " + ", ".join(ungated), file=sys.stderr)
+        if diagnostics:
+            diag_ok = len([l for l in diagnostics if l not in ungated])
+            print(f"diagnostic captures: {diag_ok}/{len(diagnostics)} gated "
+                  "(not part of the release criterion)")
+        required = (ungated if a.strict else
+                    [l for l in ungated if l not in DIAGNOSTIC_LEVELS]
+                    if a.strict_release else [])
+        if required:
+            print("\nungated: " + ", ".join(required), file=sys.stderr)
             print("run 'make trace-gate' locally - it only gates what changed.",
                   file=sys.stderr)
             return 1
@@ -202,16 +239,14 @@ def main() -> int:
     failures = []
     for lvl in levels:
         rec = ledger.get(lvl)
-        fp = fingerprint(lvl)
         want = a.sweep_runs if is_observation(lvl) else a.runs
-        if not a.force and rec and rec.get("fingerprint") == fp \
-                and rec.get("runs", 0) >= want:
+        if not a.force and is_current(lvl, rec, a.runs, a.sweep_runs):
             print(f"{lvl}: already passed {rec['runs']} runs, unchanged - skipping")
             continue
         print(f"{lvl}: gating {want} runs", flush=True)
         ok, why = gate_level(lvl, want, a.jobs)
         if ok:
-            ledger[lvl] = {"runs": want, "fingerprint": fp}
+            ledger[lvl] = {"runs": want, "fingerprint": fingerprint(lvl)}
             print(f"{lvl}: PASSED {want}/{want}", flush=True)
         else:
             ledger.pop(lvl, None)
@@ -225,11 +260,15 @@ def main() -> int:
         for lvl, why in failures:
             print(f"  {lvl}: {why}")
         return 1
-    par = [l for l in levels if not is_observation(l)]
+    par = [l for l in levels if not is_observation(l)
+           and l not in DIAGNOSTIC_LEVELS]
     obs = [l for l in levels if is_observation(l)]
+    diagnostics = [l for l in levels if l in DIAGNOSTIC_LEVELS]
     msg = f"GATE PASSED - {len(par)} campaign level(s) at {a.runs} runs"
     if obs:
         msg += f", {len(obs)} sweep(s) at {a.sweep_runs}"
+    if diagnostics:
+        msg += f", {len(diagnostics)} diagnostic capture(s) at {a.runs}"
     print(msg)
     return 0
 

@@ -42,14 +42,344 @@ find it again without rediscovering it from scratch.>
 
 ## Entries
 
+### B-134 — wheel-hold audio fill placement around a sequence-player wait; re-recorded VI stream one frame behind
+
+- **Found:** 2026-12-03, reviewing the combined audio/replay change in `src/platform/sl_ultra_shim.c`
+- **Area:** Native replay and diagnostics (developer recordings only; no effect on live play)
+- **Where:** `sl_audio_wait_seqp_stopped` and `sl_pace_frame` (`sl_ultra_shim.c`), callers `src/music.c:1033, 1242, 1451`; `sl_vis_record_frame` under a replay
+- **Blocks:** exact replay of a recording that stopped an X music track while the weapon wheel was held, and replay of any re-recorded stamped stream
+
+Two replay-side gaps, neither reproduced in a session, recorded so they are not rediscovered.
+
+1. **Fill placement (read from source, not reproduced).**
+   - **Trigger:** `sl_audio_wait_seqp_stopped` runs `sl_vi_retrace_once` and then `sl_pace_frame` inside a frame's game work. That happens while an X music track is stopping and its sequence player has not yet reached AL_STOPPED. If the weapon wheel is holding the world back at that moment, `sl_pace_stretched()` is true, and `sl_wf_live_fill` issues fill services mid-work. Their `before` is the count of the wait's retraces. A second, post-work fill in the same frame appends to the same record without a second `before`. A version-2 replay places every one of those services after `before` cadence services, so its retrace-parity check is expected to refuse (exit 2), or the service order differs.
+   - **Separately, without the wheel:** under a stamped `.vis` replay, the wait's retraces run live-style inside game work AND are part of the recorded span the replay cadence services again.
+   - **Limit:** no live gameplay effect. The live fill keeps audio fed wherever it runs. Only the recording's description of the order is affected.
+   - **Smallest confirming experiment:** in a level that plays an X music track, record a session that holds the wheel while that track stops. Look for the "sightline audio: pumped N retrace(s) waiting for sequence player" line in the recording's log at a frame that also has a fill record. Then replay the stream and look for a refusal naming that frame. Without that line during a hold, the case did not occur.
+2. **A re-recorded VI stream trails the original by one frame (measured).** Replaying a stamped stream while re-recording it (`SL_INPUT` with `SL_INPUT_RECORD` and `SL_VIS_RECORD`) writes a `.vis` whose words trail the original's by one frame.
+   - Measured: 148 of 150 words differ in a 300-frame Dam synth recording (`tools/windows/wfillrttest.py`, its note line). The re-recorded `.input` and `.move` streams are also a few records shorter.
+   - The cause is that the replay's poll head is the previous frame's record plus two (`sl_ticks_next`, stamped streams), while the recorder writes the VI count minus two at each frame end.
+   - A replay of the re-recording therefore runs on a different cadence. A fill record in it is refused at the first frame whose re-recorded span is zero.
+   - The `.wfill` itself now round-trips byte for byte, and the check replays it against the original `.vis`.
+
+### B-135 — launcher settings pages: the game's config-backed options before play — IMPLEMENTED FOR v0.6.0 PREVIEW
+
+- **Found:** 2026-12-03, during the Win64 campaign playtest
+- **Area:** Windows launcher
+- **Where:** `tools/windows/launcher/sightline_launcher.c`, `tools/windows/launcher/launcher_store.c`
+- **Blocks:** v0.6.0 release validation
+
+The launcher has nine pages: Play, Display, Controls, Bindings, Gameplay,
+Graphics, Save Files, Extras and Updates. Between them they edit every `config.ini` row the game's
+Options menu and watch pages edit, except the four `wheel_slot_*` rows, which
+record the wheel's last assignments, not a startup choice.
+
+- **Where things are.** Play holds the starting presentation and the window
+  (mode, resolution, aspect ratio); Display holds the picture (VSync, frame
+  rate, FPS counter, field of view). Each setting is on exactly one page;
+  `optionstest.c` test_pages lists them.
+- **Use Sightline Settings (Play).** Four buttons set five existing rows:
+  Low = 30 FPS cap with ORIGINAL world detail; Medium, High and Max = 60,
+  120 and 240 FPS caps with ENHANCED. Every tier also sets
+  `optimized_rendering=1`, `sprint_enabled=1` and `weapon_wheel=1`; turning
+  the wheel on runs `sl_bindings_wheel_sync`, exactly as the Gameplay check
+  box does. Max is the 240 cap, not Unlimited.
+  - **No preset key.** The selected tier is derived from the five values every
+    time the page refreshes. Any other value shows Custom, with no button
+    selected, and matching a tier's exact values again shows that tier. Edits
+    made on another page or in the game are therefore shown as they are.
+  - **Left alone.** VSync, the window, the presentation (artwork that is not
+    prepared is never selected), field of view, Show FPS, bindings, Sprint and
+    Wheel modes, and the save file's options. A chosen tier is staged like any
+    other change: Play or Save writes it, and Cancel discards it.
+  - **Window size.** The rows need 48 more logical pixels, so the window is
+    960x648 (it was 960x600). The 150% scale still fits a 1080p work area, and
+    `launcher_fit_dpi` lowers the scale on smaller ones.
+  - **Tests.** `optionstest.c` test_presets and the layout pass.
+- **Dependent rows.** Sprint mode is disabled while Enable Sprint is off, and
+  Wheel mode while Enable Weapon Wheel is off. A disabled row keeps its value
+  (shown dimmed), so turning the feature back on restores it; the game reads
+  each row on its own either way. Binding rows stay live, as in the game's own
+  editor (`src/platform/sl_bindings_editor.c`). A control disabled under the
+  keyboard focus passes the focus on.
+- **Updates.** An installed copy offers "Check for updates on start" (off by
+  default) and Check now; both are disabled when the launcher's own file has
+  no valid Authenticode signature, since `update-sightline.ps1` then neither
+  checks nor installs. Check now runs that script in the background with
+  `-Quiet -ResultFile` and shows its phase and outcome on the page; the
+  launcher keeps responding, and only Play waits (the checker may start an
+  installer, after which the launcher closes). A portable copy has no updater
+  and says so. Every build links to the public releases page.
+  - **Stopping a check.** While it runs, Check now reads Cancel check (or
+    Cancel download). Cancel, or closing the launcher before the player has
+    accepted an update, terminates the checker: its question closes, a
+    download it was writing (the partial file it named, only inside
+    `%LOCALAPPDATA%\sightline\updates`) is removed, and its result file is
+    deleted. A checker that ended, or started its installer, just before
+    being stopped keeps that outcome. Closing the launcher after the player
+    accepted lets the checker finish by itself: it verifies the checksum and
+    publisher and starts the installer, a process of its own; it writes no
+    further result. The release lookup is stopped after 30 s.
+  - **Check on start.** With the launcher shown, it runs in the background
+    once the window is up, like Check now. Without it, the game waits for
+    the check within limits per phase (lookup 30 s, an unanswered question
+    2 min, an accepted download 10 min); past a limit the check is stopped
+    as above and the game starts. It runs only in a signed copy and stays
+    off by default.
+
+- **One source of rules.** `launcher_store.c` compiles the game's own
+  `src/platform/sl_settings.c` for its row table, parser and presentation
+  migration, and never activates it, so the game's writer never runs there.
+  The pages run `sl_bindings.c` for tokens, the steal and context rule,
+  presets, CUSTOM detection and the wheel form. They run `sl_window.c` and
+  `sl_display.c` for the size lists, the fallbacks and the field-of-view
+  conversion. Turning the WEAPON WHEEL row on or off runs
+  `sl_bindings_wheel_sync`, as the game does every poll.
+- **Writes.** Only the rows that differ from the values loaded are written.
+  Unknown keys, comments, malformed rows, line order and CRLF / LF are kept
+  byte for byte, and a changed key is rewritten at every occurrence.
+  - The file is re-read just before the write. If it changed after the
+    launcher loaded it, nothing is written and the pages reload.
+  - While any `sightline-game.exe` process is running, nothing is written.
+    The running game holds its own copy of the settings and rewrites the
+    whole file from it on its next change.
+  - The write goes to a temporary file, is flushed, and replaces the config
+    with `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`. On failure the
+    temporary file is deleted and the original is left as it was.
+- **Bindings.**
+  - Keyboard and mouse slots are captured from Windows scan codes mapped to
+    the SDL scan codes the game records, so a slot names the same physical
+    key whatever layout is active. Escape cancels, Backspace / Delete empty
+    the slot, and a key outside the registry's table is ignored.
+  - Controller slots are chosen from the registry's pad sources, labelled
+    with both the Xbox and the PlayStation name.
+  - Layout presets are applied with `sl_bindings_layout_apply`. Reset works
+    per device and keeps the other device's slots.
+- **Display.** Mode lists come from `EnumDisplaySettingsW`, the call SDL's
+  Windows video driver reads its mode list from. That equivalence was not
+  measured on a scaled desktop.
+- **Save Files page.** Eight cartridge options are kept per GAME SAVE FILE,
+  not in `config.ini`: music and effects volume, auto-aim, sight on-screen,
+  look ahead, ammo on-screen, screen size (full / wide / cinema) and screen
+  ratio. `src/game/file2.c` fileSaveSettingsForFolder and
+  fileLoadSettingsForFolder write and apply them; the layout is in the docs
+  note `Goldeneye eeprom saves.txt` and `src/game/file.h`.
+  - **Scope.** There is one `eeprom.bin` per player-data folder, holding the
+    game's four files. Each file's record is the slot without the do-reset
+    flag that carries its number (fileGetSaveForFoldernum); the fifth slot is
+    the wear-level spare, so a file's slot moves. The page chooses File 1-4
+    and shows each file's completed-mission count.
+  - **Not on this page.** LOOK UP/DOWN and AIM CONTROL are also stored per
+    file, but `config.ini` values are applied over them at every stage start,
+    so they stay on the Controls and Gameplay pages and their bits, the
+    control type, flags, cheats and times are never changed here.
+  - **Codec** (`tools/windows/launcher/launcher_save.c`).
+    - Only the file's record changes: `+0x0A`, `+0x0B`, the six option bits
+      of the `+0x0C` word, then its CRC (crc.c fileGenerateCRC, stored
+      big-endian).
+    - The header, the other records and bytes 512-2047 stay byte for byte.
+  - **Refused.**
+    - A missing save is never created.
+    - A save of the wrong size, a bad header or any bad record checksum is
+      refused ("start Sightline once"); the game repairs those at start
+      (fileValidateSaves).
+    - A file with no record or with two is not editable.
+  - **One writer per save** (`src/platform/sl_save_lock.c`). A game session
+    reads `eeprom.bin` once and rewrites the whole file from memory later, so
+    any other writer during the session loses an update one way or the other.
+    - The session takes an exclusive, delete-on-close handle on
+      `eeprom.bin.lock` in `sl_eeprom_init_rw` BEFORE reading the save, waiting
+      up to 5 s, and keeps it until the process ends.
+    - A session that cannot take it does NOT play. It shows an error dialog
+      and exits before reading the save and before its window exists: status 4
+      when another Sightline holds the save ("already running"), 5 when the
+      lock cannot be made at all ("cannot reserve its save file"). Playing on
+      read-only looked like saving while nothing reached the disk, and its only
+      notice was a stderr line the launcher's hidden console discards.
+    - Access denied is never reported as another Sightline: it is retried for
+      0.5 s (a lock file its last holder is still deleting) and then FAILED; a
+      lock name taken by a folder is FAILED at once.
+    - The launcher takes the same lock without waiting for its whole Save /
+      Play commit, and refuses when it is held. Play and the no-window launch
+      check the save first and start no game on a save that is held (an
+      "already running" note) or cannot be reserved (an error), so the player
+      sees one message, not the launcher's and then the game's.
+    - The handle is owned by the process, so a crashed holder frees it; the
+      file system maps every spelling of the folder to one lock, and other
+      player-data folders do not contend.
+    - Trace replay (`SL_EEPROM`, read-only) never takes it.
+  - **Order.** Inside that one locked window: the save options first, then
+    `config.ini`, then the launcher preferences. A failure stops there, and
+    its message says what was already saved.
+  - **Write.**
+    - The same running-game refusal as the config.
+    - The file is re-read and compared with what was loaded.
+    - A full backup goes beside it (`eeprom.bin.backup-<time>`), re-read and
+      compared.
+    - Then temp file, flush, `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`.
+    - The result is re-read and checked: only the allowed bytes differ, and
+      every checksum is valid.
+  - **Checked.** `test-launcher-options.ps1` links the game's own `crc.c` and
+    `sl_ported_asm.c` as the checksum oracle and reads an image made by
+    `tools/save/ge_unlock_save.py`. It covers round trips, wear-levelled
+    slots, refusals, backup and write failures, the other records staying
+    untouched, the running-game refusal and the page layout.
+- **Checked:** `tools/windows/test-launcher-options.ps1` runs four build
+  variants per architecture. It covers every key and its bounds, the
+  round-trip and write guards, capture and steal, presets and CUSTOM,
+  per-device reset, the wheel form reloaded through the game's own loader,
+  the display fallbacks, the path variants, the running-game refusal, and
+  every control and label measured at 96, 120, 144 and 168 DPI.
+- **Not yet checked in play:** the pages used by a player, the mode lists on a
+  scaled desktop, and the in-game result of every row. The packaged launcher
+  of the r177 portable preview (`dc435be9`) was driven by automation: each
+  tier, Custom, Save, Cancel and reopen against `config.ini`, and PLAY to a
+  Dam boot whose shots match a direct boot (`build/diag/r177/manifest.md`).
+  On its first open, the r183 installed launcher (`50807a29`) showed the
+  installer wizard's first-run choices, Original and 16:9; this was read by
+  UI automation (`build/diag/r183/manifest.md`). Neither is play by a player.
+
+### B-133 — standalone launcher access and optional cheat unlock — IMPLEMENTED FOR v0.6.0 PREVIEW
+
+- **Found:** 2026-11-30, during the Win64 campaign playtest
+- **Area:** Windows launcher and player save management
+- **Where:** `tools/windows/launcher/sightline_launcher.c`, installer and portable packaging
+- **Blocks:** v0.6.0 release validation
+
+The installed and portable packages include `Sightline Launcher.exe`, a second
+name for the same launcher binary. It opens the GUI even when the normal entry
+is set to start the game directly. The Extras page offers an opt-in cheat-menu
+unlock. It leaves cheats off and does not edit the player's save, mission
+times, settings, or progress. The launcher passes the choice to the game at
+startup. The same page opens locally stored crash reports. Validate the
+installer and portable behavior in the final v0.6.0 package.
+
+Status 2026-12-05: the unsigned r177 portable preview at `dc435be9` ships
+`Sightline Launcher.exe` byte-identical to `Sightline.exe`
+(`build/diag/r177/manifest.md`). At `50807a29`, the r182 portable ZIP and
+the r183 unsigned test installer also ship the two byte-identical
+(`build/diag/r182/verify-portable.txt`, `build/diag/r183/verify-install.txt`).
+The signed installer and portable packages have not been built.
+
+### B-132 — hold-to-open weapon and equipment selector — IMPLEMENTED FOR v0.6.0 PREVIEW
+
+- **Found:** 2026-11-30, during the Win64 campaign playtest
+- **Area:** Native input and player UI
+- **Where:** weapon and equipment selection during normal play
+- **Blocks:** v0.6.0 release validation
+
+The WEAPON WHEEL setting is off by default (`src/platform/sl_settings.c:150`)
+and offers HOLD, the default, or TOGGLE (`:154`). Its default sources are
+middle mouse and Q; AIM keeps right mouse and its second slot is empty
+(`src/platform/sl_bindings.c:470-472`). WEAPON WHEEL is a row in the controls
+editor, and a stored binding that claims Q keeps it, so a configuration that
+moved Q elsewhere does not open the wheel with Q.
+
+On a controller, with the setting on, each button-layout preset's wheel form
+puts LB / L1 on the WEAPON WHEEL row and removes it from the row that held it
+(`sl_bindings.c` `preset_src`, `sl_bindings_wheel_sync`): DEFAULT's AIM keeps
+LT / L2, SOUTHPAW's FIRE keeps LT / L2, and GREEN THUMB's LB was free. With
+the setting off the presets are unchanged (LB aims in DEFAULT, fires in
+SOUTHPAW). A CUSTOM pad layout is never rewritten; LB / L1 reaches the wheel
+there only when bound to it in the editor. `docs/weapon-wheel.md` has the
+full table and the one load-time edge case.
+
+Behaviour as implemented, read from the source:
+
+- A press shorter than 200 ms is a tap that holsters the drawn item or redraws
+  the last one (`src/platform/sl_input.c` `SL_WHEEL_HOLD_MS`). A longer hold opens the
+  ring; in TOGGLE mode a second press or a click confirms instead.
+- The ring has seven sectors, clockwise from the top: SIDEARM, MELEE,
+  EXPLOSIVE, EQUIPMENT, LONGARM, LONGARM's AKIMBO, SIDEARM's AKIMBO
+  (`src/native/sl_weapon_wheel.h` `SL_WHEEL_SLOT_*`, whose value is the
+  position; labels in `sl_weapon_wheel.c` `sl_wheel_slot_label`). Each AKIMBO
+  sector lists the second guns the game offers for the gun its partner sector
+  shows (`bondinvItemAvailableForHand`, per gun, every poll), and reads NO PAIR
+  when there are none. The stored gun choices keep their keys, `wheel_slot_1`
+  for SIDEARM and `wheel_slot_3` for LONGARM (`sl_input.c` `wheel_store_key`).
+  The pointer selects a sector; the centre is a dead zone, and releasing there
+  equips nothing. Left/Right, A/D and D-pad left/right step the highlighted
+  sector one at a time on each new press, and one already held when the ring
+  opens does not step (`sl_input.c` `wheel_keys_sample`); D-pad up/down do
+  nothing. The mouse wheel cycles the item in the highlighted sector
+  (`wheel_ring_step`).
+- On a controller the physical right stick selects past half deflection. Back
+  inside 30% the pointer returns to the centre and the highlight clears, so a
+  release after letting go keeps what is in hand and a D-pad press steps
+  nothing (`wheel_stick`, read before the release in each poll). The
+  controller gesture does not need the pointer captured; unplugging the
+  opening controller or switching to another one cancels it without an equip.
+- On a controller-opened ring, a new right-stick click (R3) equips the
+  highlighted slot and leaves the ring open (`wheel_r3`, `sl_input.c`). Once a
+  click has chosen, the closing release or press equips nothing more. The
+  click is masked from the action layer until it is released
+  (`sl_action_devices.pad_ignore`), so an action bound to R3 sees neither a
+  level nor an edge from it. The snapshot reports the left hand
+  (`current_left`), so the in-hand mark shows a pair on its AKIMBO slot.
+- SIDEARM and LONGARM each cycle one category of the owned guns
+  (`sl_input.c` `wheel_pool_of`). SIDEARM takes what the game holds like a
+  pistol, its statistics bit 0x100 (`sl_weapon_wheel.c` `wheel_is_sidearm`);
+  LONGARM takes every other gun and the launchers. An empty category leaves
+  its slot empty, and each slot counts only its own category.
+- A single-use item with no supply and no loaded magazine is marked spent and
+  is not offered (`wheel_spent`). The game keeps such an item in its
+  inventory: a Covert Modem already installed is still an inventory entry.
+- Releasing over a sector equips through the same path as Bond's watch. The
+  watch's confirm beep sounds only for an EQUIPMENT-class item; weapon
+  changes rely on the game's own draw sound (`wheel_equip`). Escape cancels
+  without opening the watch, and losing window focus cancels.
+- While the ring is open, movement, look and fire are held and the simulation
+  runs at one quarter speed (`src/platform/sl_ultra_shim.c`,
+  `SL_WHEEL_SLOW_DIV`). Audio is implemented to keep normal speed: the extra
+  audio services are recorded in the `.wfill` sidecar so a replay reproduces
+  them.
+- The wheel opens only in live first-person play with Bond alive
+  (`sl_weapon_wheel.c` `sl_weapon_wheel_poll`); menus, replays and headless runs do not open
+  it. Committed equips are recorded in the `.wheel` sidecar.
+
+An earlier wheel build was playtested: the wheel worked, but audio slowed while
+it was held, Q did not open it and A/D did not step it. Those reports led to
+the Q default, the A/D stepping and the audio change above. A listening check
+of the 2026-12-02 wheel-audio preview
+(`build/diag/v060-wheelaudio-preview-20261202-pkg`) found the audio during a
+hold at normal speed. Q and A/D have not been confirmed in play. Later
+builds also changed the ring: the pointer is clamped radially to the ring
+(`sl_wheel_pointer_move`, `src/gfx/sl_wheel_objlayout.c`), and the mission
+objectives are listed while the ring is open, at the ring's own name size.
+The controller path (LB / L1, the right stick, the D-pad) is covered offline by
+the `pad-wheel` case of `tools/windows/inputtest.ps1`. Its 2026-12-03 preview
+(`build/diag/v060-padwheel-preview-20261203-pkg`, the earlier sector order)
+worked in play. The sector order that followed was played, and its positions
+work. That Dam play (`build/diag/v060-wheel-r102-user-run-snapshot`) found
+three faults, corrected since and not yet played:
+- the beep on every equip;
+- PP7 (S) shown in LONGARM, with a SIDEARM count of 3 for PP7 (S), DD44 and
+  the KF7;
+- the installed Covert Modem still offered in EQUIPMENT.
+
+The right-stick click has not been confirmed in play. Verify equip, tap,
+cancel, the Q and A/D controls, the pointer, the controller path on an Xbox and
+a DualSense pad, the objective list and audio during a long hold in the final
+v0.6.0 package. No complete play of a `dc435be9` or `50807a29` build is
+recorded. The current copy prepared for it is
+`build/diag/r184/play/Sightline-v0.6.0-preview-win64-portable/Sightline.exe`,
+with the card `build/diag/r184/PLAYTEST.md`. It has not been played
+(`docs/decisions/win64-port.md`, "Isolated install, portable and wizard
+checks").
+
 ### B-096 — inputtest asserts two behaviours that three later commits changed
 
 - **Found:**  2026-09-06, wiring the native menu pointer (the harness had to be
   rebuilt because the round changed `sl_input_live_click`'s signature)
 - **Area:**   Native input
-- **Where:**  `tools/native/inputtest.c:406-423` and `:454-461`
-- **Blocks:** nothing shipping. It makes `tools/windows/inputtest.ps1` exit 1 on
-  a clean tree, so the harness cannot be used as a gate until it is settled.
+- **Where:**  `tools/native/inputtest.c:406-423` and `:454-461` (line numbers
+  as filed)
+- **Status:** RESOLVED 2026-12-03, in the v0.6 working tree on
+  `sightline/v0.6-win64` (not in a commit at the time of writing; see the
+  closing paragraph). `tools/windows/inputtest.ps1` now exits 0 and can be
+  used as a gate.
+- **Blocked (as filed):** nothing shipping. It made `tools/windows/inputtest.ps1`
+  exit 1 on a clean tree, so the harness could not be used as a gate.
 
 `tools/native/inputtest.c` was last touched at `fbcc3a48`. `src/platform/
 sl_input.c` has three commits after it, and two of them changed behaviour the
@@ -80,6 +410,33 @@ rewrite the aim section against `map_kbm`'s stated contract ("LOOK IS ONE PATH,
 AIMING OR NOT"), verifying each against the notes in
 `docs/decisions/native-input-signs.md` rather than against the binary's current
 output.
+
+**Resolved 2026-12-03, by that fix.** The failures had grown from 14 of 80 to
+27 of 241 in the main run by then. Only the harness changed, no game source:
+- `HOST_DX_SIGN` / `HOST_DY_SIGN` mirror `sl_input.c`'s per-host defaults
+  (+1/+1 under `_WIN32`, -1/-1 elsewhere, B-071), with physical-direction
+  checks that hold on every host.
+- The aim section asserts `map_kbm`'s one look path, with the N64 stick
+  neutral.
+- The Look Up/Down checks were rewritten the same way.
+- Menu navigation is asserted per menu: the watch's stick is 70
+  (`SL_WATCH_STICK`) and the front end's 80.
+- Q and the middle mouse button are asserted as the `WEAPON WHEEL` sources,
+  and the default bindings table now has 16 rows.
+
+Each changed assertion states the current contract with its source, and the
+old behaviour as a one-line historical note. A negative control ran the same
+binary with the old sign pair forced (`SL_MOUSE_DX_SIGN=-1
+SL_MOUSE_DY_SIGN=-1`): 18 of 258 checks failed, all of them the sign, direction,
+aim and Look Up/Down checks.
+
+Measured results:
+- `tools/windows/inputtest.ps1` then exited 0, with the main run at 258
+  checks, 0 failed.
+- The 2026-12-03 wheel sector revision re-ran it: exit 0, all 9 processes 0
+  failed, including `pad-wheel` at 117 checks and the main run at 258.
+- These are runs of the uncommitted working tree. A clean committed tree has
+  not been run yet.
 
 
 ### B-001 — `make personal` build target
@@ -44000,7 +44357,8 @@ nothing was changed.
 - **Bunker 1's helipad rim stays refused (to watch).** Its item carries the
   same 56-vertex pool (pool 13) and no measured 32-byte pool for it to agree
   with, so `layout_scale` has no answer there; whether any Bunker 1 view
-  shows that rim was not checked.
+  shows that rim was not checked. (Seen in playtest run
+  20261205-180939-lvlboot and read since r227: B-B1RIM.)
 - **Three frozen backgrounds prepare differently from the bundles in use**
   (pre-existing, not this round's): the Dam (E5B1E234 in use, 6B3468A7
   now), Facility (8673BBBA, 9E185127) and Surface (BB32A0C1, E9D0D161) give
@@ -45859,3 +46217,139 @@ the diagnostic statistics, which is one of the readers the reduction's own
 predicate refuses on (`fstats`), so a census run reduces no walk and reports
 zeros for it. A census arm establishes which depth modes SUBMITTED; a clean arm
 establishes the combined mode. They are separate runs.
+
+## B-B1RIM Bunker 1 under XBLA: the helipad rim's clear colour (OPEN 2026-12-05)
+
+- **Closed:** the solid blue round the helipad (playtest run
+  20261205-180939-lvlboot, mark 1, Bunker 1's exit doorway) was the clear
+  colour where the reader had refused the rim's two-layer pool (pool 13) and
+  dropped its draw. A two-layer pool no other rule reads now takes the scale
+  its item's own vertex programs apply (`layout_program_scale`); the rim reads
+  at 1/256 and draws. See `docs/world-assets.md`, Bunker 1's helipad rim
+  (r227).
+- **The rim's look: D-042 enabled for Bunker 1 (2026-12-06).** Playtest
+  mark 3 of run 20261206-084109-lvlboot showed the hard wedges; measured
+  against that mark, the cuts are where the rim draw's authored layer weight
+  jumps (`docs/divergences.md`, D-042, Bunker 1). The bundle is EB1089DB.
+  Open:
+  - the playtest recheck - no frame has been rendered with the rule on
+    Bunker 1;
+  - three quads of 14 keep part of a cut on both Bunkers (corners 40-43,
+    52-55, 28-31). A turn decided per quad, with a mirror where the image's
+    opaque half would face the pad, settles 40-43 in a scratch measurement
+    (`build\diag\r268\quadmetric.py`) and leaves 52-55 and 28-31, where the
+    snowfield corners sample the image's transparent rows through the
+    coordinate's wrap. Taking it changes Bunker 2's shipped bundle too;
+  - forced on, the rule also qualifies two draws of Streets and one of
+    Cradle. They are not named and were not looked at.
+- **Open: nine read 32-byte pools whose measured divisor differs from their
+  programs' literal bank** (Archives 4, Jungle 6, Runway 6, Silo 1 and 7,
+  Statue 2, Surface 8 and 9, Egyptian 2). The bank's value is what the
+  programs multiply the coordinate by where the evaluation runs (Bunker 1,
+  Bunker 2); a pool read at another divisor would draw its images at a
+  different repeat than the remaster. Not changed: each needs the
+  remaster's own frame of the surface before any reader change.
+- **Seen while witnessing (not this defect):**
+  - Teleporting outside Bunker 1's exit doorway (room 30) ends the mission
+    within about a second; an F8 mark taken after that, in the title
+    sequence, faults in the report writer (ACCESS VIOLATION reading
+    0x0000003cffb1001a, after the `.bmp` is written, three times on the
+    v0.6.0 test binary). The mark of a level frame in room 4 does not.
+    **Repaired (r228).** The fault reproduces on builds of `c1d6f629`: x64 at
+    `sl_mark_player_room_safe+0x61`, x86 at `+0x50` (`0x9fd515d7`), both
+    `crash-stage 90`. The title stage's player record is a placeholder
+    (`init_player_data_ptrs_construct_viewports(0)`, `player.c:99`) built in
+    MEMPOOL_STAGE after the bank is reset (`boss.c:458-478`).
+    `initBONDdataforPlayer` never writes `field_488`, and
+    `mempAllocBytesInBank` does not clear memory, so after a level the tile
+    pointer holds that level's bytes. The 2026-09-08 NULL guard only covered a
+    cold boot. The mark writer now refuses the title stage
+    (`sl_mark_player_room_safe`, and `sl_game_in_level` in
+    `sl_mark_game_render`) and writes a "NO LEVEL RUNNING" record.
+    `src/game` is unchanged. The regression is
+    `tools/windows/verify-win64-mark-transition.py`: on the previous source its
+    exit arm fails on both architectures; with the guard both arms pass. The
+    level-frame mark's screenshot is byte-identical before and after.
+  - The exit door is shut at the start of the stage and does not open to B
+    from the doorway, so the mark's own pose cannot be reproduced at stage
+    start.
+
+## B-DAMSTALL The Dam's first XBLA frame stalls (PARTLY FIXED 2026-12-05)
+
+- **Measured (r229).** Booting the Dam (stage 33) under XBLA, the stage's
+  first frame takes 514-559 ms on x64 (six runs), on the v0.6.0 test binary
+  and on `622e6560` alike. Original takes 38-83 ms and Community HD 72-79 ms
+  (one first run 226 ms). Later frames take 4-6 ms. The stall is
+  one frame: the first draw of `background/dam` (110,615 triangles, 72
+  images).
+- **Where the time goes** (x64, first frame, timing build; the analyses
+  also measured offline on the bundle):
+
+  | work | ms |
+  |---|---|
+  | `wa_coplanar` (`sl_wa_coplanar_opposed_ex`, #77) | 209-214 |
+  | `sl_wa_fill_set` (`nf_begin`, #78) | 82-88 |
+  | #85 / #90 decal analyses | about 70 |
+  | `wa_upload_images`, 72 images, 13.6 Mtexel with CPU mips | 49-51 |
+  | not attributed (before the #69 line) | about 40 |
+  | `sl_wa_decal_layers` (#89) | 18-19 |
+  | read, parse and decode the 63 MB bundle | about 19 |
+
+  The file read is not the cause: the bundle reads, parses and decodes in
+  about 19 ms.
+- **Fixed: the coplanar walk.** Its sweep visited 201,297,453 window pairs
+  on the Dam, and 200,274,443 of them were one mesh on one side, which the
+  first rule skips. The walk now steps to the end of such a run
+  (`wa_coplanar`, `src/gfx/sl_gfx_worldasset.c`): 211.7 ms to 24.8 ms
+  offline. On all 312 prepared bundles its masks are byte-identical to the
+  previous walk's. The masks cover the yield rule, the opposed rule with
+  and without translucents, the decal layers, and #85 and #90. The first
+  frame is now 321-330 ms on x64 and 410-509 ms on x86 (previously
+  615-632 ms). Original and Community HD are unchanged. The Dam is the
+  only bundle where it mattered: Frigate's 49 ms and everything else's
+  under 15 ms do not change.
+- **Fixed: the launcher's windowless console (r231).** Started by the
+  installed launcher, the same first frame took 615-671 ms on x64. A direct
+  start took 319-348 ms. The r203 binary showed the same gap: 802-809 ms
+  against about 520 ms.
+  - **Cause.** The launcher started `sightline-game.exe`, a console program,
+    with `CREATE_NO_WINDOW` and no standard handles. Windows then gives the
+    game a console with no window, and every stderr line is a synchronous
+    write to it.
+  - **Cost of a write.** Replaying the game's own stderr text with the same
+    C runtime: a 38-character line costs 1.2 ms on that console and a
+    653-character line 26 ms, against microseconds to NUL. The 40 lines the
+    XBLA Dam load writes inside its first frame cost 232-262 ms there and
+    5 ms to NUL.
+  - **Not render work.** The game's CPU time was the same either way on x64;
+    the frame was blocked.
+  - **Start properties.** Only stderr mattered. Stdout, foreground permission
+    and `CREATE_NO_WINDOW` itself changed nothing measurable. A recorded
+    playthrough (`SL_RUN=1`) was already fast, because `sl_run_open` moves a
+    tty stderr into the run log.
+  - **The fix** is `start_game` in `tools/windows/launcher/sightline_launcher.c`.
+    The game is given the NUL device for all three standard handles, and only
+    that handle is inherited. NUL is a character device, so `isatty(2)`
+    still captures a recorded run's log.
+  - **The fallback.** If the NUL start cannot be made, the game is started
+    the old way. `CreateProcessW` may modify the command-line buffer it is
+    given, so the NUL attempt runs on a private copy, and the fallback always
+    gets the original text. `optionstest.c` checks this with a stand-in
+    `CreateProcessW` that rewrites the first call's buffer and fails. With
+    the copy removed, 6 of its start checks fail.
+  - **Through an installed launcher** with the same game binary, the first
+    frame is now 328-337 ms on x64. Original is about 41 ms (was 55) and
+    Community HD about 73-83 ms (was 98).
+  - **x86 game:** 764-769 ms with the console and 430-439 ms with NUL. The
+    x86 game also spent more CPU writing to the console: 7.2 s total against
+    4.9 s.
+- **Open.** About 320 ms remains, all once per item and derived from the
+  immutable bundle:
+  - the fill grid (about 82 ms);
+  - the decal analyses (about 90 ms);
+  - the image upload with CPU mips (about 50 ms);
+  - about 40 ms not yet attributed.
+
+  The candidates are the same exact-equivalence treatment for the fill
+  grid and decal sweeps, or computing these once at preparation time. Each
+  needs its own measurement; neither is begun.

@@ -3,9 +3,19 @@ Checks the public stable release and hands a verified installer to Windows.
 The launcher runs this script; players do not need a command prompt.
 An update is installable only when both this launcher and the downloaded
 installer have valid Authenticode signatures from the same publisher.
+
+-ResultFile names an EXISTING file that receives one line saying how the check
+stands: "unsigned", "current <version>", "no-installer <version>", "asking
+<version>" (while the question is open), "declined <version>", "downloading
+<version> <partial file>" (after the player accepted), "started <version>" or
+"error". The launcher shows it on its Updates page and uses the phase to
+decide what closing or cancelling may stop. The file is never created here: a
+launcher that has let go of the check deletes it, and nothing more is written.
+The exit codes are unchanged: 10 when a verified installer was started, 1 on
+an error, 0 otherwise.
 #>
 [CmdletBinding()]
-param([switch]$Quiet, [switch]$AcceptUpdate)
+param([switch]$Quiet, [switch]$AcceptUpdate, [string]$ResultFile)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -18,11 +28,25 @@ function Tell([string]$message, [string]$title = 'Sightline Updates') {
     }
 }
 
+function Report([string]$line) {
+    if ($ResultFile) {
+        try {
+            $stream = [System.IO.File]::Open($ResultFile, 'Open', 'Write', 'ReadWrite, Delete')
+            try {
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($line)
+                $stream.SetLength(0)
+                $stream.Write($bytes, 0, $bytes.Length)
+            } finally { $stream.Dispose() }
+        } catch { }
+    }
+}
+
 try {
     $app = Split-Path -Parent $PSScriptRoot
     $launcher = Join-Path $app 'Sightline.exe'
     $localSignature = Get-AuthenticodeSignature -LiteralPath $launcher
     if ($localSignature.Status -ne 'Valid' -or -not $localSignature.SignerCertificate) {
+        Report 'unsigned'
         Tell 'Automatic installation is available after a signed Sightline installer is published. This local preview is unsigned.'
         exit 0
     }
@@ -41,12 +65,14 @@ try {
     }
     $next = [version]$release.tag_name.Substring(1)
     if ($next -le $current) {
+        Report "current $current"
         Tell "Sightline $current is up to date."
         exit 0
     }
     $assetName = "Sightline-v$next-setup.exe"
     $assets = @($release.assets | Where-Object { $_.name -ceq $assetName })
     if ($assets.Count -ne 1) {
+        Report "no-installer $next"
         Tell "Sightline $next is available, but it has no installer yet. Please check again later."
         exit 0
     }
@@ -58,17 +84,24 @@ try {
     }
     $expectedHash = $asset.digest.Substring(7)
     $answer = if ($AcceptUpdate) { 'Yes' } else {
+        Report "asking $next"
         [System.Windows.Forms.MessageBox]::Show(
             "Sightline $next is available. Download and install it now? Your game file and saves stay in place.",
             'Sightline Updates', 'YesNo', 'Question',
             [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly)
     }
-    if ($answer -ne 'Yes') { exit 0 }
+    if ($answer -ne 'Yes') {
+        Report "declined $next"
+        exit 0
+    }
 
     $updates = Join-Path $env:LOCALAPPDATA 'sightline\updates'
     New-Item -ItemType Directory -Force -Path $updates | Out-Null
     $installer = Join-Path $updates $assetName
     $partial = Join-Path $updates ("Sightline-$([guid]::NewGuid().ToString('N')).download.exe")
+    # Named before it exists, so a launcher that stops the download can
+    # remove what was written.
+    Report "downloading $next $partial"
     try {
         Invoke-WebRequest -Uri $expectedUrl -OutFile $partial -Headers $headers -TimeoutSec 120
         $actualHash = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
@@ -83,8 +116,10 @@ try {
         if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
     }
     Start-Process -FilePath $installer -WorkingDirectory $updates
+    Report "started $next"
     exit 10
 } catch {
+    Report 'error'
     if (-not $Quiet) {
         [System.Windows.Forms.MessageBox]::Show(
             "Sightline could not check or install an update. $($_.Exception.Message)",

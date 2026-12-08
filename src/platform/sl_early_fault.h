@@ -115,11 +115,19 @@ int sl_early_fault_parse(const char *raw);
  *                allocation, no locks) rather than a second implementation of
  *                it.
  */
+/* A host address or instruction pointer, 64 bits on every build. Windows'
+ * `unsigned long` is 32 bits even on Win64 (LLP64), so an address carried in
+ * it loses its upper half: the fixed-base Win64 image itself sits at
+ * 0x140000000, and an eip recorded through `unsigned long` there reads as
+ * 0x4xxxxxxx. A built-in type rather than uintptr_t, so this header still
+ * needs no library header. */
+typedef unsigned long long sl_efd_addr;
+
 struct sl_early_fault_host {
     void *(*add_veh)(void *handler);
     int   (*remove_veh)(void *handle);
     unsigned long (*current_tid)(void);
-    int   (*region)(unsigned long addr, unsigned long *alloc,
+    int   (*region)(sl_efd_addr addr, sl_efd_addr *alloc,
                     unsigned long *state);
     void  (*emit)(const char *line);
 };
@@ -163,7 +171,10 @@ int sl_early_fault_disarm(const struct sl_early_fault_host *h);
  *
  * SL_EFD_LINE_MAX IS A MEASUREMENT, NOT A ROUND NUMBER. The longest line this
  * module can emit - an access violation with every field resolved - is 293
- * characters, and at the 256 bytes this was first written with it was silently
+ * characters on Win32. On Win64 its four addresses (eip, fault address,
+ * allocation base, offset) print sixteen nibbles instead of eight; the
+ * fixture's `wide` mode measures such a line at 323. At the 256 bytes this
+ * was first written with it was silently
  * TRUNCATED: the tail clauses and the terminating newline were lost, so a
  * recorded event ran into the next line of the log and the statement that no
  * module name was resolved disappeared. The offline suite caught it, which is
