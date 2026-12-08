@@ -44,6 +44,16 @@ The game skips visual styles whose required artwork is not installed. The instal
   <img src="docs/images/dam-presentations-cycle.png" alt="Original, Community HD, and XBLA visual styles shown in the Dam level" width="800">
 </p>
 
+### Weapon wheel and launcher
+
+<p align="center">
+  <img src="docs/images/weapon-wheel.png" alt="Weapon wheel open during a mission, showing sidearm, longarm, explosive, equipment and melee choices" width="720">
+</p>
+
+<p align="center">
+  <img src="docs/images/launcher.png" alt="Sightline Launcher with presentation, window, aspect ratio and Sightline Settings presets" width="720">
+</p>
+
 ## Releases
 
 | Version | What changed |
@@ -53,8 +63,8 @@ The game skips visual styles whose required artwork is not installed. The instal
 | [v0.4.1](https://github.com/mscrnt/Sightline/releases/tag/v0.4.1) | Saves persist across restarts; unavailable visual styles are skipped; save-file labels are centered. |
 | [v0.4.0](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) | Added an optional Optimized Rendering setting. |
 | [v0.3.0](https://github.com/mscrnt/Sightline/releases/tag/v0.3.0) | Added visual styles, enhanced world detail, and frame-rate choices. |
-| [v0.2.0](https://github.com/mscrnt/Sightline/releases/tag/v0.2.0) | First downloadable Windows version, with modern controls and display settings. |
-| [v0.1.0](https://github.com/mscrnt/Sightline/releases/tag/v0.1.0) | Historical source-only checkpoint; no Windows download. |
+
+[Browse older releases](https://github.com/mscrnt/Sightline/releases).
 
 An intermittent NVIDIA OpenGL startup crash was reported on earlier 32-bit builds. Its status on v0.6.0 has not been confirmed. See the [v0.4.0 notes](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) for the original report.
 

@@ -1,10 +1,11 @@
 # Documentation screenshots
 
-Screenshots of the native Windows build, captured for the repository README.
-Each frame is read back from the game's own framebuffer at 1920x1080. The only
-edits are exact crops of black borders, caption bands added below the
-comparison pictures, and lossless assembly of frames into animated PNGs (APNG,
-no palette reduction).
+Screenshots of the native Windows build and launcher, captured for the
+repository README. The original gameplay and menu series below were read back
+from the game's framebuffer at 1920x1080. Their only edits are exact crops of
+black borders, caption bands below comparisons, and lossless assembly of frames
+into animated PNGs (APNG, no palette reduction). The two v0.6 images below are
+unaltered PNG copies of local captures.
 
 | File | Kind | What it shows | Source and edits |
 |---|---|---|---|
@@ -14,6 +15,8 @@ no palette reduction).
 | `menus-cycle.png` | APNG, 6 frames, 1500 ms each, loops | The front end: the main menu, OPTIONS, then SETTINGS' CONTROL, GAMEPLAY, DISPLAY (with PRESENTATION) and PAD tabs | six captures from one run of the real front end; the black pillarbox columns either side cropped (columns 225..1659 kept); 1435x1080 |
 | `watch-sightline-cycle.png` | APNG, 5 frames, 1500 ms each, loops | The watch's last tab, SIGHTLINE, then its GRAPHICS, GAMEPLAY, DISPLAY and CONTROLS pages, in the Dam | five captures; the letterbox rows 0..44 and 1035..1079 cropped; 1920x990 |
 | `watch-controllers-cycle.png` | APNG, 2 frames, 1500 ms each, loops | The watch's controls tab with the device-matched controller model: an Xbox controller, then a DualSense | two captures, the controller reported to the game as each type; the same row crop; 1920x990 |
+| `weapon-wheel.png` | still | The weapon wheel open in a mission, with a representative inventory | native gameplay capture from `build/diag/v060-qol-r006/hold-ship/01-ring-hub.png`; copied without edits; 960x720 |
+| `launcher.png` | still | The v0.6 Sightline Launcher with the Max settings preset selected | launcher capture from `build/diag/r230/arms/twin-orig/launcher.png`; copied without edits; 966x677 |
 
 **Copyright.** These images show third-party material: the game's own
 artwork, decoded at run time from a user's GoldenEye 007 ROM; the Community HD
