@@ -4,6 +4,8 @@
 
 # Sightline
 
+[![Listed on Decomp Buddy](https://decompbuddy.com/badge.svg)](https://decompbuddy.com/games/goldeneye-007-sightline-nintendo-64)
+
 Play the GoldenEye 007 single-player campaign on Windows with your own compatible copy of the game. Sightline runs as a Windows game, without an emulator.
 
 **[Download the latest release](https://github.com/mscrnt/Sightline/releases/latest)** · [Getting help](https://github.com/mscrnt/Sightline/wiki) · [What's next](https://github.com/users/mscrnt/projects/9)

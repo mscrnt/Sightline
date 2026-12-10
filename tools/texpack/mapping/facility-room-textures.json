@@ -1,0 +1,2863 @@
+{
+ "about": "Which rooms of the Facility background draw which cartridge texture ids, each id's logical size from the notes' image table, and each replacement set's honest label for it. Engine-neutral and machine-independent: no pixels, no ROM bytes, no geometry, no installed-pack or local dump state. Labels: direct means the set's table names a drop-in whose declared N64 size equals the image table's; fallback means the table names it but it is resampled or its size disagrees; absent means the table does not name it.",
+ "mapping": {
+  "background": "assets/obseg/bg/bg_ark_all_p.bin",
+  "background_sha256": "1a70a9b0ab2c8747703b56bcf8cb160ab081bec52f801984fba61093e6d757a6",
+  "counts": {
+   "both_mapped": 29,
+   "classes_overlap": 0,
+   "community_absent": 24,
+   "community_direct": 46,
+   "community_fallback": 0,
+   "community_mapped": 46,
+   "either_mapped": 57,
+   "ids_in_either_class": 82,
+   "neither_mapped": 13,
+   "primary_opaque_ids": 70,
+   "rooms": 77,
+   "secondary_transparent_ids": 12,
+   "transparent_both_mapped": 3,
+   "transparent_community_absent": 7,
+   "transparent_community_direct": 5,
+   "transparent_community_fallback": 0,
+   "transparent_community_mapped": 5,
+   "transparent_either_mapped": 6,
+   "transparent_neither_mapped": 6,
+   "transparent_without_image_table_entry": 0,
+   "transparent_xbla_absent": 8,
+   "transparent_xbla_direct": 4,
+   "transparent_xbla_fallback": 0,
+   "transparent_xbla_mapped": 4,
+   "without_image_table_entry": 0,
+   "xbla_absent": 30,
+   "xbla_direct": 35,
+   "xbla_fallback": 5,
+   "xbla_mapped": 40
+  },
+  "level_id": 34,
+  "primary_opaque_ids": {
+   "00a0": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 155,
+    "rooms": [
+     12
+    ],
+    "xbla": "direct"
+   },
+   "00b5": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 46,
+    "rooms": [
+     4,
+     72
+    ],
+    "xbla": "fallback",
+    "xbla_reason": "resampled, not a drop-in"
+   },
+   "00eb": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 140,
+    "rooms": [
+     39,
+     43,
+     44,
+     45,
+     46,
+     47,
+     49,
+     53,
+     56,
+     57
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "00f0": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 91,
+    "rooms": [
+     2,
+     3,
+     5,
+     6,
+     7,
+     8,
+     11,
+     18,
+     19,
+     20,
+     21,
+     23,
+     24,
+     25,
+     26,
+     27,
+     29,
+     32,
+     34,
+     63,
+     69,
+     77
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "00fd": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 74,
+    "rooms": [
+     19,
+     36,
+     38,
+     42,
+     49,
+     50,
+     51,
+     56,
+     57,
+     59,
+     60,
+     61,
+     68
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "0101": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 16,
+    "rooms": [
+     4,
+     72
+    ],
+    "xbla": "direct"
+   },
+   "0102": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 181,
+    "rooms": [
+     20,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     50,
+     51,
+     52,
+     53,
+     54,
+     55,
+     56,
+     57,
+     58,
+     59,
+     60,
+     61,
+     62,
+     63,
+     64,
+     65,
+     66,
+     67,
+     68
+    ],
+    "xbla": "direct"
+   },
+   "0118": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 88,
+    "rooms": [
+     21,
+     22,
+     42,
+     44,
+     45,
+     46,
+     47,
+     49,
+     56,
+     57,
+     62
+    ],
+    "xbla": "direct"
+   },
+   "0119": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 10,
+    "rooms": [
+     44,
+     45,
+     46,
+     47
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "011a": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 217,
+    "rooms": [
+     21,
+     22,
+     39,
+     43,
+     68,
+     69
+    ],
+    "xbla": "direct"
+   },
+   "011b": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 1779,
+    "rooms": [
+     20,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     40,
+     44,
+     45,
+     46,
+     47,
+     48,
+     62,
+     63,
+     64,
+     65,
+     66,
+     73,
+     74,
+     75,
+     76,
+     77
+    ],
+    "xbla": "direct"
+   },
+   "0120": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 55,
+    "rooms": [
+     9,
+     12,
+     49
+    ],
+    "xbla": "direct"
+   },
+   "0123": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 1072,
+    "rooms": [
+     9,
+     12,
+     18,
+     19,
+     36,
+     37,
+     38,
+     39,
+     41,
+     42,
+     43,
+     49,
+     50,
+     51,
+     52,
+     54,
+     55,
+     56,
+     57,
+     58,
+     59,
+     60,
+     61,
+     68,
+     69
+    ],
+    "xbla": "direct"
+   },
+   "0125": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 111,
+    "rooms": [
+     19,
+     38,
+     42,
+     49,
+     50,
+     51,
+     56,
+     57,
+     59,
+     60,
+     61,
+     68
+    ],
+    "xbla": "direct"
+   },
+   "0128": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 30,
+    "rooms": [
+     61
+    ],
+    "xbla": "direct"
+   },
+   "0134": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 662,
+    "rooms": [
+     63,
+     64,
+     65,
+     66,
+     67,
+     68,
+     69,
+     70
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "0137": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 441,
+    "rooms": [
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     44,
+     45,
+     46,
+     47,
+     48,
+     49,
+     50,
+     51,
+     52,
+     54,
+     55,
+     58,
+     59,
+     60,
+     61
+    ],
+    "xbla": "direct"
+   },
+   "0140": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     64,
+     32
+    ],
+    "primary_opaque_triangles": 18,
+    "rooms": [
+     61,
+     62,
+     68
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "029f": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 338,
+    "rooms": [
+     13,
+     14,
+     15,
+     74,
+     76
+    ],
+    "xbla": "direct"
+   },
+   "02a0": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 86,
+    "rooms": [
+     13,
+     14,
+     15
+    ],
+    "xbla": "direct"
+   },
+   "02a1": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 40,
+    "rooms": [
+     13,
+     15
+    ],
+    "xbla": "direct"
+   },
+   "02a3": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 224,
+    "rooms": [
+     63,
+     65,
+     66,
+     68,
+     69
+    ],
+    "xbla": "direct"
+   },
+   "02a5": {
+    "community": "direct",
+    "n64": [
+     64,
+     32
+    ],
+    "primary_opaque_triangles": 26,
+    "rooms": [
+     66,
+     67,
+     70
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02a6": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 16,
+    "rooms": [
+     11,
+     75
+    ],
+    "xbla": "direct"
+   },
+   "02a7": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     33,
+     33
+    ],
+    "primary_opaque_triangles": 2,
+    "rooms": [
+     69
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02a8": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     33,
+     33
+    ],
+    "primary_opaque_triangles": 2,
+    "rooms": [
+     69
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02a9": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     33,
+     33
+    ],
+    "primary_opaque_triangles": 2,
+    "rooms": [
+     69
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02aa": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     33,
+     33
+    ],
+    "primary_opaque_triangles": 2,
+    "rooms": [
+     69
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02ab": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 6,
+    "rooms": [
+     3,
+     8
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02ac": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 14,
+    "rooms": [
+     3,
+     8,
+     21,
+     36,
+     61,
+     68
+    ],
+    "xbla": "direct"
+   },
+   "02b3": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 2,
+    "rooms": [
+     66
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02b7": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 538,
+    "rooms": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     18,
+     19,
+     21,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     56,
+     57,
+     62,
+     71
+    ],
+    "xbla": "direct"
+   },
+   "02b8": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 30,
+    "rooms": [
+     48,
+     53
+    ],
+    "xbla": "direct"
+   },
+   "02b9": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 92,
+    "rooms": [
+     20,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     40
+    ],
+    "xbla": "direct"
+   },
+   "02ba": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 126,
+    "rooms": [
+     49,
+     72,
+     73,
+     74,
+     75,
+     76,
+     77
+    ],
+    "xbla": "direct"
+   },
+   "02bb": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 237,
+    "rooms": [
+     63,
+     64,
+     66,
+     67,
+     68,
+     69
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02bd": {
+    "community": "direct",
+    "n64": [
+     64,
+     32
+    ],
+    "primary_opaque_triangles": 1915,
+    "rooms": [
+     16,
+     17,
+     18,
+     19,
+     23,
+     25,
+     26,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     44,
+     45,
+     46,
+     47,
+     48,
+     49,
+     53,
+     65,
+     66
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02c0": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 125,
+    "rooms": [
+     66,
+     68
+    ],
+    "xbla": "direct"
+   },
+   "02c1": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 480,
+    "rooms": [
+     16,
+     17
+    ],
+    "xbla": "direct"
+   },
+   "02c2": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 378,
+    "rooms": [
+     2,
+     3,
+     5,
+     6,
+     7,
+     8,
+     18,
+     20,
+     21,
+     24,
+     25,
+     26,
+     27,
+     29,
+     34,
+     36,
+     39,
+     40,
+     43,
+     48,
+     49,
+     53,
+     62,
+     67,
+     68,
+     71
+    ],
+    "xbla": "direct"
+   },
+   "02c4": {
+    "community": "direct",
+    "n64": [
+     64,
+     32
+    ],
+    "primary_opaque_triangles": 205,
+    "rooms": [
+     49,
+     66,
+     67,
+     68
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02c5": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 162,
+    "rooms": [
+     44,
+     45,
+     46,
+     47,
+     66,
+     68
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02c6": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 134,
+    "rooms": [
+     49,
+     50,
+     66,
+     68,
+     71
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02c7": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 16,
+    "rooms": [
+     66,
+     68
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02ce": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 498,
+    "rooms": [
+     22,
+     36,
+     37,
+     38,
+     39,
+     41,
+     42,
+     43,
+     49,
+     50,
+     51,
+     52,
+     54,
+     55,
+     56,
+     57,
+     58,
+     59
+    ],
+    "xbla": "fallback",
+    "xbla_reason": "resampled, not a drop-in"
+   },
+   "02cf": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 452,
+    "rooms": [
+     1,
+     2,
+     3,
+     5,
+     7,
+     8,
+     10,
+     11,
+     12,
+     53,
+     54,
+     55,
+     56,
+     57,
+     58,
+     71,
+     73,
+     74,
+     75,
+     76,
+     77
+    ],
+    "xbla": "fallback",
+    "xbla_reason": "resampled, not a drop-in"
+   },
+   "02d1": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 447,
+    "rooms": [
+     1,
+     2,
+     3,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     53,
+     71
+    ],
+    "xbla": "fallback",
+    "xbla_reason": "resampled, not a drop-in"
+   },
+   "02d3": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "primary_opaque_triangles": 242,
+    "rooms": [
+     4,
+     9,
+     12,
+     20,
+     24,
+     25,
+     26,
+     27,
+     37,
+     38,
+     39,
+     41,
+     43,
+     51,
+     52,
+     57,
+     59,
+     65,
+     72
+    ],
+    "xbla": "fallback",
+    "xbla_reason": "resampled, not a drop-in"
+   },
+   "02d4": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 42,
+    "rooms": [
+     66
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02d5": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 169,
+    "rooms": [
+     65,
+     66,
+     67,
+     68
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "0393": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 668,
+    "rooms": [
+     32,
+     53,
+     54,
+     55,
+     56,
+     57,
+     58,
+     61,
+     62,
+     66,
+     67,
+     68,
+     70
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "041b": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     48,
+     32
+    ],
+    "primary_opaque_triangles": 4,
+    "rooms": [
+     11,
+     75
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "041e": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     48,
+     32
+    ],
+    "primary_opaque_triangles": 8,
+    "rooms": [
+     11,
+     57,
+     75
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "0420": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     32,
+     48
+    ],
+    "primary_opaque_triangles": 2,
+    "rooms": [
+     49
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "0422": {
+    "community": "direct",
+    "n64": [
+     32,
+     48
+    ],
+    "primary_opaque_triangles": 12,
+    "rooms": [
+     11,
+     53,
+     56,
+     75
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "0471": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 49,
+    "rooms": [
+     1,
+     2,
+     3,
+     5,
+     71,
+     73,
+     74,
+     75,
+     76,
+     77
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "0493": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 82,
+    "rooms": [
+     16,
+     17
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "058b": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 306,
+    "rooms": [
+     12
+    ],
+    "xbla": "direct"
+   },
+   "05b4": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 124,
+    "rooms": [
+     12
+    ],
+    "xbla": "direct"
+   },
+   "05cf": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 1,
+    "rooms": [
+     67
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "05d0": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 16,
+    "rooms": [
+     12,
+     21,
+     49,
+     57,
+     71,
+     77
+    ],
+    "xbla": "direct"
+   },
+   "05d1": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 16,
+    "rooms": [
+     36,
+     53,
+     56,
+     57,
+     62,
+     66,
+     68
+    ],
+    "xbla": "direct"
+   },
+   "05d2": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 10,
+    "rooms": [
+     3,
+     8,
+     19,
+     20,
+     61
+    ],
+    "xbla": "direct"
+   },
+   "05d3": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 14,
+    "rooms": [
+     43,
+     53,
+     56,
+     62,
+     66,
+     68
+    ],
+    "xbla": "direct"
+   },
+   "05d4": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 6,
+    "rooms": [
+     12,
+     57
+    ],
+    "xbla": "direct"
+   },
+   "05d5": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 7,
+    "rooms": [
+     29,
+     31,
+     32,
+     34,
+     57,
+     58
+    ],
+    "xbla": "direct"
+   },
+   "05d6": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 8,
+    "rooms": [
+     25,
+     26,
+     54,
+     55,
+     56,
+     61,
+     68
+    ],
+    "xbla": "direct"
+   },
+   "05d8": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 34,
+    "rooms": [
+     3,
+     6,
+     8,
+     9,
+     11,
+     48,
+     50,
+     55,
+     56,
+     57,
+     62,
+     66,
+     71,
+     74
+    ],
+    "xbla": "direct"
+   },
+   "05d9": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     38,
+     38
+    ],
+    "primary_opaque_triangles": 2,
+    "rooms": [
+     23
+    ],
+    "xbla": "direct"
+   },
+   "05e5": {
+    "community": "direct",
+    "n64": [
+     32,
+     32
+    ],
+    "primary_opaque_triangles": 18,
+    "rooms": [
+     12
+    ],
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   }
+  },
+  "rooms": {
+   "1": {
+    "primary_opaque_ids": [
+     "02b7",
+     "02cf",
+     "02d1",
+     "0471"
+    ],
+    "primary_opaque_triangles": 40,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "10": {
+    "primary_opaque_ids": [
+     "02b7",
+     "02cf",
+     "02d1"
+    ],
+    "primary_opaque_triangles": 50,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "11": {
+    "primary_opaque_ids": [
+     "00f0",
+     "02a6",
+     "02b7",
+     "02cf",
+     "02d1",
+     "041b",
+     "041e",
+     "0422",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 120,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "12": {
+    "primary_opaque_ids": [
+     "00a0",
+     "0120",
+     "0123",
+     "02b7",
+     "02cf",
+     "02d3",
+     "058b",
+     "05b4",
+     "05d0",
+     "05d4",
+     "05e5"
+    ],
+    "primary_opaque_triangles": 897,
+    "secondary_transparent_ids": [
+     "058c"
+    ],
+    "secondary_transparent_triangles": 18,
+    "status": "decoded"
+   },
+   "13": {
+    "primary_opaque_ids": [
+     "029f",
+     "02a0",
+     "02a1"
+    ],
+    "primary_opaque_triangles": 204,
+    "secondary_transparent_ids": [
+     "05b9"
+    ],
+    "secondary_transparent_triangles": 2,
+    "status": "decoded"
+   },
+   "14": {
+    "primary_opaque_ids": [
+     "029f",
+     "02a0"
+    ],
+    "primary_opaque_triangles": 152,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "15": {
+    "primary_opaque_ids": [
+     "029f",
+     "02a0",
+     "02a1"
+    ],
+    "primary_opaque_triangles": 84,
+    "secondary_transparent_ids": [
+     "02a2"
+    ],
+    "secondary_transparent_triangles": 4,
+    "status": "decoded"
+   },
+   "16": {
+    "primary_opaque_ids": [
+     "02bd",
+     "02c1",
+     "0493"
+    ],
+    "primary_opaque_triangles": 858,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "17": {
+    "primary_opaque_ids": [
+     "02bd",
+     "02c1",
+     "0493"
+    ],
+    "primary_opaque_triangles": 720,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "18": {
+    "primary_opaque_ids": [
+     "00f0",
+     "0123",
+     "02b7",
+     "02bd",
+     "02c2"
+    ],
+    "primary_opaque_triangles": 48,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "19": {
+    "primary_opaque_ids": [
+     "00f0",
+     "00fd",
+     "0123",
+     "0125",
+     "02b7",
+     "02bd",
+     "05d2"
+    ],
+    "primary_opaque_triangles": 71,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "2": {
+    "primary_opaque_ids": [
+     "00f0",
+     "02b7",
+     "02c2",
+     "02cf",
+     "02d1",
+     "0471"
+    ],
+    "primary_opaque_triangles": 28,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "20": {
+    "primary_opaque_ids": [
+     "00f0",
+     "0102",
+     "011b",
+     "02b9",
+     "02c2",
+     "02d3",
+     "05d2"
+    ],
+    "primary_opaque_triangles": 46,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "21": {
+    "primary_opaque_ids": [
+     "00f0",
+     "0118",
+     "011a",
+     "02ac",
+     "02b7",
+     "02c2",
+     "05d0"
+    ],
+    "primary_opaque_triangles": 101,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "22": {
+    "primary_opaque_ids": [
+     "0118",
+     "011a",
+     "02b9",
+     "02ce"
+    ],
+    "primary_opaque_triangles": 48,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "23": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "02b9",
+     "02bd",
+     "05d9"
+    ],
+    "primary_opaque_triangles": 60,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "24": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "02b9",
+     "02c2",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 81,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "25": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "02b9",
+     "02bd",
+     "02c2",
+     "02d3",
+     "05d6"
+    ],
+    "primary_opaque_triangles": 117,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "26": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "02b9",
+     "02bd",
+     "02c2",
+     "02d3",
+     "05d6"
+    ],
+    "primary_opaque_triangles": 117,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "27": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "02b9",
+     "02c2",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 93,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "28": {
+    "primary_opaque_ids": [
+     "011b",
+     "0137",
+     "02bd"
+    ],
+    "primary_opaque_triangles": 76,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "29": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "0137",
+     "02bd",
+     "02c2",
+     "05d5"
+    ],
+    "primary_opaque_triangles": 76,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 6,
+    "status": "decoded"
+   },
+   "3": {
+    "primary_opaque_ids": [
+     "00f0",
+     "02ab",
+     "02ac",
+     "02b7",
+     "02c2",
+     "02cf",
+     "02d1",
+     "0471",
+     "05d2",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 137,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "30": {
+    "primary_opaque_ids": [
+     "011b",
+     "0137",
+     "02bd"
+    ],
+    "primary_opaque_triangles": 72,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "31": {
+    "primary_opaque_ids": [
+     "011b",
+     "0137",
+     "02bd",
+     "05d5"
+    ],
+    "primary_opaque_triangles": 77,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "32": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "0137",
+     "02bd",
+     "0393",
+     "05d5"
+    ],
+    "primary_opaque_triangles": 145,
+    "secondary_transparent_ids": [
+     "0008",
+     "02be"
+    ],
+    "secondary_transparent_triangles": 16,
+    "status": "decoded"
+   },
+   "33": {
+    "primary_opaque_ids": [
+     "011b",
+     "0137",
+     "02bd"
+    ],
+    "primary_opaque_triangles": 72,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "34": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "0137",
+     "02bd",
+     "02c2",
+     "05d5"
+    ],
+    "primary_opaque_triangles": 75,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 6,
+    "status": "decoded"
+   },
+   "35": {
+    "primary_opaque_ids": [
+     "011b",
+     "0137",
+     "02bd"
+    ],
+    "primary_opaque_triangles": 76,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "36": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0123",
+     "02ac",
+     "02b7",
+     "02c2",
+     "02ce",
+     "05d1"
+    ],
+    "primary_opaque_triangles": 152,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 10,
+    "status": "decoded"
+   },
+   "37": {
+    "primary_opaque_ids": [
+     "0102",
+     "0123",
+     "02b7",
+     "02ce",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 68,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "38": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0123",
+     "0125",
+     "02b7",
+     "02ce",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 72,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "39": {
+    "primary_opaque_ids": [
+     "00eb",
+     "0102",
+     "011a",
+     "0123",
+     "02b7",
+     "02c2",
+     "02ce",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 110,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "4": {
+    "primary_opaque_ids": [
+     "00b5",
+     "0101",
+     "02b7",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 100,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "40": {
+    "primary_opaque_ids": [
+     "0102",
+     "011b",
+     "02b7",
+     "02b9",
+     "02c2"
+    ],
+    "primary_opaque_triangles": 102,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "41": {
+    "primary_opaque_ids": [
+     "0102",
+     "0123",
+     "02b7",
+     "02ce",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 68,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "42": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0118",
+     "0123",
+     "0125",
+     "02b7",
+     "02ce"
+    ],
+    "primary_opaque_triangles": 72,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "43": {
+    "primary_opaque_ids": [
+     "00eb",
+     "0102",
+     "011a",
+     "0123",
+     "02b7",
+     "02c2",
+     "02ce",
+     "02d3",
+     "05d3"
+    ],
+    "primary_opaque_triangles": 112,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 22,
+    "status": "decoded"
+   },
+   "44": {
+    "primary_opaque_ids": [
+     "00eb",
+     "0118",
+     "0119",
+     "011b",
+     "0137",
+     "02bd",
+     "02c5"
+    ],
+    "primary_opaque_triangles": 354,
+    "secondary_transparent_ids": [
+     "0008",
+     "02be",
+     "03dd"
+    ],
+    "secondary_transparent_triangles": 36,
+    "status": "decoded"
+   },
+   "45": {
+    "primary_opaque_ids": [
+     "00eb",
+     "0118",
+     "0119",
+     "011b",
+     "0137",
+     "02bd",
+     "02c5"
+    ],
+    "primary_opaque_triangles": 230,
+    "secondary_transparent_ids": [
+     "02be"
+    ],
+    "secondary_transparent_triangles": 24,
+    "status": "decoded"
+   },
+   "46": {
+    "primary_opaque_ids": [
+     "00eb",
+     "0118",
+     "0119",
+     "011b",
+     "0137",
+     "02bd",
+     "02c5"
+    ],
+    "primary_opaque_triangles": 344,
+    "secondary_transparent_ids": [
+     "0008",
+     "01a8",
+     "02be",
+     "03e0"
+    ],
+    "secondary_transparent_triangles": 35,
+    "status": "decoded"
+   },
+   "47": {
+    "primary_opaque_ids": [
+     "00eb",
+     "0118",
+     "0119",
+     "011b",
+     "0137",
+     "02bd",
+     "02c5"
+    ],
+    "primary_opaque_triangles": 644,
+    "secondary_transparent_ids": [
+     "02be",
+     "03de"
+    ],
+    "secondary_transparent_triangles": 30,
+    "status": "decoded"
+   },
+   "48": {
+    "primary_opaque_ids": [
+     "011b",
+     "0137",
+     "02b8",
+     "02bd",
+     "02c2",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 112,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "49": {
+    "primary_opaque_ids": [
+     "00eb",
+     "00fd",
+     "0118",
+     "0120",
+     "0123",
+     "0125",
+     "0137",
+     "02ba",
+     "02bd",
+     "02c2",
+     "02c4",
+     "02c6",
+     "02ce",
+     "0420",
+     "05d0"
+    ],
+    "primary_opaque_triangles": 252,
+    "secondary_transparent_ids": [
+     "02be"
+    ],
+    "secondary_transparent_triangles": 10,
+    "status": "decoded"
+   },
+   "5": {
+    "primary_opaque_ids": [
+     "00f0",
+     "02b7",
+     "02c2",
+     "02cf",
+     "02d1",
+     "0471"
+    ],
+    "primary_opaque_triangles": 106,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "50": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0123",
+     "0125",
+     "0137",
+     "02c6",
+     "02ce",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 162,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "51": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0123",
+     "0125",
+     "0137",
+     "02ce",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 157,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "52": {
+    "primary_opaque_ids": [
+     "0102",
+     "0123",
+     "0137",
+     "02ce",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 42,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "53": {
+    "primary_opaque_ids": [
+     "00eb",
+     "0102",
+     "02b8",
+     "02bd",
+     "02c2",
+     "02cf",
+     "02d1",
+     "0393",
+     "0422",
+     "05d1",
+     "05d3"
+    ],
+    "primary_opaque_triangles": 107,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 14,
+    "status": "decoded"
+   },
+   "54": {
+    "primary_opaque_ids": [
+     "0102",
+     "0123",
+     "0137",
+     "02ce",
+     "02cf",
+     "0393",
+     "05d6"
+    ],
+    "primary_opaque_triangles": 101,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 13,
+    "status": "decoded"
+   },
+   "55": {
+    "primary_opaque_ids": [
+     "0102",
+     "0123",
+     "0137",
+     "02ce",
+     "02cf",
+     "0393",
+     "05d6",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 198,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 14,
+    "status": "decoded"
+   },
+   "56": {
+    "primary_opaque_ids": [
+     "00eb",
+     "00fd",
+     "0102",
+     "0118",
+     "0123",
+     "0125",
+     "02b7",
+     "02ce",
+     "02cf",
+     "0393",
+     "0422",
+     "05d1",
+     "05d3",
+     "05d6",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 283,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 14,
+    "status": "decoded"
+   },
+   "57": {
+    "primary_opaque_ids": [
+     "00eb",
+     "00fd",
+     "0102",
+     "0118",
+     "0123",
+     "0125",
+     "02b7",
+     "02ce",
+     "02cf",
+     "02d3",
+     "0393",
+     "041e",
+     "05d0",
+     "05d1",
+     "05d4",
+     "05d5",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 337,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 14,
+    "status": "decoded"
+   },
+   "58": {
+    "primary_opaque_ids": [
+     "0102",
+     "0123",
+     "0137",
+     "02ce",
+     "02cf",
+     "0393",
+     "05d5"
+    ],
+    "primary_opaque_triangles": 97,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "59": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0123",
+     "0125",
+     "0137",
+     "02ce",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 126,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "6": {
+    "primary_opaque_ids": [
+     "00f0",
+     "02b7",
+     "02c2",
+     "02d1",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 46,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "60": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0123",
+     "0125",
+     "0137"
+    ],
+    "primary_opaque_triangles": 46,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "61": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "0123",
+     "0125",
+     "0128",
+     "0137",
+     "0140",
+     "02ac",
+     "0393",
+     "05d2",
+     "05d6"
+    ],
+    "primary_opaque_triangles": 172,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "62": {
+    "primary_opaque_ids": [
+     "0102",
+     "0118",
+     "011b",
+     "0140",
+     "02b7",
+     "02c2",
+     "0393",
+     "05d1",
+     "05d3",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 171,
+    "secondary_transparent_ids": [
+     "0008"
+    ],
+    "secondary_transparent_triangles": 8,
+    "status": "decoded"
+   },
+   "63": {
+    "primary_opaque_ids": [
+     "00f0",
+     "0102",
+     "011b",
+     "0134",
+     "02a3",
+     "02bb"
+    ],
+    "primary_opaque_triangles": 172,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "64": {
+    "primary_opaque_ids": [
+     "0102",
+     "011b",
+     "0134",
+     "02bb"
+    ],
+    "primary_opaque_triangles": 90,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "65": {
+    "primary_opaque_ids": [
+     "0102",
+     "011b",
+     "0134",
+     "02a3",
+     "02bd",
+     "02d3",
+     "02d5"
+    ],
+    "primary_opaque_triangles": 282,
+    "secondary_transparent_ids": [
+     "02be"
+    ],
+    "secondary_transparent_triangles": 2,
+    "status": "decoded"
+   },
+   "66": {
+    "primary_opaque_ids": [
+     "0102",
+     "011b",
+     "0134",
+     "02a3",
+     "02a5",
+     "02b3",
+     "02bb",
+     "02bd",
+     "02c0",
+     "02c4",
+     "02c5",
+     "02c6",
+     "02c7",
+     "02d4",
+     "02d5",
+     "0393",
+     "05d1",
+     "05d3",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 851,
+    "secondary_transparent_ids": [
+     "0008",
+     "0105",
+     "02b1",
+     "02b2",
+     "02be"
+    ],
+    "secondary_transparent_triangles": 76,
+    "status": "decoded"
+   },
+   "67": {
+    "primary_opaque_ids": [
+     "0102",
+     "0134",
+     "02a5",
+     "02bb",
+     "02c2",
+     "02c4",
+     "02d5",
+     "0393",
+     "05cf"
+    ],
+    "primary_opaque_triangles": 337,
+    "secondary_transparent_ids": [
+     "0105"
+    ],
+    "secondary_transparent_triangles": 6,
+    "status": "decoded"
+   },
+   "68": {
+    "primary_opaque_ids": [
+     "00fd",
+     "0102",
+     "011a",
+     "0123",
+     "0125",
+     "0134",
+     "0140",
+     "02a3",
+     "02ac",
+     "02bb",
+     "02c0",
+     "02c2",
+     "02c4",
+     "02c5",
+     "02c6",
+     "02c7",
+     "02d5",
+     "0393",
+     "05d1",
+     "05d3",
+     "05d6"
+    ],
+    "primary_opaque_triangles": 988,
+    "secondary_transparent_ids": [
+     "0105",
+     "02be"
+    ],
+    "secondary_transparent_triangles": 60,
+    "status": "decoded"
+   },
+   "69": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011a",
+     "0123",
+     "0134",
+     "02a3",
+     "02a7",
+     "02a8",
+     "02a9",
+     "02aa",
+     "02bb"
+    ],
+    "primary_opaque_triangles": 59,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "7": {
+    "primary_opaque_ids": [
+     "00f0",
+     "02b7",
+     "02c2",
+     "02cf",
+     "02d1"
+    ],
+    "primary_opaque_triangles": 64,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "70": {
+    "primary_opaque_ids": [
+     "0134",
+     "02a5",
+     "0393"
+    ],
+    "primary_opaque_triangles": 22,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "71": {
+    "primary_opaque_ids": [
+     "02b7",
+     "02c2",
+     "02c6",
+     "02cf",
+     "02d1",
+     "0471",
+     "05d0",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 207,
+    "secondary_transparent_ids": [
+     "02be"
+    ],
+    "secondary_transparent_triangles": 4,
+    "status": "decoded"
+   },
+   "72": {
+    "primary_opaque_ids": [
+     "00b5",
+     "0101",
+     "02ba",
+     "02d3"
+    ],
+    "primary_opaque_triangles": 108,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "73": {
+    "primary_opaque_ids": [
+     "011b",
+     "02ba",
+     "02cf",
+     "0471"
+    ],
+    "primary_opaque_triangles": 88,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "74": {
+    "primary_opaque_ids": [
+     "011b",
+     "029f",
+     "02ba",
+     "02cf",
+     "0471",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 132,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "75": {
+    "primary_opaque_ids": [
+     "011b",
+     "02a6",
+     "02ba",
+     "02cf",
+     "041b",
+     "041e",
+     "0422",
+     "0471"
+    ],
+    "primary_opaque_triangles": 56,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "76": {
+    "primary_opaque_ids": [
+     "011b",
+     "029f",
+     "02ba",
+     "02cf",
+     "0471"
+    ],
+    "primary_opaque_triangles": 88,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "77": {
+    "primary_opaque_ids": [
+     "00f0",
+     "011b",
+     "02ba",
+     "02cf",
+     "0471",
+     "05d0"
+    ],
+    "primary_opaque_triangles": 110,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   },
+   "8": {
+    "primary_opaque_ids": [
+     "00f0",
+     "02ab",
+     "02ac",
+     "02b7",
+     "02c2",
+     "02cf",
+     "02d1",
+     "05d2",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 237,
+    "secondary_transparent_ids": [
+     "02be"
+    ],
+    "secondary_transparent_triangles": 30,
+    "status": "decoded"
+   },
+   "9": {
+    "primary_opaque_ids": [
+     "0120",
+     "0123",
+     "02b7",
+     "02d1",
+     "02d3",
+     "05d8"
+    ],
+    "primary_opaque_triangles": 46,
+    "secondary_transparent_ids": [],
+    "secondary_transparent_triangles": 0,
+    "status": "decoded"
+   }
+  },
+  "scope": "primary/opaque Facility background texture IDs, with the stage's secondary/transparent background ids recorded separately; not an all-material texture map of the level",
+  "secondary_transparent_ids": {
+   "0008": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     32,
+     32
+    ],
+    "rooms": [
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     39,
+     43,
+     44,
+     46,
+     53,
+     54,
+     55,
+     56,
+     57,
+     61,
+     62,
+     66
+    ],
+    "secondary_transparent_triangles": 200,
+    "xbla": "direct"
+   },
+   "0105": {
+    "community": "direct",
+    "n64": [
+     64,
+     32
+    ],
+    "rooms": [
+     66,
+     67,
+     68
+    ],
+    "secondary_transparent_triangles": 22,
+    "xbla": "direct"
+   },
+   "01a8": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     128,
+     16
+    ],
+    "rooms": [
+     46
+    ],
+    "secondary_transparent_triangles": 2,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02a2": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     64,
+     64
+    ],
+    "rooms": [
+     15
+    ],
+    "secondary_transparent_triangles": 4,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02b1": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "rooms": [
+     66
+    ],
+    "secondary_transparent_triangles": 16,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02b2": {
+    "community": "direct",
+    "n64": [
+     128,
+     16
+    ],
+    "rooms": [
+     66
+    ],
+    "secondary_transparent_triangles": 30,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "02be": {
+    "community": "direct",
+    "n64": [
+     32,
+     64
+    ],
+    "rooms": [
+     8,
+     32,
+     44,
+     45,
+     46,
+     47,
+     49,
+     65,
+     66,
+     68,
+     71
+    ],
+    "secondary_transparent_triangles": 230,
+    "xbla": "direct"
+   },
+   "03dd": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     64,
+     64
+    ],
+    "rooms": [
+     44
+    ],
+    "secondary_transparent_triangles": 2,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "03de": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     64,
+     64
+    ],
+    "rooms": [
+     47
+    ],
+    "secondary_transparent_triangles": 2,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "03e0": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     64,
+     64
+    ],
+    "rooms": [
+     46
+    ],
+    "secondary_transparent_triangles": 2,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   },
+   "058c": {
+    "community": "direct",
+    "n64": [
+     64,
+     64
+    ],
+    "rooms": [
+     12
+    ],
+    "secondary_transparent_triangles": 18,
+    "xbla": "direct"
+   },
+   "05b9": {
+    "community": "absent",
+    "community_reason": "not in the mapping table",
+    "n64": [
+     64,
+     64
+    ],
+    "rooms": [
+     13
+    ],
+    "secondary_transparent_triangles": 2,
+    "xbla": "absent",
+    "xbla_reason": "not in the mapping table"
+   }
+  },
+  "stage": "facility",
+  "tables": [
+   {
+    "path": "tools/texpack/mapping/xbla-accepted.json",
+    "sha256": "18637dddc6b69bc5428027598814a6b7eb259d74b4645df5949db3c21f2db7fd"
+   },
+   {
+    "path": "tools/texpack/mapping/community.json",
+    "sha256": "e2cdfe75ac8e661d4288836b73eb63dde1500332e03d406a93a769f3d7a02125"
+   }
+  ],
+  "triangles_compared": 14151
+ },
+ "provenance": {
+  "checkout_sources": [
+   {
+    "about": "compressed sizes and hit types; carries no dimensions",
+    "path": "assets/images.def",
+    "sha256": "01fde9bf2934b82460eaefc55ed7e8c2d706290489eeef8b3f9bbb243973ea09"
+   },
+   {
+    "path": "tools/texpack/mapping/xbla-accepted.json",
+    "sha256": "18637dddc6b69bc5428027598814a6b7eb259d74b4645df5949db3c21f2db7fd"
+   },
+   {
+    "path": "tools/texpack/mapping/community.json",
+    "sha256": "e2cdfe75ac8e661d4288836b73eb63dde1500332e03d406a93a769f3d7a02125"
+   }
+  ],
+  "notes": [
+   {
+    "path": "images text and font/imageTypes.txt",
+    "sha256": "76ae80a935a2feae7763616f5a54afb9c547a1d51385a6cee8139057103788db"
+   }
+  ],
+  "production_commit": "e194a9f70fa341e861d69662975437e844d302fd",
+  "rom": {
+   "about": "the supported ROM's public identity, from docs/xbla-setup.md; no ROM byte is recorded here",
+   "bytes": 12582912,
+   "sha1": "abe01e4aeb033b6c0836819f549c791b26cfde83"
+  },
+  "rom_derived": [
+   {
+    "about": "the stage background, decoded read-only from the user's own ROM; not a file in the checkout",
+    "asset": "assets/obseg/bg/bg_ark_all_p.bin",
+    "bytes": 200576,
+    "reader": "tools/texpack/uvcarry.py rom_file",
+    "rom_sha1": "abe01e4aeb033b6c0836819f549c791b26cfde83",
+    "sha256": "1a70a9b0ab2c8747703b56bcf8cb160ab081bec52f801984fba61093e6d757a6"
+   }
+  ]
+ },
+ "schema_version": 1,
+ "set": "facility-texture-map"
+}

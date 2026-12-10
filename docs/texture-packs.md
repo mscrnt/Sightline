@@ -1012,6 +1012,28 @@ the cartridge's bars of text were).
 - Effects frames (explosions, smoke) are drawn through a separate path and
   are not covered by the available mappings.
 
+### Facility room texture map
+
+`tools/texpack/mapping/facility-room-textures.json` records which cartridge
+texture ids each of Facility's 77 background rooms uses. It separates the
+70 ids in the opaque pass from the 12 in the transparent pass, gives their
+logical dimensions, and labels XBLA and Community replacements against the
+accepted mapping tables. These are source-derived identities and counts, not
+artwork. Props, characters, weapons, the sky and HUD are outside this map.
+
+`tools/texpack/facility_map.py` regenerates and checks the JSON from the
+supported ROM, the background decoders, the image-type notes and the two
+accepted mapping tables. For example, from a checkout with those inputs:
+
+```powershell
+& .venv\Scripts\python.exe -I -B tools\texpack\facility_map.py --out tools\texpack\mapping\facility-room-textures.json --check
+& .venv\Scripts\python.exe -I -B tools\texpack\test_facility_map.py
+```
+
+The JSON can be read without Unreal or the generator. Its provenance hashes
+identify the source data and tables used to produce it; the generated file
+contains no ROM bytes, geometry or replacement images.
+
 ### Measuring it yourself
 
 ```
