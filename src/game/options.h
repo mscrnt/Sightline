@@ -145,6 +145,12 @@ typedef enum WATCH_GAME_OPTIONS_INDEX {
  *                                         120 / 144 / 165 / 240 / unlimited)
  *                                       / show fps  off on (#87)
  *                                       / aspect ratio  -  16:9  + / [bar] field of view  91 / back
+ *                          audio     -> [bar] master   100%  (the host output gain,
+ *                                         src/platform/sl_audio.h)
+ *                                       / [bar] music     100%  (mTrack2Vol, the value
+ *                                         Rare's own Game Options slider drives)
+ *                                       / [bar] effects   100%  (the sfx slots' volume,
+ *                                         likewise) / back
  *                          controls  -> button layout        DEFAULT (#63)
  *                                       / stick layout       DEFAULT (#63)
  *                                       / stick tuning -> (a second-level child, #51)
@@ -281,6 +287,31 @@ typedef enum WATCH_GAME_OPTIONS_INDEX {
                                   * row above is off; sl_settings.h states what each
                                   * position means. Through sl_weapon_wheel_mode / _set,
                                   * which the front end's GAMEPLAY tab also calls. */
+/* THE THREE VOLUME ROWS of the AUDIO child. All three are SLIDER rows - the
+ * MUSIC / FX bars of Rare's own Game Options page, which is the look the #50
+ * requirement asked every range row to take - and all three print a PERCENT,
+ * so one number means the same thing on the watch, on the front end's AUDIO
+ * tab and in the launcher.
+ *
+ * TWO DIFFERENT KINDS OF STATE, kept apart and never copied:
+ *
+ *   MASTER   the HOST OUTPUT gain (src/platform/sl_audio.h sl_master_volume /
+ *            _set / _step), stored in the settings file. It scales the
+ *            finished PCM after the recorder tap, so nothing the simulation or
+ *            a parity comparison reads can see it.
+ *   MUSIC    mTrack2Vol, through get_mTrack2Vol / set_mTrack2Vol - the SAME
+ *            live value Rare's own slider on the Game Options page drives, so
+ *            the two rows cannot disagree and this page holds no second copy.
+ *            It reaches the save file through the cartridge's own watch-close
+ *            commit, exactly as that slider's edits do.
+ *   EFFECTS  the sfx slots' volume, through
+ *            call_sndGetSfxSlotFirstNaturalVolume / sub_GAME_7F0A91A0 - again
+ *            the Game Options page's own value. */
+#define SL_WROW_VALUE_MASTER 29
+#define SL_WROW_VALUE_MUSIC  30
+#define SL_WROW_VALUE_FX     31
+#define SL_WROW_IS_VOLUME(k) ((k) == SL_WROW_VALUE_MASTER || (k) == SL_WROW_VALUE_MUSIC \
+                              || (k) == SL_WROW_VALUE_FX)
 /* The #56 mode rows: toggle rows with hold / toggle for their two cells. The
  * wheel's mode row shares the pair, so its cells read the same two words. */
 #define SL_WROW_IS_MODE(k) ((k) == SL_WROW_TOGGLE_SMODE || (k) == SL_WROW_TOGGLE_CMODE \
@@ -292,7 +323,7 @@ typedef enum WATCH_GAME_OPTIONS_INDEX {
                              || (k) == SL_WROW_VALUE_WMODE || (k) == SL_WROW_VALUE_RES \
                              || (k) == SL_WROW_VALUE_WDETAIL || (k) == SL_WROW_VALUE_PRESENTATION \
                              || (k) == SL_WROW_VALUE_FPS || (k) == SL_WROW_VALUE_PERFOPT \
-                             || SL_WROW_IS_PAD_TUNE(k))
+                             || SL_WROW_IS_PAD_TUNE(k) || SL_WROW_IS_VOLUME(k))
 /* The #51 controller tuning rows, and each one's id for sl_pad_tune_*. */
 #define SL_WROW_IS_PAD_TUNE(k) ((k) == SL_WROW_VALUE_PSENS || (k) == SL_WROW_VALUE_PDZ || (k) == SL_WROW_VALUE_MDZ)
 #define SL_WROW_PAD_TUNE_ID(k) ((k) == SL_WROW_VALUE_PSENS ? 0 : (k) == SL_WROW_VALUE_PDZ ? 1 : 2)
@@ -319,7 +350,7 @@ typedef enum WATCH_GAME_OPTIONS_INDEX {
  * column XOFFSET_1 is its left edge, SL_SIGHTLINE_X_BARVALUE its right. */
 #define SL_WROW_IS_SLIDER(k) ((k) == SL_WROW_VALUE_FOV \
                               || (k) == SL_WROW_VALUE_MSENS || (k) == SL_WROW_VALUE_SSENS \
-                              || SL_WROW_IS_PAD_TUNE(k))
+                              || SL_WROW_IS_PAD_TUNE(k) || SL_WROW_IS_VOLUME(k))
 #define SL_SIGHTLINE_SLIDER_EXTRA      8
 #define SL_SIGHTLINE_BAR_ABOVE         8
 #define SL_SIGHTLINE_BAR_X0            WATCH_SCREEN_SELECT_RECTANGLE_MIN_X
@@ -333,7 +364,12 @@ typedef enum WATCH_GAME_OPTIONS_INDEX {
 #define SL_WVIEW_STICK      4   /* STICK TUNING (#51): CONTROLS' second-level child */
 #define SL_WVIEW_GRAPHICS   5   /* GRAPHICS (#43, 2026-09-21): world detail, presentation,
                                  * optimized rendering, back */
-#define SL_WVIEW_COUNT      6
+#define SL_WVIEW_AUDIO      6   /* AUDIO: master, music, effects, back - three slider rows
+                                 * with one bar each, well inside the face (CONTROLS holds
+                                 * nine rows with two bars). Music and Effects are the same
+                                 * live values Rare's Game Options page drives, so this
+                                 * child is a second VIEW and not a second copy. */
+#define SL_WVIEW_COUNT      7
 #define SL_WVIEW_ROWS_MAX   9   /* CONTROLS: button layout, stick layout, stick tuning, controller, invert, two sensitivities, bindings, back (#63, #51) */
 #define SL_WVIEW_DEPTH_MAX  2   /* the back stack: SIGHTLINE -> CONTROLS -> STICK TUNING */
 /* The #45 value rows' three cells: `-` steps down, `+` steps up, the value
@@ -359,6 +395,12 @@ void        sl_sightline_click(s32 row, s32 value);
  * snapped to the value's own step grid (a click or a drag on the bar,
  * sl_watch_pointer.c). Any other row: nothing. */
 void        sl_sightline_slide(s32 row, f32 t);
+/* The end of a held bar interaction: what a slider row deferred is written.
+ * Idempotent and a no-op for the rows that defer nothing, so the pointer layer
+ * calls it on every path a drag can end by - mouse-up, a page change, the
+ * watch closing. Only the MASTER row defers anything today: its value is in
+ * the settings file, which is otherwise replaced on every 5% step. */
+void        sl_sightline_slide_release(void);
 void        sl_sightline_back(void);                 /* one level up; nothing at the top */
 void        sl_sightline_request_back(void);         /* Escape: taken on the next navigation tick */
 s32         sl_sightline_child_open(void);           /* a child view (not the top) is in force */
@@ -385,6 +427,30 @@ s32         sl_sightline_row_y(s32 row);             /* the label's y in the vie
 #define SL_WATCH_BINDINGS_X_VALUE      0xB4
 #define SL_WATCH_BINDINGS_X_V0         0x9C
 #define SL_WATCH_BINDINGS_X_V1         0xE4
+
+/* THE GAME's TWO VOLUMES AS A PERCENT - the one place the conversion and the
+ * step grid live, so the watch's AUDIO child and the front end's AUDIO tab
+ * cannot drift apart and no surface holds a second copy of the value. `which`
+ * is SL_GVOL_MUSIC or SL_GVOL_FX; the value itself stays Rare's own live
+ * 0..VOLUME_MAX global (options.h's three-volume note above), and these only
+ * read and write it.
+ *
+ * WHY A PERCENT, AND WHY THIS GRID. The save stores each volume as one byte
+ * (file2.c, the value >> 7) and the launcher prints that byte as
+ * (byte * 100 + 127) / 255. Every multiple of SL_GVOL_STEP survives value ->
+ * byte -> percent unchanged (all 21 grid points), so a level set in the game
+ * reads back as the same percent in the launcher and the other way round.
+ * Rare's own slider on the Game Options page is untouched and still steps by
+ * WATCH_VOL_ADJUST_STEP: these rows share the VALUE, not the grid, and show
+ * the percent of whatever is in force however it was set. */
+#define SL_GVOL_MUSIC 0
+#define SL_GVOL_FX    1
+#define SL_GVOL_STEP  5
+s32  sl_game_volume_pct(s32 which);
+void sl_game_volume_set_pct(s32 which, s32 pct);
+void sl_game_volume_step(s32 which, s32 dir);
+f32  sl_game_volume_fraction(s32 which);
+void sl_game_volume_set_fraction(s32 which, f32 t);
 #endif
 
 typedef enum WATCH_BRIEF_INDEX {

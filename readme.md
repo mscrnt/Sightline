@@ -14,9 +14,9 @@ Sightline does **not** include the GoldenEye 007 ROM or optional artwork packs. 
 
 ## Start playing
 
-The latest release is **v0.6.0** for 64-bit Windows 10 and 11.
+The latest release is **v0.6.1** for 64-bit Windows 10 and 11.
 
-1. Download **Sightline-v0.6.0-setup.exe** from the [v0.6.0 release page](https://github.com/mscrnt/Sightline/releases/tag/v0.6.0) and run it. The setup also upgrades an installed v0.5.0 copy.
+1. Download **Sightline-v0.6.1-setup.exe** from the [v0.6.1 release page](https://github.com/mscrnt/Sightline/releases/tag/v0.6.1) and run it. Setup can upgrade an earlier installation.
 2. Choose your compatible game file. Keep it where it is, or let setup copy or move it into Sightline. You can also choose optional artwork during setup.
 3. Start **Sightline** from its shortcut. The launcher lets you choose your display and play options before you start the game.
 
@@ -60,19 +60,19 @@ The game skips visual styles whose required artwork is not installed. The instal
 
 | Version | What changed |
 | --- | --- |
+| [v0.6.1](https://github.com/mscrnt/Sightline/releases/tag/v0.6.1) | Audio playback and startup fixes, shared volume controls, improved sprint and crouch controls, and tank sound and stability fixes. |
 | [v0.6.0](https://github.com/mscrnt/Sightline/releases/tag/v0.6.0) | Native 64-bit Windows game and launcher, weapon wheel and weapon-class keys, launcher presets, and installation and artwork improvements. |
 | [v0.5.0](https://github.com/mscrnt/Sightline/releases/tag/v0.5.0) | Added a guided installer, Sightline Launcher, portable ZIP, optional artwork setup, and signed update checks. |
 | [v0.4.1](https://github.com/mscrnt/Sightline/releases/tag/v0.4.1) | Saves persist across restarts; unavailable visual styles are skipped; save-file labels are centered. |
 | [v0.4.0](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) | Added an optional Optimized Rendering setting. |
-| [v0.3.0](https://github.com/mscrnt/Sightline/releases/tag/v0.3.0) | Added visual styles, enhanced world detail, and frame-rate choices. |
 
 [Browse older releases](https://github.com/mscrnt/Sightline/releases).
 
-An intermittent NVIDIA OpenGL startup crash was reported on earlier 32-bit builds. Its status on v0.6.0 has not been confirmed. See the [v0.4.0 notes](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) for the original report.
+An intermittent NVIDIA OpenGL startup crash was reported on earlier 32-bit builds. Its status on the current 64-bit release has not been confirmed. See the [v0.4.0 notes](https://github.com/mscrnt/Sightline/releases/tag/v0.4.0) for the original report.
 
 ## What's next
 
-Next, we're working toward online multiplayer. See the [player roadmap](https://github.com/users/mscrnt/projects/9) for current plans and progress. No date has been announced for the next release.
+Next, we're exploring a Vulkan renderer for v0.7.0. See the [player roadmap](https://github.com/users/mscrnt/projects/9) for current plans and progress. No date has been announced for the next release.
 
 ## Help, credits, and source
 

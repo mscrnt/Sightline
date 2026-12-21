@@ -7,22 +7,51 @@ $portable = Split-Path -Parent $PSScriptRoot
 $playerData = Join-Path $portable 'player-data'
 $converter = Join-Path $portable 'tools\xbla\tools\windows\prepare-xbla.ps1'
 
-function Pick-File([string]$Title, [string]$Filter) {
+# Two files are needed, and they are asked for in a fixed order. The step
+# number belongs in every dialog title and in the console text: a title that
+# named no step left the first picker indistinguishable from the second, so the
+# .7z archive was offered to the ROM picker, whose .z64 filter does not list it
+# - which looks exactly like a tool refusing a file type it does accept.
+$ROM_STEP = 'Step 1 of 2: choose your GoldenEye 007 USA ROM (.z64)'
+$ROM_FILTER = 'GoldenEye 007 ROM (*.z64)|*.z64'
+$ARCHIVE_STEP = 'Step 2 of 2: choose the XBLA archive (.7z)'
+$ARCHIVE_FILTER = 'XBLA archive (*.7z)|*.7z'
+
+# Building the dialog is separate from showing it so its configuration can be
+# constructed and read in a test without a window appearing. No folder is
+# preselected: the picker opens where Windows last left it, which is the
+# player's own working folder rather than a path chosen here.
+function New-PickerDialog([string]$Title, [string]$Filter) {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     $dialog.Title = $Title
     $dialog.Filter = $Filter
     $dialog.CheckFileExists = $true
+    return $dialog
+}
+
+function Pick-File([string]$Title, [string]$Filter) {
+    $dialog = New-PickerDialog $Title $Filter
     try {
         if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
-            throw 'No file was selected; artwork was not changed.'
+            throw "$Title - no file was selected; artwork was not changed."
         }
         return $dialog.FileName
     } finally { $dialog.Dispose() }
 }
 
-if (-not $Rom) { $Rom = Pick-File 'Choose your GoldenEye 007 USA .z64 file' 'GoldenEye ROM (*.z64)|*.z64' }
-if (-not $Archive) { $Archive = Pick-File 'Choose your XBLA artwork .7z archive' 'XBLA archive (*.7z)|*.7z' }
+if (-not $Rom -or -not $Archive) {
+    $romNote = if ($Rom) { ' - already given with -Rom' } else { '' }
+    $archiveNote = if ($Archive) { ' - already given with -Archive' } else { '' }
+    Write-Host 'XBLA artwork needs two files you already own, in this order:'
+    Write-Host ('  Step 1 of 2: your GoldenEye 007 USA ROM (.z64)' + $romNote)
+    Write-Host ('  Step 2 of 2: the XBLA archive (.7z)' + $archiveNote)
+    Write-Host 'A file picker opens for each file still needed, and its title names the step.'
+    Write-Host 'Nothing is read and nothing is changed until both files have been chosen.'
+}
+
+if (-not $Rom) { $Rom = Pick-File $ROM_STEP $ROM_FILTER }
+if (-not $Archive) { $Archive = Pick-File $ARCHIVE_STEP $ARCHIVE_FILTER }
 $Rom = (Resolve-Path -LiteralPath $Rom).ProviderPath
 $Archive = (Resolve-Path -LiteralPath $Archive).ProviderPath
 if ([IO.Path]::GetExtension($Rom) -ine '.z64' -or [IO.Path]::GetExtension($Archive) -ine '.7z') {
@@ -61,8 +90,17 @@ try {
     while (-not $controller.HasExited) {
         $statusPath = Join-Path $control 'status.txt'
         if (Test-Path -LiteralPath $statusPath -PathType Leaf) {
+            # The controller atomically replaces this file. A read can briefly
+            # collide with that replacement; the next poll gets the new status.
+            $statusLines = @()
+            try {
+                $statusLines = @(Get-Content -LiteralPath $statusPath -ErrorAction Stop)
+            } catch {
+                if ($_.FullyQualifiedErrorId -notlike 'GetContentReaderIOError,*' -and
+                    $_.FullyQualifiedErrorId -notlike 'PathNotFound,*') { throw }
+            }
             $status = @{}
-            foreach ($line in (Get-Content -LiteralPath $statusPath)) {
+            foreach ($line in $statusLines) {
                 $parts = $line -split '\|', 2
                 if ($parts.Count -eq 2) { $status[$parts[0]] = $parts[1] }
             }

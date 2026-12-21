@@ -144,6 +144,31 @@ foreach ($t in @('sl_wheel_slot_class', 'sl_wheel_slot_quick', 'sl_wheel_slot_ha
     }
 }
 
+# The sprint-transition case models the movement seam's cap rule, because the
+# rule sits inside bondviewProcessInput and the game cannot be linked here.
+# Refuse to build if the production rule no longer has the shape the model
+# mirrors: a model that drifts proves nothing about the code it stands in for.
+$seamText = Get-Content -Raw -LiteralPath (Join-Path $repo 'src\game\bondview2.c')
+foreach ($line in @(
+        '#define SL_SPRINT_Q 1.08f',
+        'g_CurrentPlayer->speedforwards *= 1.08f;',
+        'g_CurrentPlayer->speedforwards *= g_CurrentPlayer->speedboost;',
+        'f32 sl_f = g_CurrentPlayer->speedforwards;',
+        'f32 sl_s = g_CurrentPlayer->speedsideways * SL_SPRINT_Q;',
+        'f32 sl_fmax = 1.08f * g_CurrentPlayer->speedboost;',
+        'f32 sl_req = sqrtf(sl_f * sl_f + sl_s * sl_s);',
+        'f32 sl_cap = sqrtf(sl_fmax * sl_fmax + SL_SPRINT_Q * SL_SPRINT_Q);',
+        'if (sl_req > 0.0f && sl_req < sl_cap)')) {
+    if (-not $seamText.Contains($line)) {
+        throw "inputtest.ps1: the sprint seam in src/game/bondview2.c no longer contains '$line'; update the model in tools/native/inputtest.c (seam_speed) with it"
+    }
+}
+# The seam must stay native-only, so the cartridge build sees none of it.
+$guard = [regex]::Match($seamText, '#ifndef __sgi(?:(?!#endif).)*?sl_req < sl_cap', 'Singleline')
+if (-not $guard.Success) {
+    throw 'inputtest.ps1: the sprint seam is no longer inside a #ifndef __sgi guard.'
+}
+
 $savedPath = $env:PATH
 $savedCwd  = (Get-Location).Path
 try {
@@ -172,7 +197,7 @@ try {
     # process): a failure there is the exit code; the main run follows either
     # way, so a failure in either place stays visible in the output.
     $rcCases = 0
-    foreach ($case in @('mouse-invert-store', 'mouse-invert-nostore', 'mouse-sens', 'modern-pad', 'pad-tune', 'pad-tune-invert', 'hold-toggle', 'pad-wheel')) {
+    foreach ($case in @('mouse-invert-store', 'mouse-invert-nostore', 'mouse-sens', 'modern-pad', 'pad-tune', 'pad-tune-invert', 'hold-toggle', 'pad-wheel', 'sprint-transition', 'aim-controls')) {
         $env:INPUTTEST_CASE = $case
         & $exe
         if ($LASTEXITCODE -ne 0) { $rcCases = $LASTEXITCODE }

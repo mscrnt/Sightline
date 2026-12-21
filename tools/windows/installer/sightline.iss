@@ -98,6 +98,7 @@ Source: "{#PayloadDir}\tools\get-textures.ps1"; DestDir: "{app}\tools"; Flags: i
 Source: "{#PayloadDir}\tools\community-source.json"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#PayloadDir}\tools\mapping\community.json"; DestDir: "{app}\tools\mapping"; Flags: ignoreversion
 Source: "..\launcher\update-sightline.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "..\export-run.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#XblaToolkitDir}\*"; DestDir: "{app}\tools\xbla"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#XblaToolkitDir}\vendor\7z.exe"; DestDir: "{tmp}"; Flags: dontcopy
 

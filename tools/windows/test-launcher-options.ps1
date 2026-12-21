@@ -124,6 +124,58 @@ if (-not ($askAt -ge 0 -and $askAt -lt $questionAt -and $partialAt -ge 0 -and $p
     throw 'update-sightline.ps1 no longer reports its phases where the launcher relies on them.'
 }
 Write-Output 'update checker phase reports (update-sightline.ps1): pass'
+# Share recording runs tools\export-run.ps1 beside the launcher, hidden, with
+# the parameter names the real exporter declares, and promises nothing the
+# exporter leaves out (the audio capture is never packaged). The exporter's
+# own behaviour is tools/windows/test-export-run.ps1.
+$exporter = Get-Content -Raw (Join-Path $PSScriptRoot 'export-run.ps1')
+$paramAt = $exporter.IndexOf("param(`r`n")
+if ($paramAt -lt 0) { $paramAt = $exporter.IndexOf("param(`n") }
+$paramEnd = if ($paramAt -ge 0) { $exporter.IndexOf("`n)", $paramAt) } else { -1 }
+$paramBlock = if ($paramEnd -gt $paramAt) { $exporter.Substring($paramAt, $paramEnd - $paramAt) } else { '' }
+$shareAt = $launcherSrc.IndexOf('static void share_start(')
+$shareCmd = if ($shareAt -ge 0) { $launcherSrc.Substring($shareAt, [Math]::Min(3000, $launcherSrc.Length - $shareAt)) } else { '' }
+foreach ($name in 'RunPath', 'OutDir', 'Quiet', 'ResultFile') {
+    if (-not $paramBlock.Contains("`$$name")) {
+        throw "export-run.ps1 no longer declares a -$name parameter the launcher passes."
+    }
+    if (-not $shareCmd.Contains("-$name ")) { throw "The launcher no longer passes -$name to the exporter." }
+}
+if (-not ($shareCmd.Contains('tools\\export-run.ps1') -and $shareCmd.Contains('SW_HIDE') -and
+          $shareCmd.Contains('CREATE_NO_WINDOW') -and $shareCmd.Contains('-NonInteractive') -and
+          $shareCmd.Contains('WaitForSingleObject(process.hProcess, 180000)'))) {
+    throw 'sightline_launcher.c no longer runs the staged exporter hidden, non-interactive and with a limit.'
+}
+if ($launcherSrc.Contains('audio.s16')) {
+    throw 'sightline_launcher.c names audio.s16, which the exporter never packages.'
+}
+Write-Output 'launcher share-recording invocation (sightline_launcher.c, export-run.ps1): pass'
+
+# The exporter is staged where the launcher looks, in both packages.
+$staging = @{
+    'build-launcher.ps1'            = "Join-Path `$toolsOut 'export-run.ps1'"
+    'installer\sightline.iss'       = 'Source: "..\export-run.ps1"; DestDir: "{app}\tools"'
+    'build-portable-preview.ps1'    = "Join-Path `$folder 'tools\export-run.ps1'"
+}
+foreach ($file in $staging.Keys) {
+    $text = Get-Content -Raw (Join-Path $PSScriptRoot $file)
+    if (-not $text.Contains($staging[$file])) { throw "$file no longer stages tools\export-run.ps1." }
+}
+# The installer's Source path is relative to the .iss file; a typo there only
+# shows when the installer is compiled, so it is resolved here.
+$issDir = Join-Path $PSScriptRoot 'installer'
+foreach ($line in (Get-Content -LiteralPath (Join-Path $issDir 'sightline.iss'))) {
+    if ($line -cnotmatch '^Source: "(\.\.[^"]+)"') { continue }
+    $resolved = [IO.Path]::GetFullPath((Join-Path $issDir $Matches[1]))
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "sightline.iss stages a file that is not there: $($Matches[1])"
+    }
+}
+$portable = Get-Content -Raw (Join-Path $PSScriptRoot 'build-portable-preview.ps1')
+if (-not $portable.Contains("'tools/export-run.ps1'")) {
+    throw 'build-portable-preview.ps1 no longer requires tools/export-run.ps1 in the ZIP it verifies.'
+}
+Write-Output 'exporter staged in both packages (build-launcher, installer, portable): pass'
 $base = [System.IO.Path]::GetFullPath((Join-Path $repo 'build\launcher-optionstest'))
 New-Item -ItemType Directory -Force -Path $base | Out-Null
 

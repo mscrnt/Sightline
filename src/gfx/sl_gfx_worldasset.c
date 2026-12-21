@@ -2738,11 +2738,139 @@ static unsigned fill_hash(unsigned long long k)
     return (unsigned) k;
 }
 
+/* The order, as a qsort comparator. Since fill_sort below took over the build
+ * (see there) this survives only as that sort's oracle, so it is compiled
+ * into the self-test alone - left in the ordinary build it is a function
+ * nothing calls, which -Wall reports and this file's test suites treat as a
+ * failure. */
+#ifdef SL_WA_SELFTEST
 static int fill_cmp(const void *x, const void *y)
 {
     const struct fill_pair *a = (const struct fill_pair *) x, *b = (const struct fill_pair *) y;
     if (a->key != b->key) return a->key < b->key ? -1 : 1;
     return a->tri < b->tri ? -1 : a->tri > b->tri;
+}
+#endif
+
+/* THE PAIRS SORTED WITH THE ORDER INLINED, which is the grid build's cost.
+ * Measured offline on the prepared XBLA Dam background (110,615 triangles,
+ * 90,166 of them depth-writing, 649,447 (cell, triangle) pairs), x64, -O2,
+ * warm cache: sl_wa_fill_set took a median 81.0 ms over 24 repetitions, and a
+ * stage-timed copy of it charged a median 53.0 ms of that to the library
+ * qsort over those pairs - 66% of the build, and, once the coplanar walk was
+ * repaired, the largest single piece left of the Dam's first XBLA frame
+ * (docs/backlog.md, B-DAMSTALL). The cost is not the ordering: it is one
+ * indirect call per comparison, over a count that goes as n log n (some 12
+ * million here).
+ * With the same order inlined that stage is 24.0 ms and the build 52.6 ms.
+ * The win follows the pair count rather than the stage - Statue 169.3 to
+ * 108.5 ms, Frigate 69.1 to 48.4, Surface 48.0 to 30.2, Facility 17.5 to
+ * 11.3, each a median of 24 - and is larger on x86, where the Dam's build
+ * goes 104.5 to 58.2 ms.
+ *
+ * WHY THE RESULT IS THE SAME BYTES, not merely an equivalent grid: fill_cmp
+ * is a total order, and two pairs it calls equal are equal in both fields,
+ * so they are indistinguishable in the sorted array. A sorted arrangement of
+ * the input is therefore unique, and every correct sort produces it. Checked
+ * rather than assumed: on all 312 prepared bundles the whole built grid -
+ * counts, cell table, run table, per-triangle boxes, run-ordered boxes and
+ * the component-major copy - and a fixed battery of distance, aligned-distance
+ * and open-hole answers are byte-identical to the qsort build's, on x64 and
+ * x86; st_fill_sort below holds this sort to qsort on randomised arrays,
+ * including duplicate keys, equal pairs and the sizes around the insertion
+ * cutoff. fill_cmp stays as that test's oracle.
+ *
+ * Introsort, so the worst case is bounded: median-of-three quicksort, a
+ * final insertion pass under the cutoff, and heapsort once the recursion
+ * depth exceeds 2*log2(n) - an adversarial key distribution costs
+ * O(n log n), never O(n^2). Measured alternatives that did NOT pay and are
+ * not taken: packing fill_pair to 12 bytes (24.4-25.5 ms, slightly worse),
+ * reusing the run's hash slot in the cell table and reordering the
+ * component-major copy (both inside the run-to-run noise). */
+static int fill_less(const struct fill_pair *a, const struct fill_pair *b)
+{
+    return a->key != b->key ? a->key < b->key : a->tri < b->tri;
+}
+
+#define FILL_SORT_SMALL 24u                /* at or under this, one insertion pass */
+
+static void fill_sort_small(struct fill_pair *p, unsigned n)
+{
+    unsigned i, j;
+    for (i = 1; i < n; i++) {
+        const struct fill_pair v = p[i];
+        for (j = i; j > 0 && fill_less(&v, &p[j - 1]); j--) p[j] = p[j - 1];
+        p[j] = v;
+    }
+}
+
+/* The depth fallback. Sift down from each parent, then pop the root n-1
+ * times: O(n log n) whatever the input looks like. */
+static void fill_sort_heap(struct fill_pair *p, unsigned n)
+{
+    unsigned end;
+    for (end = n / 2u; end-- > 0u; ) {
+        unsigned root = end;
+        for (;;) {
+            unsigned c = 2u * root + 1u;
+            if (c >= n) break;
+            if (c + 1u < n && fill_less(&p[c], &p[c + 1u])) c++;
+            if (!fill_less(&p[root], &p[c])) break;
+            { const struct fill_pair t = p[root]; p[root] = p[c]; p[c] = t; }
+            root = c;
+        }
+    }
+    for (end = n; end-- > 1u; ) {
+        unsigned root = 0u;
+        { const struct fill_pair t = p[0]; p[0] = p[end]; p[end] = t; }
+        for (;;) {
+            unsigned c = 2u * root + 1u;
+            if (c >= end) break;
+            if (c + 1u < end && fill_less(&p[c], &p[c + 1u])) c++;
+            if (!fill_less(&p[root], &p[c])) break;
+            { const struct fill_pair t = p[root]; p[root] = p[c]; p[c] = t; }
+            root = c;
+        }
+    }
+}
+
+/* Hoare partition about the median of the first, middle and last pair. The
+ * pivot's own value is present in the range, so each scan meets an element
+ * that stops it and neither runs past the range; the split point is at least
+ * 1 and at most n-1, so each half is strictly smaller and the loop ends. The
+ * larger half is iterated rather than recursed, which bounds the stack at
+ * O(log n) frames. */
+static void fill_sort_rec(struct fill_pair *p, unsigned n, unsigned depth)
+{
+    while (n > FILL_SORT_SMALL) {
+        unsigned i = 0u, j = n - 1u;
+        const unsigned m = n / 2u;
+        struct fill_pair piv;
+        if (depth-- == 0u) { fill_sort_heap(p, n); return; }
+        if (fill_less(&p[m], &p[0])) { const struct fill_pair t = p[0]; p[0] = p[m]; p[m] = t; }
+        if (fill_less(&p[n - 1u], &p[m])) {
+            const struct fill_pair t = p[m]; p[m] = p[n - 1u]; p[n - 1u] = t;
+            if (fill_less(&p[m], &p[0])) { const struct fill_pair u = p[0]; p[0] = p[m]; p[m] = u; }
+        }
+        piv = p[m];
+        for (;;) {
+            while (fill_less(&p[i], &piv)) i++;
+            while (fill_less(&piv, &p[j])) j--;
+            if (i >= j) break;
+            { const struct fill_pair t = p[i]; p[i] = p[j]; p[j] = t; }
+            i++; j--;
+        }
+        if (i < n - i) { fill_sort_rec(p, i, depth); p += i; n -= i; }
+        else { fill_sort_rec(p + i, n - i, depth); n = i; }
+    }
+    fill_sort_small(p, n);
+}
+
+static void fill_sort(struct fill_pair *p, unsigned n)
+{
+    unsigned d = 2u, b = n;
+    while (b > 1u) { b >>= 1; d += 2u; }   /* 2 * log2(n), rounded up */
+    if (n > 1u) fill_sort_rec(p, n, d);
 }
 
 static void fill_release(void)
@@ -2888,7 +3016,7 @@ int sl_wa_fill_set(const struct sl_wa_asset *a, float cell)
     }
     g_fill_nlarge = nlarge;
     g_fill_ntris = ntris;
-    qsort(pairs, npairs, sizeof pairs[0], fill_cmp);
+    fill_sort(pairs, npairs);                 /* the same array qsort/fill_cmp leaves */
     nrun = 0;
     for (i = 0; i < npairs; i++)
         if (i == 0 || pairs[i].key != pairs[i - 1].key) nrun++;
@@ -3261,6 +3389,85 @@ static void ck(int cond, const char *fmt, ...)
 }
 
 const char *sl_asset_override_dir(void) { return t_dir; }
+
+/* THE PAIR SORT HELD TO THE LIBRARY'S. fill_sort replaced a qsort over
+ * fill_cmp in sl_wa_fill_set, so the claim to check is not "sorted" but
+ * "the same array qsort leaves": the cell table's starts and the order of
+ * the triangles inside a cell both come straight out of it.
+ *
+ * The distributions are the ones that can tell the two apart. Keys drawn
+ * from a tiny set, keys all equal, and keys ascending with the triangle
+ * index descending inside each key all put the tiebreak under load - that
+ * last one is what a sort comparing keys alone gets wrong while still
+ * producing cells in the right order with the right members. Pairs that are
+ * equal in both fields are included because the order then has ties that are
+ * indistinguishable, which is what makes the result unique. Sizes run
+ * through 23, 24 and 25 so the insertion cutoff's boundary is crossed, and
+ * up to 4096 so the quicksort recurses and the depth fallback is reachable.
+ *
+ * Two positive controls, so passing cannot mean nothing was compared: at
+ * least 60 of the 144 cases must have ARRIVED unsorted (the sort had work to
+ * do) and at least 40 must have held a key shared by several triangles (the
+ * tiebreak was reached at all). Measured here: 92 and 68. The thresholds sit
+ * below those because the counts move with the random draw, not because any
+ * margin is wanted - a distribution that stopped distinguishing would drop
+ * far further than that. */
+static unsigned st_srs = 2463534242u;
+static unsigned st_sr(void)
+{
+    st_srs ^= st_srs << 13; st_srs ^= st_srs >> 17; st_srs ^= st_srs << 5;
+    return st_srs;
+}
+static void st_fill_sort(void)
+{
+    static const unsigned sizes[] = { 0u, 1u, 2u, 3u, 5u, 9u, 16u, 22u, 23u, 24u, 25u, 26u,
+                                      40u, 64u, 129u, 512u, 1000u, 4096u };
+    static struct fill_pair a[4096], b[4096];
+    unsigned si, dist, i, cases = 0, bad = 0, unordered = 0, moved = 0, tied = 0;
+    for (si = 0; si < sizeof sizes / sizeof sizes[0]; si++) {
+        const unsigned n = sizes[si];
+        for (dist = 0; dist < 8u; dist++) {
+            unsigned runmax = 0, run = 1;
+            for (i = 0; i < n; i++) {
+                unsigned long long k;
+                switch (dist) {
+                case 0: k = ((unsigned long long) st_sr() << 32) | st_sr(); break;
+                case 1: k = (unsigned long long) (st_sr() % 7u); break;       /* heavy duplicates */
+                case 2: k = 0x1234ull; break;                                  /* all keys equal */
+                case 3: k = 0ull; break;                                       /* and key zero */
+                case 4: k = (unsigned long long) i; break;                     /* already ascending */
+                case 5: k = (unsigned long long) (n - i); break;               /* descending */
+                case 6: k = (unsigned long long) (i / 3u); break;              /* keys up, index down */
+                default: k = (unsigned long long) (i & 1u ? n - i : i); break; /* sawtooth */
+                }
+                a[i].key = k;
+                a[i].tri = (dist == 3u) ? 77u
+                         : (dist == 6u) ? n - i
+                         : st_sr() % (n + 1u);
+                b[i] = a[i];
+            }
+            qsort(b, n, sizeof b[0], fill_cmp);
+            for (i = 0; i + 1u < n; i++)
+                if (fill_less(&a[i + 1u], &a[i])) { moved++; break; }
+            fill_sort(a, n);
+            for (i = 0; i < n; i++)
+                if (a[i].key != b[i].key || a[i].tri != b[i].tri) { bad++; break; }
+            for (i = 0; i + 1u < n; i++) {
+                if (fill_less(&a[i + 1u], &a[i])) unordered++;
+                if (a[i].key == a[i + 1u].key) run++; else run = 1;
+                if (run > runmax) runmax = run;
+            }
+            if (runmax > 1u) tied++;
+            cases++;
+        }
+    }
+    ck(cases == 144u && bad == 0u && unordered == 0u,
+       "the pair sort leaves what qsort leaves: %u cases, %u disagreed, %u left out of order",
+       cases, bad, unordered);
+    ck(moved >= 60u && tied >= 40u,
+       "the sort cases were distinguishing: %u arrived unsorted, %u had a key held by several "
+       "triangles", moved, tied);
+}
 
 /* v0.4 THE FILL-QUERY WORKERS ON THE GRID'S OWN LIFETIME (src/platform/
  * sl_worker_pool.c). A sequence of grids - synthetic ones always, and the
@@ -6904,6 +7111,7 @@ int main(void)
         sl_presentation_set(SL_PRESENTATION_XBLA);
     }
 
+    st_fill_sort();
     st_pool_grid();
 
     sl_wa_report(stderr);

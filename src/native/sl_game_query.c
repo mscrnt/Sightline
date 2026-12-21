@@ -80,6 +80,28 @@ s32 sl_game_aim_mode(s32 player_num)
 }
 
 /**
+ * Whether the player is driving the tank right now, 0 or 1.
+ *
+ * The input layer needs this because the tank reads the SAME N64 d-pad / C
+ * left-right pair as two different controls depending on where Bond is.
+ * bondviewProcessInput derives rLeanLeft / rLeanRight from that pair while
+ * aiming (bondview2.c:5624-5628), but the lean is CONSUMED only off the tank
+ * (:6339-6350 sits in the else of the in-tank test at :6083), while
+ * tankTurnLeftSpeed / tankTurnRightSpeed are derived from the same pair with
+ * NO aim gate (:5509-5527) and are consumed only IN the tank (:6089-6096).
+ * So in the tank that pair buys no lean and does turn the turret, which is
+ * why the aim-lean emitter refuses to raise it there.
+ *
+ * Read-only and scalar like every other query here. g_PlayerIsInTank is a
+ * single global rather than per-player state in the decomp, so there is no
+ * player argument to take.
+ */
+s32 sl_game_in_tank(void)
+{
+    return g_PlayerIsInTank == 1;
+}
+
+/**
  * Set a player's control style. Returns 0 on success, -1 if there is no player.
  *
  * Needed because DIRECT BOOT never restores it. Measured: a 1200-frame run that
@@ -404,6 +426,221 @@ s32 sl_game_action_witness(char *out, s32 n)
  */
 static s32 sl_mark_player_room_safe(struct player *pl);
 
+/* ---- THE SPRINT SEAM'S OWN NUMBERS, per tick ----------------------------
+ *
+ * WHY. A per-tick displacement series shows THAT a direction change costs
+ * speed for a few dozen ticks; it cannot show why. The native sprint seam
+ * (bondview2.c, see SL_SPRINT_Q) scales both movement scalars by cap/req
+ * while the requested magnitude is under this tick's diagonal magnitude, and
+ * leaves them alone once req reaches cap - so the proposed explanation, "the
+ * scale is withdrawn in one tick while the sideways contribution ramps in
+ * over tens of ticks", is a statement about req, cap and the applied factor.
+ * Reading those off the source is exactly the kind of confident wrong answer
+ * this project has paid for before; they are printed instead.
+ *
+ * HOW IT STAYS INERT AND CARTRIDGE-NEUTRAL. The seam calls sl_sprint_probe
+ * from inside its existing `#ifndef __sgi` block, so the cartridge view of
+ * bondview2.c is unchanged (romtree compares the preprocessed output). The
+ * probe stores; the print happens in sl_cam_probe_frame below, which already
+ * knows the authoritative frame number, so a `sl_sprint:` line and the
+ * `sl_body:` line of the same tick carry the same f<n> by construction
+ * instead of by assumption. Gated on SL_SPRINT_DBG, and it rides the camera
+ * probe, so SL_CAM_DBG must be set too.
+ *
+ * `seq` and `fresh` exist because the seam does not run every tick: its gates
+ * (Shift held, channels live, standing, not aiming) can all withhold it, and
+ * a stale repeat of the last values would otherwise read as a measurement.
+ * fresh=0 means THE SEAM DID NOT RUN on this tick - which is itself the
+ * evidence for a no-Sprint arm.
+ */
+static struct {
+    f32 f, s, fmax, req, cap, factor, boost;
+    s32 t60;
+    unsigned seq;
+} sl_sprint_last;
+static unsigned sl_sprint_seq_printed;
+static int sl_sprint_dbg = -1;
+
+/* The PHYSICAL side of the same tick, from the movement application site.
+ *
+ * The seam's scalars are not displacement. Between them and the ground lies
+ * the walk animation: the drive handed to bheadAdjustAnimation is
+ * max(|speedforwards|, 0.8|speedsideways|, 0.8|speedtheta|), the forward root
+ * motion is scaled by speedforwards/drive, the sideways term is added into the
+ * head matrix, and the whole thing is multiplied by headamplitude. Which of
+ * those falls when a direction changes is a question about numbers, so they
+ * are printed beside the scalars rather than reasoned about. Same gate, same
+ * frame number, same rules as sl_sprint above.
+ */
+static struct {
+    f32 drive, fwd, side, side_term, headx, headz, amp;
+    s32 headanim;
+    unsigned seq;
+} sl_phys_last;
+static unsigned sl_phys_seq_printed;
+
+/* The head-speed continuity rule's own numbers (src/game/bondhead.c): the
+ * low-passed length it aimed at, the smoothed length it found, its two bounds,
+ * and the factor it applied. Written on every tick the rule is REACHED, with
+ * the factor actually applied - 1.0 where it stood aside - so a tick it left
+ * alone is a measurement too, and `cseq` not moving says the gates withheld it
+ * entirely rather than that it chose not to act. */
+static struct {
+    f32 target, before, kcmd, kspeed, factor;
+    unsigned seq;
+} sl_cont_last;
+
+/* The sprint RELEASE rule's own numbers (src/game/bondhead.c): the excess
+ * shadow left after the hand-back, the horizontal filter length either side of
+ * it, the factor that was published, whether it was written, and which of the
+ * two rails fired if either did. Written on every tick the rule reaches its
+ * hand-back, so a tick it stood aside on is a measurement too, and `rseq` not
+ * moving says the player still holds the level or there was no excess to give
+ * back - never that the rule chose not to act.
+ *
+ * `railed` is reported rather than only counted because the rails are the one
+ * part of the rule whose never-firing is a claim: 0 means neither fired, 1
+ * means the correction would have lengthened the state, 2 that it would have
+ * reversed it. Both leave the player untouched. */
+static struct {
+    f32 ex_x, ex_z, before, after, factor;
+    s32 handed, railed;
+    unsigned seq, rails;
+} sl_rel_last;
+static unsigned sl_rel_seq_printed;
+
+/* THE GATE, READ ONCE, so the seam does not call into here every tick.
+ *
+ * The caller caches this in a static of its own and branches on the cached
+ * value, so with SL_SPRINT_DBG unset the cost at the seam is one integer test
+ * per tick and no call at all. Evidence that the build is unchanged with the
+ * variable unset: the native regression replays (state hashes against the
+ * archived recordings) and the win64 parity run, neither of which sets it.
+ */
+int sl_sprint_probe_enabled(void)
+{
+    if (sl_sprint_dbg < 0) {
+        const char *e = getenv("SL_SPRINT_DBG");
+        sl_sprint_dbg = (e != NULL && *e != '\0' && *e != '0');
+    }
+    return sl_sprint_dbg;
+}
+
+void sl_sprint_probe(f32 f, f32 s, f32 fmax, f32 req, f32 cap, f32 factor,
+                     f32 boost, s32 t60)
+{
+    if (sl_sprint_probe_enabled() == 0)
+        return;
+    sl_sprint_last.f = f;
+    sl_sprint_last.s = s;
+    sl_sprint_last.fmax = fmax;
+    sl_sprint_last.req = req;
+    sl_sprint_last.cap = cap;
+    sl_sprint_last.factor = factor;
+    sl_sprint_last.boost = boost;
+    sl_sprint_last.t60 = t60;
+    sl_sprint_last.seq++;
+}
+
+void sl_sprint_cont_probe(f32 target, f32 before, f32 kcmd, f32 kspeed,
+                          f32 factor)
+{
+    if (sl_sprint_probe_enabled() == 0)
+        return;
+    sl_cont_last.target = target;
+    sl_cont_last.before = before;
+    sl_cont_last.kcmd = kcmd;
+    sl_cont_last.kspeed = kspeed;
+    sl_cont_last.factor = factor;
+    sl_cont_last.seq++;
+}
+
+/* THE SPRINT RELEASE CONTROL, read once here so src/game needs no stdlib.
+ *
+ * WHY IT IS READ IN THIS FILE. bondhead.c is a cartridge translation unit and
+ * carries no stdlib declarations; an implicitly declared getenv returns int,
+ * which truncates a pointer on a 64-bit host, and that is a measured trap in
+ * this tree rather than a theoretical one. The caller caches what this
+ * returns in a static of its own, so the environment is read once per process
+ * and the rule's hot path contains no call at all.
+ *
+ * THE VALUE is the SHARE of the accumulated sprint excess handed back per tick
+ * once the player lets go of the sprint level. 1.0 hands it all back on that
+ * tick, which is exact and instant; 0 restores the behaviour the fixture
+ * measured before the rule existed, which is what the regression uses as its
+ * positive control inside one binary; a value between the two spreads the
+ * hand-back over several ticks. Clamped to [0, 1] here so the rule itself
+ * cannot be handed a share that would overshoot or add speed.
+ *
+ * THE DEFAULT IS 0.20, AND THE FIGURE IS MEASURED, not chosen for feel. It is
+ * the largest share whose resulting one-tick change in the player's own
+ * horizontal step stays inside the largest the game's own code produces on the
+ * same ground. Measured on Dam's start corridor (the arms in
+ * build/diag/r031-fixarms2 and -fixarms3, one replay per arm, body XZ
+ * displacement per tick): the game's own largest per-tick change there is
+ * -0.8120 units at a commanded stop out of a sprint, -0.5951 out of a walk,
+ * and +0.7523 at the walk onset from a standstill. Against those, the share
+ * values measure -0.8140 (0.20), -0.8770 (0.22), -0.9720 (0.25), -1.2870
+ * (0.35) and -3.3399 (1.0, the whole excess at once - 4.11 times the game's
+ * own largest). The excess is still gone promptly at 0.20: the step comes
+ * within 5 per cent of the walking control's and stays there 5 ticks after the
+ * release and within 1 per cent by 8 ticks, against 29 ticks to within 5 per
+ * cent with the rule off. So the default removes the persistence the player
+ * reported without introducing a per-tick change the game does not already
+ * make. */
+f32 sl_sprint_release_share(void)
+{
+    static int init = -1;
+    static f32 share = 0.20f;
+
+    if (init < 0) {
+        const char *e = getenv("SL_SPRINT_RELEASE");
+
+        init = 1;
+        if (e != NULL && *e != '\0') {
+            share = (f32) atof(e);
+            if (share < 0.0f)
+                share = 0.0f;
+            if (share > 1.0f)
+                share = 1.0f;
+        }
+    }
+    return share;
+}
+
+void sl_sprint_rel_probe(f32 ex_x, f32 ex_z, f32 before, f32 after, f32 factor,
+                         s32 handed, s32 railed)
+{
+    if (sl_sprint_probe_enabled() == 0)
+        return;
+    sl_rel_last.ex_x = ex_x;
+    sl_rel_last.ex_z = ex_z;
+    sl_rel_last.before = before;
+    sl_rel_last.after = after;
+    sl_rel_last.factor = factor;
+    sl_rel_last.handed = handed;
+    sl_rel_last.railed = railed;
+    if (railed != 0)
+        sl_rel_last.rails++;
+    sl_rel_last.seq++;
+}
+
+void sl_sprint_phys_probe(f32 drive, f32 fwd, f32 side, f32 side_term,
+                          f32 headx, f32 headz, f32 amp, s32 headanim)
+{
+    if (sl_sprint_probe_enabled() == 0)
+        return;
+    sl_phys_last.drive = drive;
+    sl_phys_last.fwd = fwd;
+    sl_phys_last.side = side;
+    sl_phys_last.side_term = side_term;
+    sl_phys_last.headx = headx;
+    sl_phys_last.headz = headz;
+    sl_phys_last.amp = amp;
+    sl_phys_last.headanim = headanim;
+    sl_phys_last.seq++;
+}
+
 s32 sl_cam_probe_frame(s32 frame)
 {
     extern int fprintf(void *, const char *, ...);
@@ -459,6 +696,104 @@ s32 sl_cam_probe_frame(s32 frame)
                 (double) pl->viewtoworldmtxf->m[3][1],
                 (double) pl->viewtoworldmtxf->m[3][2],
                 (int) sl_mark_player_room_safe(pl));
+    /* THE BODY, beside the eye, because they are not the same motion.
+     *
+     * The eye above is viewtoworldmtxf's translation, and the camera build
+     * ADDS the head animation to it (bondview2.c:7920 adds headpos into
+     * move_offset), so a per-tick difference of the eye carries the walk
+     * cycle's bob and lean as well as the player's travel. A speed measured
+     * from it is a camera speed.
+     *
+     * field_488.collision_position (bondview.h:43, offset 0x04 of the
+     * collision record) is the position the collision step maintains and the
+     * one bondview2.c:942 copies into the prop - the player's own ground
+     * position. Its XZ difference per tick is ground speed, and its Y is the
+     * floor the route crossed, which is what separates a slope from a
+     * slowdown. Both lines are printed so the two can be compared on the same
+     * ticks instead of one standing in for the other.
+     *
+     * Native-only and inert unless SL_CAM_DBG is set, like every line in this
+     * probe: this file is src/native, included by nothing in src/game, so the
+     * cartridge view is byte-identical with or without it. */
+    fprintf(stderr, "sl_body: f%d %.3f %.3f %.3f stan=%.3f\n", (int) frame,
+            (double) pl->field_488.collision_position.f[0],
+            (double) pl->field_488.collision_position.f[1],
+            (double) pl->field_488.collision_position.f[2],
+            (double) pl->stanHeight);
+    /* THE LEAN, beside the two positions, because neither of them witnesses it
+     * on its own.
+     *
+     * swaytarget is what the aim lean sets (bondview.c:1539, value * 75.0f,
+     * from currentPlayerSetSwayTarget in bondview2.c:6339-6350), and it is
+     * SIGNED: negative leaning left, positive leaning right, 0 re-centred.
+     * swayoffset0 / swayoffset2 are the lateral displacement that target is
+     * being lerped towards, in world x and z, and they advance only by the
+     * FRACTION of the requested move the collision step allowed
+     * (bondview2.c:8206-8215), so they are not a restatement of the target -
+     * they say whether the lean actually moved the player where he stands.
+     *
+     * Printed because a lean is otherwise invisible to a position witness: the
+     * eye and the collision position both move by less than a unit between a
+     * left lean and a right one at a spot where the offset cannot grow, which
+     * reads as "no lean" when the lean is in fact there. Native-only and inert
+     * unless SL_CAM_DBG is set, like every line in this probe.
+     *
+     * The STIMULUS is printed on the same line, from the game's own reader
+     * (joyGetButtons, src/joy.c, which is what bondviewProcessInput's
+     * `buttons` comes from), so a run that produced no lean can be told apart
+     * from a run whose buttons never arrived. */
+    fprintf(stderr, "sl_sway: f%d target=%.4f off0=%.4f off2=%.4f "
+                    "tx=%.4f tz=%.4f aim=%d btn=%04x\n",
+            (int) frame, (double) pl->swaytarget,
+            (double) pl->swayoffset0, (double) pl->swayoffset2,
+            (double) pl->field_488.theta_transform.f[0],
+            (double) pl->field_488.theta_transform.f[2],
+            (int) pl->insightaimmode,
+            (unsigned) joyGetButtons(0, 0xFFFF));
+
+    /* The sprint seam's numbers for THIS tick, on the same frame number as
+     * the body line above. See sl_sprint_probe for why fresh=0 matters. */
+    if (sl_sprint_dbg > 0) {
+        fprintf(stderr, "sl_sprint: f%d seq=%u fresh=%d fwd=%.4f side=%.4f "
+                        "fmax=%.4f req=%.4f cap=%.4f factor=%.4f boost=%.4f "
+                        "t60=%d\n",
+                (int) frame, sl_sprint_last.seq,
+                sl_sprint_last.seq != sl_sprint_seq_printed ? 1 : 0,
+                (double) sl_sprint_last.f, (double) sl_sprint_last.s,
+                (double) sl_sprint_last.fmax, (double) sl_sprint_last.req,
+                (double) sl_sprint_last.cap, (double) sl_sprint_last.factor,
+                (double) sl_sprint_last.boost, (int) sl_sprint_last.t60);
+        sl_sprint_seq_printed = sl_sprint_last.seq;
+        fprintf(stderr, "sl_phys: f%d seq=%u fresh=%d drive=%.4f fwd=%.4f "
+                        "side=%.4f sideterm=%.4f headx=%.4f headz=%.4f "
+                        "amp=%.4f anim=%d cseq=%u ctarget=%.4f cbefore=%.4f "
+                        "ckcmd=%.5f ckspeed=%.5f cfactor=%.5f\n",
+                (int) frame, sl_phys_last.seq,
+                sl_phys_last.seq != sl_phys_seq_printed ? 1 : 0,
+                (double) sl_phys_last.drive, (double) sl_phys_last.fwd,
+                (double) sl_phys_last.side, (double) sl_phys_last.side_term,
+                (double) sl_phys_last.headx, (double) sl_phys_last.headz,
+                (double) sl_phys_last.amp, (int) sl_phys_last.headanim,
+                sl_cont_last.seq, (double) sl_cont_last.target,
+                (double) sl_cont_last.before, (double) sl_cont_last.kcmd,
+                (double) sl_cont_last.kspeed, (double) sl_cont_last.factor);
+        sl_phys_seq_printed = sl_phys_last.seq;
+        /* ITS OWN LINE, not appended to sl_phys above, so a reader written for
+         * the earlier format is unaffected and one parser can read a build
+         * with the release rule and one without by treating this line as
+         * optional. `rails` is cumulative, so any single line carries the
+         * whole run's rail count. */
+        fprintf(stderr, "sl_srel: f%d rseq=%u fresh=%d exx=%.4f exz=%.4f "
+                        "before=%.4f after=%.4f factor=%.5f handed=%d "
+                        "railed=%d rails=%u\n",
+                (int) frame, sl_rel_last.seq,
+                sl_rel_last.seq != sl_rel_seq_printed ? 1 : 0,
+                (double) sl_rel_last.ex_x, (double) sl_rel_last.ex_z,
+                (double) sl_rel_last.before, (double) sl_rel_last.after,
+                (double) sl_rel_last.factor, (int) sl_rel_last.handed,
+                (int) sl_rel_last.railed, sl_rel_last.rails);
+        sl_rel_seq_printed = sl_rel_last.seq;
+    }
 
     n = 0;
     for (pr = g_ActivePropsTail; pr != NULL && n < 4096; pr = pr->prev, n++) {

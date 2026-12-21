@@ -50,12 +50,19 @@
  * to round 5 the pulse was the only path, and R3's ZOOM IN - a button - got
  * two ticks per press and read in playtest as doing nothing.
  *
- * LIVE INPUT ONLY, MENU CLOSED, and zero on every headless run and every
- * recorded replay: `active` is set by the platform layer only while there is
- * live keyboard/mouse input and no menu is up, and there is no replay sidecar
- * for these channels (recorder coverage is tracked as debt - see
- * docs/backlog.md, the #38 entry), so a replay never publishes here and the
- * game's reader returns 0 throughout.
+ * LIVE INPUT ONLY, MENU CLOSED: `active` is set by the platform layer only
+ * while there is live keyboard/mouse input and no menu is up, so a headless
+ * run with no sidecar publishes nothing here and the game's reader returns 0
+ * throughout.
+ *
+ * A REPLAY MAY NOW PUBLISH HERE, through one entry point and one caller: the
+ * action sidecar (SL_ACT / SL_ACT_RECORD in src/platform/sl_ultra_shim.c)
+ * restores a recorded retrace with sl_action_channels_restore below. Without
+ * that sidecar nothing changes - the store stays untouched, so streams
+ * recorded before it existed replay exactly as they did. This is what makes a
+ * HELD action, Sprint among them, reproducible without a live keyboard; up to
+ * then no recording could replay a held action at all, so a held-Shift
+ * movement claim had no witness.
  */
 #ifndef __sgi
 
@@ -98,7 +105,10 @@ void sl_action_channels_set(int active, unsigned held_mask)
     int i;
 
     g_valid = active != 0;
-    g_held  = g_valid ? held_mask : 0u;
+    /* The live poll also carries presentation actions that are not game
+     * channels.  Drop those bits before recording this 14-action sidecar;
+     * replay correctly refuses a held bit beyond SL_ACTCH_COUNT. */
+    g_held  = g_valid ? (held_mask & ((1u << SL_ACTCH_COUNT) - 1u)) : 0u;
     if (!g_valid) {
         for (i = 0; i < SL_ACTCH_COUNT; i++)
             g_pressed[i] = 0;
@@ -157,9 +167,9 @@ int sl_action_channels_get(unsigned *held, unsigned *pressed,
 }
 
 /**
- * The channels AS PUBLISHED, without consuming - for diagnostics and for a
- * recorder later. `pending` receives the per-action edge counts still waiting
- * for a tick (SL_ACTCH_COUNT entries).
+ * The channels AS PUBLISHED, without consuming - for diagnostics and for the
+ * recorder. `pending` receives the per-action edge counts still waiting for a
+ * tick (SL_ACTCH_COUNT entries).
  */
 void sl_action_channels_peek(int *active, unsigned *held,
                              unsigned *pending, int *zoom_in_ticks,
@@ -173,6 +183,45 @@ void sl_action_channels_peek(int *active, unsigned *held,
             pending[i] = g_pressed[i];
     if (zoom_in_ticks)  *zoom_in_ticks  = g_zoom_in_ticks;
     if (zoom_out_ticks) *zoom_out_ticks = g_zoom_out_ticks;
+}
+
+/**
+ * THE REPLAY WRITE: put back exactly the five pieces of state peek reads, so
+ * a recorded retrace can be restored as itself.
+ *
+ * Deliberately NOT sl_action_channels_set plus a run of pulses. Those two are
+ * the LIVE producer's interface and they are lossy in both directions for this
+ * purpose: set() zeroes every pending edge and both zoom counters whenever it
+ * goes inactive, and pulse() refuses while inactive and can only ADD, so a
+ * recorded state with edges already banked, or a zoom pulse part-way through
+ * its ticks, cannot be reconstructed from them. Replay needs assignment, not
+ * accumulation, or peek -> record -> restore -> peek would not round-trip -
+ * which is the property the sidecar's whole value rests on.
+ *
+ * A null `pending` means no edges, which is the common case: a record whose
+ * actions are only levels (a held Shift, a held crouch) carries no edge at
+ * all. Counts are assigned, not added, because the record IS the state.
+ *
+ * No header is included by this translation unit, deliberately and as before,
+ * so the null test below is the pointer itself rather than a comparison
+ * against a macro this file cannot see.
+ *
+ * Nothing else in the file changes behaviour: the getter still consumes, and
+ * live polls still go through set() and pulse(). This entry point has exactly
+ * one caller, the sidecar in src/platform/sl_ultra_shim.c.
+ */
+void sl_action_channels_restore(int active, unsigned held_mask,
+                                const unsigned *pending, int zoom_in_ticks,
+                                int zoom_out_ticks)
+{
+    int i;
+
+    g_valid = active != 0;
+    g_held  = held_mask;
+    for (i = 0; i < SL_ACTCH_COUNT; i++)
+        g_pressed[i] = pending ? pending[i] : 0u;
+    g_zoom_in_ticks  = zoom_in_ticks;
+    g_zoom_out_ticks = zoom_out_ticks;
 }
 
 #endif /* !__sgi */

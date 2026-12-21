@@ -23,7 +23,14 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = "sightline-native-playthrough/1"
-SIDECARS = ("input", "input.vis", "input.ticks", "input.move",
+# Every file a case may carry. Membership is what makes a name eligible to be
+# hashed and verified; only the `required` set in run_case must be present, so
+# every name here is optional and a recording that predates one stays valid.
+# input.act is such a name: recordings made before the held-action sidecar
+# existed have none, and they must catalog and replay exactly as before - while
+# a recording that HAS one must have it pinned, or a replay would drop held
+# Sprint and still report PASS.
+SIDECARS = ("input", "input.vis", "input.ticks", "input.move", "input.act",
             "input.pointer", "input.wheel", "input.wfill", "input.spec",
             "state.bin", "start-config.ini", "start-eeprom.bin")
 

@@ -177,3 +177,71 @@ holds 119).
 synthesised streams reached the airlock and stopped, while in a manual playtest the player walked
 into the scientist section and hung the game inside a minute. A recording of
 that session would have turned a three-crash hunt into one replay.
+
+## Sharing a recorded run
+
+A run folder under `%LOCALAPPDATA%\sightline\runs\` is PRIVATE EVIDENCE. Its
+`env` sidecar holds every `SL_` variable the launch carried, and its `log` holds
+the whole of the game's standard error, which names the folders it read.
+Measured on one local run: 6 profile paths in `env`, 20 in `log`. The folder
+itself is never safe to hand to anyone.
+
+Write a separate redacted archive instead. A player does this from the
+launcher: the RECORDING page lists the finished recordings, `Share
+recording...` writes one archive under `<data>\shared`, and `Open shared
+copies` opens that folder. Nothing is uploaded; sending the file is the
+player's own step. The launcher runs the same script, staged as
+`<app>\tools\export-run.ps1`.
+
+From a shell:
+
+    & tools\windows\export-run.ps1 -RunPath "$env:LOCALAPPDATA\sightline\runs\<run id>"
+
+or, for the newest run:
+
+    & tools\windows\export-run.ps1 -RunPath (Get-ChildItem "$env:LOCALAPPDATA\sightline\runs" -Directory | Sort-Object Name | Select-Object -Last 1).FullName
+
+It never modifies, moves or deletes the run folder, and it never replaces an
+archive: the ZIP carries the export time in its name and the script refuses
+rather than overwrite. It refuses a run folder that is a link, and a run
+holding any linked file, before it opens anything - a linked `log` or `input`
+would otherwise pull unrelated content into the copy. The bytes are written to
+a `.PARTIAL` name in the output folder and renamed onto the `.zip` name, so a
+name ending in `.zip` is a complete archive or does not exist. Every entry
+inside is `sightline-run/<file>`, so the run folder's own name - which can be
+anything, including an account name - is not reused, and it is redacted out of
+the text as well. The script stages a copy,
+replaces profile paths, variable-rooted paths, drive-absolute paths and account
+names throughout the text files, keeps only an allowlist of `env` keys and
+drops every other line WHOLE, name included, copies the input sidecars byte for
+byte, and refuses cartridge and asset content by extension, by name and by
+size. Files the manifest does not know are reported as a count, never by name.
+If anything that must not leave is still there afterwards, no archive is written
+at all and the file and byte offset are named.
+
+**Read the archive before you send it.** Everything above is a check on known
+patterns: the profile paths, drive-absolute paths, account names and folder
+names the export knows how to find, with the export refusing outright if one
+survives. It is not a promise about arbitrary text, and a log line a later
+build adds is arbitrary text. The packaged text files are short; the archive's
+own EXPORT-NOTES.txt says the same thing and lists what is inside. Nothing here
+makes an archive categorically safe to pass on - it makes it readable enough to
+judge.
+
+The archive is DIAGNOSTIC ONLY, and there is no switch to change that. The
+starting save and config are personal game data, the state stream is not
+packaged either, and the sound capture is left out, so an archive from here
+cannot reproduce a session. An "exact replay" export would be a promise this
+cannot keep.
+
+A recording that is still being written is refused rather than half-copied: the
+game holds its `log` and input stream open for the life of the process, so a
+file that cannot be opened exclusively means the session is still going. The
+launcher reports that as "still being written" and writes nothing.
+
+None of this changes the run folder: the redaction happens on the copy, and the
+folder it was made from stays exactly as private as it was.
+`tools\windows\test-export-run.ps1` is the canary suite over that copy: it
+builds a synthetic run full of invented account names, path spellings and
+secret values, and fails if any of them reaches the archive or if a planted
+leftover does not stop it.

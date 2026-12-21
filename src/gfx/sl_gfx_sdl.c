@@ -85,6 +85,7 @@ typedef void   (APIENTRY *sl_pfn_BlitFramebuffer)(GLint, GLint, GLint, GLint,
 static GLuint sl_fbo, sl_fbo_color, sl_fbo_depth;
 static int    sl_fbo_w, sl_fbo_h;
 static int    s_window_pinned;            /* SL_WINDOW_POS given: no re-centring (#45) */
+static int    s_diagnostic_hidden;         /* SL_WINDOW_HIDDEN=1: exercise GL without desktop UI */
 static sl_pfn_BindFramebuffer sl_BindFramebuffer;
 static sl_pfn_BlitFramebuffer sl_BlitFramebuffer;
 
@@ -336,10 +337,20 @@ static int sdl_init(int w, int h, const char *title)
          * nothing from a desktop in use (the qol10 evidence runs). Absent
          * (every player launch): centred, as before. */
         int px = SDL_WINDOWPOS_CENTERED, py = SDL_WINDOWPOS_CENTERED;
-        Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN;
+        const char *hidden_env = getenv("SL_WINDOW_HIDDEN");
+        Uint32 flags = SDL_WINDOW_OPENGL |
+                       (hidden_env != NULL && strcmp(hidden_env, "1") == 0
+                        ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
         const char *wp = getenv("SL_WINDOW_POS");
         int mode = sl_window_mode();
         int sw = 0, sh = 0;
+        s_diagnostic_hidden = hidden_env != NULL && strcmp(hidden_env, "1") == 0;
+        if (s_diagnostic_hidden && mode != SL_WINDOW_WINDOWED) {
+            fprintf(stderr, "sightline gfx: hidden diagnostic requires windowed settings; "
+                            "refusing a fullscreen transition\n");
+            SDL_Quit();
+            return 0;
+        }
         if (wp != NULL && sscanf(wp, "%d,%d", &px, &py) == 2) {
             s_window_pinned = 1;
             SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, "1");
@@ -449,11 +460,16 @@ static int sdl_init(int w, int h, const char *title)
      * a window created hidden for a fullscreen mode is shown once it is
      * there (or once the fallback to windowed is). */
     sdl_apply_display(1);
-    if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_SHOWN))
+    if (s_diagnostic_hidden) {
+        SDL_HideWindow(win);
+        fprintf(stderr, "sightline gfx: hidden diagnostic GL window, shown=%d\n",
+                !!(SDL_GetWindowFlags(win) & SDL_WINDOW_SHOWN));
+    }
+    if (!s_diagnostic_hidden && !(SDL_GetWindowFlags(win) & SDL_WINDOW_SHOWN))
         SDL_ShowWindow(win);
     /* A normal player launch should land in front of the desktop. The
      * SL_WINDOW_POS capture path deliberately stays non-activating. */
-    if (!s_window_pinned)
+    if (!s_window_pinned && !s_diagnostic_hidden)
         SDL_RaiseWindow(win);
     {   /* B-125: what the window actually came with. Said once, because the
          * redraw path's stencil pass is gated on it and a silent zero would

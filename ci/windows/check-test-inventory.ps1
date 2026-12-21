@@ -52,4 +52,50 @@ foreach ($entry in $inventory.python.PSObject.Properties) {
 foreach ($entry in $inventory.separate.PSObject.Properties) {
     if (-not $entry.Value.Trim()) { throw "Separate test needs a reason: $($entry.Name)" }
 }
-Write-Host "Windows test inventory PASS: $($actual.Count) classified tests; $($caseFiles.Count) auto-discovered cases."
+# Most gate tools are not named test-*, so the file sweep above cannot see
+# them, and a tool invoked by the gate without a recorded role is exactly how a
+# recorded MEASUREMENT comes to be read as a pass/fail verdict. Each one
+# therefore declares its parent, its profile, its kind and the note that says
+# what its exit status does and does not mean - and the parent must really
+# invoke it.
+#
+# A tool the sweep DOES see belongs here as well when its role is the thing
+# that could be misread: a measurement and a verdict sit in the same gate, one
+# tick apart in the report, and the only thing that distinguishes them is this
+# declaration. Such a tool appears in its own section above too, so its parent
+# is checked there as well; the two records are not in conflict, because the
+# duplicate check covers the sections the sweep compares against and not this
+# block.
+$gateTools = @($inventory.gate_tools.PSObject.Properties)
+if ($gateTools.Count -eq 0) { throw 'No Windows gate tools are classified.' }
+foreach ($entry in $gateTools) {
+    $tool = Join-Path $ToolsDir $entry.Name
+    if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
+        throw "Gate tool is missing: $($entry.Name)"
+    }
+    foreach ($field in @('parent', 'profile', 'kind', 'note')) {
+        if (-not ("$($entry.Value.$field)").Trim()) {
+            throw "Gate tool $($entry.Name) needs a $field"
+        }
+    }
+    if ($entry.Value.kind -cnotin @('verifier', 'measurement')) {
+        throw "Gate tool $($entry.Name) has an unknown kind: $($entry.Value.kind)"
+    }
+    if ($entry.Value.profile -cnotin @('quick', 'full')) {
+        throw "Gate tool $($entry.Name) has an unknown profile: $($entry.Value.profile)"
+    }
+    $parent = Join-Path $ToolsDir $entry.Value.parent
+    if (-not (Test-Path -LiteralPath $parent -PathType Leaf)) {
+        throw "Gate tool parent is missing: $($entry.Name) -> $($entry.Value.parent)"
+    }
+    if ((Get-Content -LiteralPath $parent -Raw) -cnotmatch [regex]::Escape($entry.Name)) {
+        throw "Gate tool has no invocation: $($entry.Name) -> $($entry.Value.parent)"
+    }
+    if ($entry.Value.kind -ceq 'measurement' -and
+        (Get-Content -LiteralPath $parent -Raw) -cnotmatch 'no speed verdict') {
+        throw ("Gate tool $($entry.Name) is a measurement, so $($entry.Value.parent) " +
+               'must say in its own output that it carries no speed verdict')
+    }
+}
+Write-Host ("Windows test inventory PASS: $($actual.Count) classified tests; " +
+    "$($caseFiles.Count) auto-discovered cases; $($gateTools.Count) gate tools.")

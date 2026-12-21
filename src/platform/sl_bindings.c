@@ -49,8 +49,8 @@
  * token and a fixed display name is that guarantee, and it is also the
  * CAPTURE FILTER: a key outside it cannot be bound. Excluded on purpose:
  * Escape (cancels a capture; closes menus), Tab (opens the watch), Return /
- * keypad Enter (menu confirm), Space (the fixed classic N64 B, sl_input.c
- * read_keyboard), Backspace and Delete (clear a slot during capture), F8 / F9
+ * keypad Enter (menu confirm), Space (fixed CROUCH in sl_action.c, menu back
+ * in sl_input.c), Backspace and Delete (clear a slot during capture), F8 / F9
  * (the playtest mark keys), and the pad's Start and Guide (pause). The pad's
  * BACK left that list in #47: it used to mark, a requirement moved the mark
  * off the pad, and it is now an ordinary source every preset binds to

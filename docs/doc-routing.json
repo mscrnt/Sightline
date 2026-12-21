@@ -773,6 +773,11 @@
   },
   "not_covered": [
     [
+      "the head-velocity low-pass and the run-up speed boost (bondhead.c bheadUpdatePos, bondview2.c speedboost / speedmaxtime60)",
+      "gedocs for src/game/bondhead.c answers 'no mapped area governs' (2026-12-11). Topic player-input returns two files - the bondviewProcessInput disassembly, which annotates the button tests and does not reach either quantity, and the weapon statistics bitflags note - and a corpus search for 'headpos head velocity filter speedboost' ranks only object headers and character head models. Answered from the decomp and from measurement instead: bheadUpdatePos iterates sum = pole*sum + vel g_ClockTimer times at CURRENTPLAYERUPDATEHEADPOS_SCALE (0.93 US, 0.916599988937 EU) and publishes headpos = sum*(1-pole), and the player's realised horizontal step per tick equals the horizontal length of headpos tick for tick; speedboost ramps only once speedmaxtime60 reaches THREE_SECOND_TICKS with analogWalk above 60, so an 80-tick run-up never reaches it. Measured on Dam's start corridor at 20167.4, 60.3, 16892.6 facing 90, room 135; the figures and their evidence folders are in docs/divergences.md under D-006's addenda.",
+      "2026-12-11"
+    ],
+    [
       "weaponIsOneHanded weapon-number overlay",
       "gedocs for src/game/chraction.c covers guard construction and damage but not weapon-prop layout; gedocs search 'weaponnum' found no note (2026-11-29). The old ChrRecord act_bytes.padding[84] alias reaches WeaponObjRecord.weaponnum at byte 0x80 on Win32 only. Win64 reads the typed weapon field. Paired stage-37 traces exposed exactly 40 extra Win64 random draws through the wrong branch before the correction.",
       "2026-11-29"

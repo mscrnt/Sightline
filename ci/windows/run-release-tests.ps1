@@ -97,3 +97,4 @@ if ($failed.Count -gt 0) {
     throw ("Windows release gate failed: " + ($failed -join '; '))
 }
 Write-Host "Windows release gate PASS at $head."
+exit 0

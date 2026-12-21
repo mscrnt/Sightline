@@ -72,6 +72,8 @@ static unsigned char g_prev_held[SL_ACT_COUNT];
 /* Previous poll's RAW level per slot (the source down, whatever its
  * context), for the stale rule below (round 6). */
 static unsigned char g_prev_down[SL_ACT_COUNT][SL_BIND_DEVICES][SL_BIND_SLOTS];
+/* Space is a fixed second CROUCH source, outside the binding editor. */
+static unsigned char g_prev_space;
 
 const char *sl_action_name(int action)
 {
@@ -118,6 +120,7 @@ void sl_action_reset(void)
 {
     memset(g_prev_held, 0, sizeof g_prev_held);
     memset(g_prev_down, 0, sizeof g_prev_down);
+    g_prev_space = 0;
     sl_action_latch_reset();
 }
 
@@ -207,10 +210,16 @@ void sl_action_eval(const sl_action_devices *dev, sl_action_state out[SL_ACT_COU
 {
     int a, d, s;
     unsigned char fresh[SL_ACT_COUNT];   /* a live source of the action went down THIS poll */
+    /* The same fact restricted to KEYBOARD / MOUSE slots, for the aim row
+     * below: it reads only kbm levels, so it must read only kbm edges too, or
+     * a pad source bound to MOVE BACK going down would supply the edge for a
+     * row the pad is not allowed to raise. */
+    unsigned char fresh_kbm[SL_ACT_COUNT];
 
     sl_bindings_init();                 /* no-op once loaded */
     memset(out, 0, sizeof out[0] * SL_ACT_COUNT);
     memset(fresh, 0, sizeof fresh);
+    memset(fresh_kbm, 0, sizeof fresh_kbm);
 
     /* Levels first, over every slot, so an action with two level sources is
      * held while either is down and gets ONE edge for the pair. A contextual
@@ -229,12 +238,52 @@ void sl_action_eval(const sl_action_devices *dev, sl_action_state out[SL_ACT_COU
                     out[a].held = 1;
                     if (d == SL_BIND_PAD) out[a].held_pad = 1;
                     else                  out[a].held_kbm = 1;
-                    if (!g_prev_down[a][d][s]) fresh[a] = 1;
+                    if (!g_prev_down[a][d][s]) {
+                        fresh[a] = 1;
+                        if (d != SL_BIND_PAD) fresh_kbm[a] = 1;
+                    }
                 }
                 g_prev_down[a][d][s] = (unsigned char) down;
             }
         }
     }
+
+    /* Space follows the CROUCH action's HOLD / TOGGLE mode and edge history.
+     * It stays outside the binding table until it can be reassigned without
+     * leaving a second, hard-wired action on the same physical key. */
+    {
+        int down = dev->keys != NULL && dev->keys[SDL_SCANCODE_SPACE];
+        if (down) {
+            out[SL_ACT_CROUCH].held = 1;
+            out[SL_ACT_CROUCH].held_kbm = 1;
+            if (!g_prev_space)
+                fresh[SL_ACT_CROUCH] = 1;
+        }
+        g_prev_space = (unsigned char) down;
+    }
+
+    /* THE AIM ROW (v0.6.1) - see sl_action.h for the whole argument. While the
+     * caller says the player is in sights, the KEYBOARD / MOUSE level of MOVE
+     * BACK is a second source of CROUCH.
+     *
+     * HERE, between the levels and the edge, because that is what makes it a
+     * ROW rather than a parallel mechanism: the edge pass below then derives
+     * CROUCH's PRESSED from the combined level under its own stale rule, and
+     * sl_action_modes_apply resolves HOLD / TOGGLE over the result. Nothing
+     * downstream - the publish, the sidecar, the game's crouch arm - can tell
+     * which source raised the action, which is exactly the property the
+     * release semantics rest on.
+     *
+     * MOVE BACK's own state is NOT touched: the key keeps walking Bond back
+     * the moment aim ends, and while aiming the game withholds walk and
+     * strafe anyway (bondview2.c:5808-5815), so this cannot produce a step. */
+    if (dev->aim && out[SL_ACT_MOVE_BACK].held_kbm) {
+        out[SL_ACT_CROUCH].held = 1;
+        out[SL_ACT_CROUCH].held_kbm = 1;
+        if (fresh_kbm[SL_ACT_MOVE_BACK])
+            fresh[SL_ACT_CROUCH] = 1;
+    }
+
     /* THE EDGE: the level came up this poll - and, the STALE RULE (round
      * 6), it came up because some live source of the action went down this
      * poll, not because a contextual source already held went from the

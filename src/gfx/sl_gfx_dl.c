@@ -3544,6 +3544,7 @@ struct sl_texent {
 };
 static struct sl_texent g_texcache[TEX_CACHE_N];
 static unsigned g_texcache_n;
+static unsigned g_texcache_next; /* one-slot replacement after the cache fills */
 
 /* Telemetry. */
 static unsigned g_tex_decoded, g_tex_hits, g_tex_uploads, g_tex_fail;
@@ -3908,6 +3909,7 @@ static unsigned g_key_need, g_key_val;
 void sl_gfx_invalidate_texture_cache(void)
 {
     g_texcache_n = 0;
+    g_texcache_next = 0;
     g_key_src = NULL;
     g_key_need = 0;
 }
@@ -4741,11 +4743,14 @@ static GLuint tex_acquire(const unsigned char *src, const unsigned char *pal,
     }
 
     if (g_texcache_n >= TEX_CACHE_N) {
-        /* Full. Reuse slot 0's GL name rather than leaking; the cache is
-         * sized well above the ~100 distinct textures a frame uses. */
-        g_texcache_n = 0;
+        /* Replace one slot. Resetting the lookup count here invalidated all
+         * 256 entries at once, so a single new image made the next draws
+         * re-decode and re-upload otherwise resident textures in a burst. */
+        e = &g_texcache[g_texcache_next];
+        g_texcache_next = (g_texcache_next + 1u) % TEX_CACHE_N;
+    } else {
+        e = &g_texcache[g_texcache_n++];
     }
-    e = &g_texcache[g_texcache_n++];
 
     /* Close the triangle batch FIRST. glGenTextures between glBegin and
      * glEnd is GL_INVALID_OPERATION and silently leaves the name at zero -
@@ -25446,7 +25451,15 @@ static void walk(const unsigned int *dl, int depth, int format)
 static int sl_phase_dl_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char *v = getenv("SL_PHASE"); on = (v != NULL && *v != '0'); }
+    if (on < 0) {
+        const char *v = getenv("SL_PHASE");
+        const char *slow = getenv("SL_SLOWFRAME_MS");
+        char *end = NULL;
+        double ms = slow ? strtod(slow, &end) : 0.0;
+        on = (v != NULL && *v != '0')
+             || (slow != NULL && end != slow && *end == '\0'
+                 && ms >= 0.05 && ms <= 1000.0);
+    }
     return on;
 }
 
@@ -25460,14 +25473,16 @@ static double sl_phase_dl_now(void)
 static double g_phase_dl_t0;     /* start of the current call */
 static double g_phase_dl_s;      /* whole call */
 static double g_phase_walk_s;    /* the command walk alone */
+static unsigned g_phase_uploads; /* texture uploads across this frame's lists */
 
 /* Drain-and-zero, so the shim charges each presented frame only its own
  * lists. Called once per frame; a frame that issued no list reads zeros,
  * which is a real answer rather than a stale one. */
-void sl_phase_dl_take(double *dl_s, double *walk_s)
+void sl_phase_dl_take(double *dl_s, double *walk_s, unsigned *uploads)
 {
     *dl_s = g_phase_dl_s;     g_phase_dl_s = 0.0;
     *walk_s = g_phase_walk_s; g_phase_walk_s = 0.0;
+    *uploads = g_phase_uploads; g_phase_uploads = 0u;
 }
 
 /* ================= B-101 WITNESS: does the scissor remove anything? =======
@@ -26935,7 +26950,10 @@ void sl_gfx_frame_dl(const void *first, const void *end)
     /* SL_PHASE bucket B closes here, so it covers EVERYTHING this function
      * does - the GL setup, the walk, the teardown and the periodic census
      * above - rather than only the part that looked expensive. */
-    if (sl_phase_dl_on()) g_phase_dl_s += sl_phase_dl_now() - g_phase_dl_t0;
+    if (sl_phase_dl_on()) {
+        g_phase_dl_s += sl_phase_dl_now() - g_phase_dl_t0;
+        g_phase_uploads += g_tex_uploads;
+    }
 }
 
 /* ---- High-refresh presentation: the re-walk ------------------------------

@@ -1,5 +1,9 @@
 #include <ultra64.h>
 #include <math.h>
+#ifndef __sgi
+#include <stdio.h>
+#include <stdlib.h>
+#endif
 #include <bondtypes.h>
 #include <boss.h>
 #include <fr.h>
@@ -46,6 +50,43 @@
 #include "stan.h"
 #include "stanintersection.h"
 #include "textrelated.h"
+
+#ifndef __sgi
+/* Keep tank collision diagnostics off the gameplay I/O path.  One stderr
+ * write per crush can itself make the audio producer late; flush at exit. */
+static struct {
+    unsigned vi;
+    s32 tick;
+    s32 choice;
+} sl_tank_crush_events[1024];
+static unsigned sl_tank_crush_count, sl_tank_crush_dropped;
+
+static void sl_tank_crush_report(void)
+{
+    unsigned i;
+    for (i = 0; i < sl_tank_crush_count; i++)
+        fprintf(stderr, "TANKCRUSH vi=%u tick=%d choice=%d\n",
+                sl_tank_crush_events[i].vi,
+                sl_tank_crush_events[i].tick,
+                sl_tank_crush_events[i].choice);
+    fprintf(stderr, "TANKCRUSHSUM recorded=%u dropped=%u\n",
+            sl_tank_crush_count, sl_tank_crush_dropped);
+}
+
+static void sl_tank_crush_note(unsigned vi, s32 tick, s32 choice)
+{
+    if (sl_tank_crush_count == 0)
+        atexit(sl_tank_crush_report);
+    if (sl_tank_crush_count < 1024) {
+        sl_tank_crush_events[sl_tank_crush_count].vi = vi;
+        sl_tank_crush_events[sl_tank_crush_count].tick = tick;
+        sl_tank_crush_events[sl_tank_crush_count].choice = choice;
+        sl_tank_crush_count++;
+    } else {
+        sl_tank_crush_dropped++;
+    }
+}
+#endif
 
 #ifdef VERSION_EU
 
@@ -4910,10 +4951,38 @@ extern int sl_action_channels_get(u32 *held, u32 *pressed,
  *
  * g_sl_sprint_applied - did the speed block actually scale the vector this
  * tick (held, on foot, not aiming, standing, moving)? Read-only diagnostics
- * through sl_bond_sprint_state, for the SL_INPUT_DEBUG witness. */
+ * through sl_bond_sprint_state, for the SL_INPUT_DEBUG witness.
+ *
+ * g_sl_sprint_engaged - did the speed block's GATES hold this tick, with the
+ * player actually moving? This is the one the head-speed continuity rule in
+ * bheadUpdatePos (src/game/bondhead.c) asks about, and it has to be a
+ * separate fact from g_sl_sprint_applied: on a diagonal the request already
+ * equals the cap, so no scale is applied and that flag stays 0 on exactly the
+ * ticks the rule exists for. Written on every pass (0 first) and read later
+ * in the SAME MoveBond call - MoveBond calls bondviewProcessInput at :7082
+ * and reaches the movement block further down, so the flag cannot be a
+ * previous player's or a previous tick's.
+ *
+ * g_sl_sprint_dirx / g_sl_sprint_dirz - the UNIT of the same capped vector the
+ * speed block measures, (sideways * Q, forwards). The continuity rule needs
+ * the direction the player ASKED for, free of the walk cycle's own sway, and
+ * this is where that vector is final. A direction only, so a later uniform
+ * rescale of both scalars cannot change it.
+ *
+ * g_sl_sprint_factor - the factor the speed block ACTUALLY applied to both
+ * scalars this tick, 1.0 on a tick it applied none. The release rule in
+ * bheadUpdatePos (src/game/bondhead.c) needs the factor and not just the
+ * flag, because the excess it tracks is the part of the velocity that factor
+ * put there. 1.0 and "no scale" are the same fact to every reader, so a tick
+ * the gates withheld and a tick on which req had already reached cap are
+ * handled by one path rather than two. */
 extern int sl_sprint_enabled(void);
 static s32 g_sl_sprint_held = 0;
 static s32 g_sl_sprint_applied = 0;
+static s32 g_sl_sprint_engaged = 0;
+static f32 g_sl_sprint_dirx = 0.0f;
+static f32 g_sl_sprint_dirz = 1.0f;
+static f32 g_sl_sprint_factor = 1.0f;
 
 /* WHAT SPRINT IS, and why it is a vector-magnitude rule (spec, #42).
  *
@@ -5829,6 +5898,8 @@ void bondviewProcessInput(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
         g_sl_reload_pressed = 0;
         g_sl_sprint_held = 0;
         g_sl_sprint_applied = 0;
+        g_sl_sprint_engaged = 0;
+        g_sl_sprint_factor = 1.0f;
 
         sl_have = (g_CurrentPlayer == g_playerPointers[0])
             && sl_action_channels_get(&sl_held, &sl_pressed, &sl_zoom_in, &sl_zoom_out);
@@ -6260,12 +6331,61 @@ void bondviewProcessInput(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
             f32 sl_req = sqrtf(sl_f * sl_f + sl_s * sl_s);
             f32 sl_cap = sqrtf(sl_fmax * sl_fmax + SL_SPRINT_Q * SL_SPRINT_Q);
 
+            f32 sl_factor = 1.0f;
+
+            if (sl_req > 0.0f)
+            {
+                g_sl_sprint_engaged = 1;
+                g_sl_sprint_dirx = sl_s / sl_req;
+                g_sl_sprint_dirz = sl_f / sl_req;
+            }
+
             if (sl_req > 0.0f && sl_req < sl_cap)
             {
                 f32 sl_r = sl_cap / sl_req;
                 g_CurrentPlayer->speedforwards *= sl_r;
                 g_CurrentPlayer->speedsideways *= sl_r;
                 g_sl_sprint_applied = 1;
+                sl_factor = sl_r;
+            }
+
+            /* Published AFTER the branch, so it is the factor actually
+             * applied and not the one that would have been: a diagonal whose
+             * request already equals the cap publishes 1.0, which is the
+             * truth the release rule needs - releasing Shift on a diagonal
+             * takes nothing away, so there is nothing to give back. */
+            g_sl_sprint_factor = sl_factor;
+            /* DIAGNOSTIC ONLY, and only when SL_SPRINT_DBG is set: hands this
+             * tick's req, cap and applied factor to the native probe
+             * (src/native/sl_game_query.c), which stores them and prints them
+             * beside the body position on the same frame number. The factor
+             * reported is the one actually applied - 1.0 on the ticks where
+             * req had already reached cap - so the claim "the scale is
+             * withdrawn in one tick" is measured here rather than inferred
+             * from the displacement it produces. No value is read back and
+             * nothing here changes movement.
+             *
+             * INERT WHEN UNSET, without a per-tick call: the gate is read
+             * once (sl_sprint_probe_enabled caches the environment lookup)
+             * and kept in a static here, so an ordinary run tests one
+             * integer per tick and never enters the probe. */
+            {
+                extern int  sl_sprint_probe_enabled(void);
+                extern void sl_sprint_probe(f32 fwd, f32 side, f32 fmax,
+                                            f32 req, f32 cap, f32 factor,
+                                            f32 boost, s32 t60);
+                static int sl_probe_on = -1;
+
+                if (sl_probe_on < 0)
+                {
+                    sl_probe_on = sl_sprint_probe_enabled();
+                }
+                if (sl_probe_on)
+                {
+                    sl_sprint_probe(sl_f, sl_s, sl_fmax, sl_req, sl_cap,
+                                    sl_factor, g_CurrentPlayer->speedboost,
+                                    g_CurrentPlayer->speedmaxtime60);
+                }
             }
         }
 #endif
@@ -7929,6 +8049,36 @@ void MoveBond(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
         // perfect dark call: bmove0f0cc654
         bondviewMoveAnimationTick(maxspeed, g_CurrentPlayer->speedforwards, sp3A0);
 
+#ifndef __sgi
+        /* DIAGNOSTIC ONLY, same gate as the sprint seam's probe: the physical
+         * quantities this tick's displacement is actually built from - the
+         * animation drive, the two scalars, the sideways term that was added
+         * to the head matrix, the head position the offset is taken from, and
+         * the amplitude everything is multiplied by. Read, never written; the
+         * gate is cached once, so an ordinary run tests one integer. */
+        {
+            extern int  sl_sprint_probe_enabled(void);
+            extern void sl_sprint_phys_probe(f32 drive, f32 fwd, f32 side,
+                                             f32 side_term, f32 headx,
+                                             f32 headz, f32 amp, s32 headanim);
+            static int sl_phys_on = -1;
+
+            if (sl_phys_on < 0)
+            {
+                sl_phys_on = sl_sprint_probe_enabled();
+            }
+            if (sl_phys_on)
+            {
+                sl_sprint_phys_probe(maxspeed, g_CurrentPlayer->speedforwards,
+                                     g_CurrentPlayer->speedsideways, sp3A0,
+                                     g_CurrentPlayer->headpos.f[0],
+                                     g_CurrentPlayer->headpos.f[2],
+                                     g_CurrentPlayer->headamplitude,
+                                     g_CurrentPlayer->headanim);
+            }
+        }
+#endif
+
         headpos_x = g_CurrentPlayer->headpos.f[0];
         headpos_z = g_CurrentPlayer->headpos.f[2];
 
@@ -8273,13 +8423,36 @@ void MoveBond(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
                         if (sp6C->actiontype == ACT_DIE)
                         {
 #if defined(VERSION_US)
+#ifdef __sgi
                             if ((sp6C->chrflags << 7) >= 0)
+#else
+                            /* CHRFLAG's high enumerator makes the native
+                             * enum unsigned.  The signed-shift idiom above
+                             * therefore always passes on Win64, replaying
+                             * crush sounds every tick beneath the tank. */
+                            if ((sp6C->chrflags & CHRFLAG_01000000) == 0)
+#endif
 #endif
 #if defined(VERSION_JP) || defined(VERSION_EU)
+#ifdef __sgi
                             if ((sp6C->chrflags << 7) >= 0 && lvlGetControlsLockedFlag() == 0)
+#else
+                            if ((sp6C->chrflags & CHRFLAG_01000000) == 0 && lvlGetControlsLockedFlag() == 0)
+#endif
 #endif
                             {
                                 sp6C->chrflags |= CHRFLAG_01000000;
+#ifndef __sgi
+                                /* Correlate this one-shot crush with the run's
+                                 * VI index and raw PCM without writing to disk
+                                 * on the audio production path. */
+                                {
+                                    extern unsigned sl_record_index(void);
+                                    sl_tank_crush_note(sl_record_index(),
+                                                       D_80048380,
+                                                       D_80048380 % 3);
+                                }
+#endif
                                 if ((D_80048380 % 3) < 2)
                                 {
                                     chrobjSndCreatePostEventDefault(sndPlaySfx((struct ALBankAlt_s *) g_musicSfxBufferPtr, CRUSHED_YELL_SFX, NULL), &prop->pos);
@@ -10233,6 +10406,51 @@ s32 sl_bond_pressed_reload(void) {
  * vector was scaled this tick. Read-only. */
 s32 sl_bond_sprint_state(void) {
     return g_sl_sprint_applied ? 2 : (g_sl_sprint_held ? 1 : 0);
+}
+
+/* Did the sprint speed block's gates hold on this player's pass, and in which
+ * direction was the capped vector pointing? The head-speed continuity rule in
+ * bheadUpdatePos is allowed to act only on the ticks this answers 1, so every
+ * restriction the speed block carries - the setting, Shift, the keyboard
+ * channels, aim mode, standing, actually moving, and the action block's
+ * frozen/watch/dead/locked gates - restricts the rule too, with no second copy
+ * of the list to drift out of step. Player 0 only, for the same reason the two
+ * above are. The direction is handed over because the rule has to tell a
+ * COMMANDED turn from the walk cycle's sway, and only this vector knows the
+ * difference. */
+s32 sl_bond_sprint_dir(f32 *dirx, f32 *dirz) {
+    if (g_CurrentPlayer != g_playerPointers[0] || g_sl_sprint_engaged == 0) {
+        return 0;
+    }
+    *dirx = g_sl_sprint_dirx;
+    *dirz = g_sl_sprint_dirz;
+    return 1;
+}
+
+/* IS THE SPRINT LEVEL DOWN on this player's pass, and what did the speed block
+ * scale by? The release rule in bheadUpdatePos reads both.
+ *
+ * THE LEVEL, not the engagement, is the answer here, and the difference is
+ * load-bearing. g_sl_sprint_engaged drops on any tick the speed block's own
+ * gates withhold it - aiming, crouching, or simply a tick with no movement
+ * command - and a rule that gave the excess back on those ticks would charge a
+ * single dropped tick of input the whole of the sprint's accumulated speed,
+ * then spend tens of ticks rebuilding it. The LEVEL is what the player holds,
+ * so while Shift is down the excess is left to Rare's own filter exactly as it
+ * is today, and it is handed back only when the player actually lets go. The
+ * level already carries the setting and the action block's frozen / watch /
+ * dead / locked gates, so all of those release it too, with no second copy of
+ * the list.
+ *
+ * Player 0 only, for the same reason the two accessors above are: the live
+ * keyboard is the first player and a second player's pass must not read it. */
+s32 sl_bond_sprint_scale(f32 *factor) {
+    if (g_CurrentPlayer != g_playerPointers[0]) {
+        *factor = 1.0f;
+        return 0;
+    }
+    *factor = g_sl_sprint_factor;
+    return g_sl_sprint_held ? 1 : 0;
 }
 #endif
 

@@ -7,6 +7,9 @@
 #include "decompress.h"
 #include "indy_comms.h"
 #include "assets/obseg/file_resource_id_enums.h"
+#ifdef _WIN64
+extern void sl_fatalf(const char *fmt, unsigned value);
+#endif
 #ifndef __sgi
 /* DIAGNOSTIC ONLY. Records which of four paths sized the window each load was
  * given, so the crash report and the bug mark can attribute an undersized
@@ -261,22 +264,40 @@ void *fileIndexLoadToBank(s32 index, FILELOADMETHOD loadMethod, s32 size, u8 ban
             info->poolRemaining = mempGetBankSizeLeft(bank);
             // info->poolRemaining = bytes;
         }
-        // bytes = info->poolRemaining;
-        ptrdata             = mempAllocBytesInBank(info->poolRemaining, bank); // get pointer to allocated space in bank
-        info->rom_remaining = info->poolRemaining;
+        bytes = info->poolRemaining;
+#ifdef _WIN64
+        if (sl_lw_prior != 0)
+        {
+            /* A cached size is the inflated size alone. The compressed file
+             * is copied into the end of this window before inflation, so it
+             * needs its own space even when the output size is known. */
+            u32 sourcebytes = file_resource_table[index].hw_address != NULL
+                ? info->rom_size : info->pc_size;
+            u64 windowbytes = (u64)bytes + (((u64)sourcebytes + 7U) & ~(u64)7U);
+            if (windowbytes > 0x7fffffffU)
+            {
+                sl_fatalf("sightline native: resource window too large (%u)\n",
+                          (unsigned)index);
+                return NULL;
+            }
+            bytes = (s32)windowbytes;
+        }
+#endif
+        ptrdata             = mempAllocBytesInBank(bytes, bank); // get pointer to allocated space in bank
+        info->rom_remaining = bytes;
 #ifndef __sgi
         sl_lw = sl_load_window_open((int) bank, SL_LW_FROM_BANK,
                                     (int) sl_lw_prior, (int) sl_lw_latch,
-                                    (unsigned) info->poolRemaining, ptrdata);
+                                    (unsigned) bytes, ptrdata);
 #endif
 
         if (file_resource_table[index].hw_address == 0) //IF NULL, check indy
         {
-            resource_load_from_indy(ptrdata, info->poolRemaining, &file_resource_table[index], info);
+            resource_load_from_indy(ptrdata, bytes, &file_resource_table[index], info);
         }
         else
         {
-            load_resource(ptrdata, info->poolRemaining, &file_resource_table[index], info);
+            load_resource(ptrdata, bytes, &file_resource_table[index], info);
         }
 #ifndef __sgi
         /* poolRemaining now holds what the load produced: the inflated byte

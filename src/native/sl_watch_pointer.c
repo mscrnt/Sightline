@@ -280,6 +280,10 @@ void sl_watch_pointer_release(void)
     s_lmb_down = 0;
     s_drag_track = -1;
     s_drag_slider = -1;
+    /* MOUSE-UP is a held slider edit's normal end: what the drag deferred is
+     * written here (options.c sl_sightline_slide_release - idempotent, and
+     * nothing at all when no row deferred anything). */
+    sl_sightline_slide_release();
 }
 
 /* For sub_GAME_7F0A8378: did a click ask for the item the list settled on? */
@@ -852,6 +856,9 @@ static void go_to_page(s32 page)
     s_equip_pending = 0;
     s_drag_track = -1;
     s_drag_slider = -1;
+    /* THE PAGE CHANGE ends any held slider edit: what it deferred is written
+     * here rather than waiting for a release that this page will never see. */
+    sl_sightline_slide_release();
 }
 
 /* Highlight a Game Options row as the stick path does (sub_GAME_7F0A5998):
@@ -1147,6 +1154,9 @@ void sl_watch_pointer_frame(Mtx *pagemtx)
         s_drag_track = -1;
         s_drag_slider = -1;
         s_have_motion = 0;
+        /* THE WATCH CLOSING (or not yet interactive): a drag held into the
+         * close ends here, and what it deferred is written. */
+        sl_sightline_slide_release();
         /* The watch is closing (or not yet interactive): the BINDINGS child
          * does not survive it - the next open starts on the ring (#46);
          * nor does a #45 sub-menu. */
@@ -1254,6 +1264,17 @@ void sl_watch_pointer_frame(Mtx *pagemtx)
     {
         s_clicks = 0;               /* one click per frame; extras are the same spot */
         apply_click(&h);
+        /* A QUICK CLICK, where the press and the release both land between two
+         * frames: the release ran before this click was applied, so the hold a
+         * slider row takes in apply_click would otherwise stay open until a
+         * page change or the watch closing. The button is already up, so the
+         * held edit ends here, in the frame that applied it. */
+        if (!s_lmb_down)
+        {
+            s_drag_slider = -1;
+            s_drag_track = -1;
+            sl_sightline_slide_release();
+        }
         if (debug_on())
             debug_line("after", &h, px, py);
     }

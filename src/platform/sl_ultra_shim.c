@@ -509,6 +509,33 @@ static double sl_now(void)
     return (double) ts.tv_sec + (double) ts.tv_nsec * 1e-9;
 }
 
+/* Optional, bounded wall-time probe. A slow frame is recorded only when the
+ * caller explicitly sets SL_SLOWFRAME_MS; ordinary play does no clock reads
+ * for this probe. Sub-buckets are included in, not added to, A/C below. */
+static double sf_vi_s, sf_audio_s, sf_boundary_s;
+static unsigned sf_emitted, sf_suppressed, sf_slowest_frame;
+static double sf_slowest_ms;
+static double sf_threshold_ms(void)
+{
+    static double threshold = -1.0;
+    if (threshold < 0.0) {
+        const char *v = getenv("SL_SLOWFRAME_MS");
+        char *end = NULL;
+        double parsed = v ? strtod(v, &end) : 0.0;
+        threshold = (v && end != v && *end == '\0' && parsed >= 0.05
+                     && parsed <= 1000.0) ? parsed : 0.0;
+    }
+    return threshold;
+}
+
+static void sf_summary(void)
+{
+    if (sf_threshold_ms() > 0.0)
+        fprintf(stderr, "SLOWFRAMESUM threshold_ms=%.3f emitted=%u suppressed=%u "
+                "cap=64 max_ms=%.3f max_record=%u\n", sf_threshold_ms(),
+                sf_emitted, sf_suppressed, sf_slowest_ms, sf_slowest_frame);
+}
+
 /* SL_TICK_DBG: game-time rate against the wall clock.
  *
  * The question this answers is whether the native build SIMULATES faster than
@@ -1113,6 +1140,7 @@ static void sl_wf_service(int force, int *attempted, int *accepted)
     extern void sl_audio_step(void);
     int att, ok = 0;
     u32 af0 = (u32) g_AudioFrameCount;
+    double sf_t0 = sf_threshold_ms() > 0.0 ? sl_now() : 0.0;
 
     sl_audio_ai_retrace();
     sl_wf_services++;
@@ -1123,6 +1151,7 @@ static void sl_wf_service(int force, int *attempted, int *accepted)
     }
     if (attempted) *attempted = att;
     if (accepted)  *accepted  = ok;
+    if (sf_t0 != 0.0) sf_audio_s += sl_now() - sf_t0;
     sl_tca_emit(force >= 0 ? SL_TCA_FILL_REPLAY : SL_TCA_FILL_LIVE, (u32) sl_wf_services,
                 att, att ? ok : -1, af0);
 }
@@ -1770,14 +1799,18 @@ static void sl_vi_retrace_once(void)
     extern void __scHandleRetrace(void *sc);
     extern void *sl_os_scheduler_ptr(void);
     u32 tca_af0 = (u32) g_AudioFrameCount;
+    double sf_t0 = sf_threshold_ms() > 0.0 ? sl_now() : 0.0;
+    double sf_audio_t0;
 #ifdef SL_ALHEAP_TRACE
     { extern unsigned long sl_retrace_n; sl_retrace_n++; }
 #endif
     sl_input_vi_advance();
+    sf_audio_t0 = sf_t0 != 0.0 ? sl_now() : 0.0;
     /* The DAC drains whether or not the game looks at it, and the audio
      * manager sizes its next frame from what is left. One retrace, one drain -
      * the same 1:1 discipline the input advance is proven to. */
     { extern void sl_audio_ai_retrace(void); sl_audio_ai_retrace(); }
+    if (sf_audio_t0 != 0.0) sf_audio_s += sl_now() - sf_audio_t0;
 #ifdef SL_ALHEAP_TRACE
     { extern void sl_audio_observe_pre(void); sl_audio_observe_pre(); }
 #endif
@@ -1787,11 +1820,14 @@ static void sl_vi_retrace_once(void)
      * queue holds exactly what the live condition produced */
     { extern void sl_audio_observe_post(void); sl_audio_observe_post(); }
 #endif
+    sf_audio_t0 = sf_t0 != 0.0 ? sl_now() : 0.0;
     { extern void sl_audio_step(void); sl_audio_step(); }
+    if (sf_audio_t0 != 0.0) sf_audio_s += sl_now() - sf_audio_t0;
     { extern unsigned sl_record_index(void);   /* sl_vi_advances, read only */
       sl_tca_emit(SL_TCA_LIVE_RETRACE, (u32) sl_record_index(), -1, -1, tca_af0); }
     sl_vi_elapsed++;
     sl_vi_count++;                       /* SL_PRES_STATS and sl_pres_hold; the game never reads it */
+    if (sf_t0 != 0.0) sf_vi_s += sl_now() - sf_t0;
     /* How many retraces this frame has issued SO FAR, which is what the audio
      * fill records as its position in the frame (sl_wf_live_fill). Counted
      * here rather than at the call sites so retraces pumped from elsewhere -
@@ -1891,21 +1927,26 @@ void sl_audio_wait_seqp_stopped(void *seqp)
  * negative headroom. Wall time inside the pacer cannot go negative: a loop
  * with nothing to spare simply reads D near zero, which is the true answer.
  *
- * IT MUST NOT BE THE COST IT MEASURES. So: no per-frame output, no file, no
- * capture. Four clock reads and a handful of adds per frame, accumulated in
- * memory, and ONE summary line per boot screen - emitted when the frontend
- * menu changes, which is the natural interval boundary and costs a single
- * integer compare per frame. current_menu is READ, never written.
+ * SL_PHASE alone has no per-frame output, file or capture. Four clock reads
+ * and a handful of adds per frame are accumulated in memory, with one summary
+ * per frontend menu interval. SL_SLOWFRAME_MS separately opts into at most 64
+ * same-frame lines and an exit summary; its printing cost is excluded from
+ * the next measured frame. current_menu is READ, never written.
  */
 extern int current_menu;                 /* MENU, src/game/front.c:260 */
 extern s32 g_ClockTimer;                 /* src/game/lv.c:94 */
 extern s32 g_MenuTimer;                  /* src/game/front.c:264 */
-void sl_phase_dl_take(double *dl_s, double *walk_s);   /* src/gfx/sl_gfx_dl.c */
+void sl_phase_dl_take(double *dl_s, double *walk_s, unsigned *uploads); /* gfx */
 
 static int sl_phase_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char *v = getenv("SL_PHASE"); on = (v != NULL && *v != '0'); }
+    if (on < 0) {
+        const char *v = getenv("SL_PHASE");
+        double sf_ms = sf_threshold_ms();
+        on = (v != NULL && *v != '0') || sf_ms > 0.0;
+        if (sf_ms > 0.0) atexit(sf_summary);
+    }
     return on;
 }
 
@@ -1988,16 +2029,20 @@ static void sl_phase_frame_end(void)
 {
     double now, a, cd, wall;
     double dl_s = 0.0, walk_s = 0.0;
+    unsigned uploads = 0u;
+    double sf_ms;
 
     if (!sl_phase_on()) return;
     now = sl_now();
-    sl_phase_dl_take(&dl_s, &walk_s);
+    sl_phase_dl_take(&dl_s, &walk_s, &uploads);
+    sf_ms = sf_threshold_ms();
 
     if (ph_t_frame_end == 0.0 || ph_t_work_end == 0.0) {  /* first frame: no span yet */
         ph_t_frame_end = now;
         ph_menu = current_menu;
         ph_t0 = now;
         ph_mt0 = g_MenuTimer;
+        sf_vi_s = sf_audio_s = sf_boundary_s = 0.0;
         return;
     }
 
@@ -2011,6 +2056,28 @@ static void sl_phase_frame_end(void)
     a    = ph_t_work_end - ph_t_frame_end;
     cd   = now - ph_t_work_end;
     wall = now - ph_t_frame_end;
+
+    if (sf_ms > 0.0 && wall * 1000.0 >= sf_ms) {
+        extern unsigned sl_record_index(void);
+        unsigned record = sl_record_index();
+        if (wall * 1000.0 > sf_slowest_ms) {
+            sf_slowest_ms = wall * 1000.0;
+            sf_slowest_frame = record;
+        }
+        if (sf_emitted < 64u) {
+            fprintf(stderr, "SLOWFRAME record=%u audio_ord=%lu mono_s=%.6f "
+                    "wall_ms=%.3f a_ms=%.3f b_ms=%.3f walk_ms=%.3f "
+                    "c_ms=%.3f d_ms=%.3f "
+                    "vi_ms=%.3f audio_ms=%.3f boundary_ms=%.3f uploads=%u\n",
+                    record, sl_ai_submits, now, wall * 1000.0,
+                    a * 1000.0, dl_s * 1000.0, walk_s * 1000.0,
+                    (cd - ph_d_s) * 1000.0,
+                    ph_d_s * 1000.0, sf_vi_s * 1000.0,
+                    sf_audio_s * 1000.0, sf_boundary_s * 1000.0, uploads);
+            sf_emitted++;
+        } else sf_suppressed++;
+    }
+    sf_vi_s = sf_audio_s = sf_boundary_s = 0.0;
 
     ph_frames++;
     ph_wall += wall;
@@ -2026,7 +2093,8 @@ static void sl_phase_frame_end(void)
     else if (g_ClockTimer == 2) ph_clk2++;
     else ph_clk3++;
 
-    ph_t_frame_end = now;
+    /* Exclude diagnostic output from the following frame's wall span. */
+    ph_t_frame_end = sf_ms > 0.0 ? sl_now() : now;
 }
 
 static void sl_pump(sl_OSMesgQueue *q)
@@ -2253,11 +2321,14 @@ static void sl_pump(sl_OSMesgQueue *q)
         if (sl_vis_active())
             (void) sl_phase_pace_frame();
         sl_cont_count_report();
-        sl_vis_record_frame();
-        /* The fill's own boundary, beside the .vis one: write what this frame's
-         * fill did and clear the accumulator. After sl_vis_record_frame so the
-         * two streams are stamped from the same completed frame. */
-        sl_wf_frame_end();
+        {
+            double sf_t0 = sf_threshold_ms() > 0.0 ? sl_now() : 0.0;
+            sl_vis_record_frame();
+            /* The fill's own boundary, beside the .vis one: write what this
+             * frame's fill did. Both streams use the same completed frame. */
+            sl_wf_frame_end();
+            if (sf_t0 != 0.0) sf_boundary_s += sl_now() - sf_t0;
+        }
         sl_tick_rate_report();
         sl_phase_frame_end();
         /* B-100 PROBE, temporary. Inert unless SL_CAM_DBG is set; see
@@ -3085,6 +3156,350 @@ static void sl_move_record_vi(void)
     fflush(sl_move_rec);
 }
 
+/* ---- THE ACTION SIDECAR (SL_ACT / SL_ACT_RECORD) -------------------------
+ *
+ * WHY IT EXISTS. The pad stream carries N64 buttons and the .move sidecar
+ * carries the four keyboard/mouse movement channels, and between them they
+ * reproduce walking. Neither carries an ACTION, so a HELD action - Sprint,
+ * crouch-hold, a held zoom - could not be replayed at all: the action channels
+ * are published only by the live poll, so every replay read them as zero. A
+ * movement claim about a held Shift therefore had no witness that did not
+ * involve a person at a keyboard. This sidecar is that witness.
+ *
+ * WHAT A RECORD HOLDS, and the evidence for including each piece. The game's
+ * once-per-tick read, sl_action_channels_get, returns THREE things: the held
+ * level mask, an edge mask, and a zoom tick for each direction. A record that
+ * carried only levels would replay a session's held keys faithfully and drop
+ * every interaction, reload, weapon change and scope movement in it - and it
+ * would do so silently, which is the one shape this file refuses to ship (see
+ * the .move header above on a witness that passes every "did it record?"
+ * check and reproduces nothing). So all three are recorded:
+ *
+ *   - LEVELS: the 14-bit held mask, the whole point of the file.
+ *   - EDGE COUNTS, per action, not a bit. The getter itself reduces edges to a
+ *     bit for 12 of the 14 - its own comment says how many is not meaningful
+ *     to any consumer, since the game can interact or cycle once per tick -
+ *     but for the two ZOOM actions the COUNT is multiplied into pulse ticks
+ *     (SL_ACT_ZOOM_TICKS_PER_NOTCH per notch), so a wheel swipe of five
+ *     notches and one of one are different inputs. A field per action removes
+ *     the need to know which actions are which here.
+ *   - ZOOM PULSE TICKS IN FLIGHT, both directions. A notch becomes several
+ *     ticks of zoom, decremented by the getter, so a retrace recorded in the
+ *     middle of a pulse is not described by its levels and edges alone. Omit
+ *     these and a replay that joins mid-pulse zooms for the wrong duration.
+ *
+ * FIELD WIDTH, and why nothing is clamped. The producer's range is NOT bounded
+ * by construction: g_pressed accumulates every edge that arrives between two
+ * game TICKS, and the zoom counters accumulate two ticks per notch, so a run
+ * of polls with no tick between them - a long level load, a stall - can bank
+ * arbitrarily many. A u8 field would therefore have to clamp, and a clamp is
+ * silent data loss in a file whose only purpose is to be evidence. These are
+ * u16, which is far outside anything a hand produces, AND a value that still
+ * will not fit ABORTS THE RECORDING with an explicit message rather than being
+ * truncated into something plausible. The fidelity claim is then exact for
+ * every record the format contains, which is what makes
+ * peek -> record -> restore -> peek a round-trip rather than an approximation.
+ *
+ * ONE RECORD PER RETRACE, written and read at the same two points in
+ * sl_input_vi_advance that the pad stream and .move use, so record N of all
+ * three describes one instant and the existing roundtrip reasoning carries
+ * over unchanged. Publish runs immediately before record with no game tick
+ * between them, which is what lets a replay's re-recording reproduce the
+ * restored state exactly: a tick would have consumed the edges first.
+ *
+ * VERSIONED HEADER, 12 bytes: magic, record size, format version. The .move
+ * header is magic and size only; a third word is cheap here and means a later
+ * format can be refused by name rather than mis-read as this one.
+ *
+ * Record layout, 40 bytes, big-endian like every other stream here:
+ *
+ *     0  u8   flags    bit0 = the channels were active; bits 1-7 MUST be zero
+ *     1  u8   zero, reserved
+ *     2  u16  zoom in pulse ticks remaining
+ *     4  u16  zoom out pulse ticks remaining
+ *     6  u16  held     level mask, bit per action, enum sl_action order;
+ *                      bits 14-15 MUST be zero (there are 14 actions)
+ *     8  u16 x 14  pending edge count per action, enum order
+ *    36  u32  zero, reserved
+ *
+ * EVERY MUST-BE-ZERO IS CHECKED ON REPLAY, not assumed. A file that sets an
+ * unknown flag bit, a reserved byte or a held bit past the action count was
+ * written by something other than this version, and replaying it as if the
+ * unknown parts did not matter is how a format silently diverges. It is
+ * refused by name instead.
+ *
+ * MISSING SIDECAR IS INERT. sl_act_data stays NULL, nothing below runs, and
+ * the action store is never written by a replay - so every stream recorded
+ * before this existed, and every emulator stream in tools/trace/inputs,
+ * replays byte for byte as it did. Only an explicitly named SL_ACT that
+ * cannot be opened or does not validate is fatal, because that one was asked
+ * for.
+ * ------------------------------------------------------------------------- */
+#define SL_ACT_MAGIC    0x534C4143u     /* "SLAC" */
+#define SL_ACT_RECSZ    40u
+#define SL_ACT_VERSION  1u
+#define SL_ACT_FIELDMAX 65535u          /* what a u16 record field holds */
+/* MUST equal SL_ACTCH_COUNT in src/native/sl_action_channels.c: the record
+ * carries one count field per action. The two are compared, along with the
+ * record size, by tools/windows/verify-action-sidecar.py before it replays. */
+#define SL_ACT_ACTIONS  14
+
+extern void sl_action_channels_peek(int *active, unsigned *held,
+                                    unsigned *pending, int *zoom_in_ticks,
+                                    int *zoom_out_ticks);
+extern void sl_action_channels_restore(int active, unsigned held_mask,
+                                       const unsigned *pending,
+                                       int zoom_in_ticks, int zoom_out_ticks);
+
+static unsigned char *sl_act_data;      /* replay: the loaded sidecar */
+static unsigned       sl_act_len, sl_act_pos;
+static FILE          *sl_act_rec;
+static int            sl_act_rec_tried, sl_act_rec_aborted;
+static unsigned long  sl_act_frame_reads, sl_act_frame_misses;
+
+static const char *sl_act_record_fault(const unsigned char *b);
+
+/* Big-endian 16-bit write, the counterpart of sl_w32be above. The record's
+ * count fields are u16 (see FIELD WIDTH in the block comment). */
+static void sl_w16be(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char) ((v >> 8) & 0xffu);
+    p[1] = (unsigned char) (v & 0xffu);
+}
+
+/* Whether a recorded action sidecar owns the channels this run. Same role as
+ * sl_move_replay_active: the live poll must not publish over a replay, and
+ * `live` is 0 during a replay, so without this the poll would clear the
+ * restored record between retraces. */
+int sl_act_replay_active(void)
+{
+    return sl_act_data != NULL;
+}
+
+static void sl_act_frame_report(void)
+{
+    fprintf(stderr, "ACT FRAME READS aligned=%lu no-next-record=%lu%s\n",
+            sl_act_frame_reads, sl_act_frame_misses,
+            sl_act_rec_aborted ? " recording-aborted" : "");
+}
+
+void sl_act_init(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+    u32 magic, recsz, version;
+
+    if (f == NULL) {
+        fprintf(stderr, "sightline native: SL_ACT open failed: %s\n", path);
+        exit(2);
+    }
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n < 12) {
+        fprintf(stderr, "sightline native: SL_ACT %s is %ld bytes - not an "
+                        "action sidecar\n", path, n);
+        exit(2);
+    }
+    sl_act_data = malloc((size_t) n);
+    if (sl_act_data == NULL || fread(sl_act_data, 1, (size_t) n, f) != (size_t) n) {
+        fprintf(stderr, "sightline native: SL_ACT %s short read\n", path);
+        exit(2);
+    }
+    fclose(f);
+
+    magic   = ((u32) sl_act_data[0] << 24) | ((u32) sl_act_data[1] << 16)
+            | ((u32) sl_act_data[2] << 8)  | sl_act_data[3];
+    recsz   = ((u32) sl_act_data[4] << 24) | ((u32) sl_act_data[5] << 16)
+            | ((u32) sl_act_data[6] << 8)  | sl_act_data[7];
+    version = ((u32) sl_act_data[8] << 24) | ((u32) sl_act_data[9] << 16)
+            | ((u32) sl_act_data[10] << 8) | sl_act_data[11];
+    if (magic != SL_ACT_MAGIC || recsz != SL_ACT_RECSZ
+        || version != SL_ACT_VERSION) {
+        fprintf(stderr, "sightline native: SL_ACT %s has magic %08x recsz %u "
+                        "version %u - expected %08x / %u / %u\n", path,
+                (unsigned) magic, (unsigned) recsz, (unsigned) version,
+                (unsigned) SL_ACT_MAGIC, (unsigned) SL_ACT_RECSZ,
+                (unsigned) SL_ACT_VERSION);
+        exit(2);
+    }
+    /* A trailing partial record is refused rather than replayed: the tail is
+     * the part worth replaying, and a crash mid-write must say so here. */
+    if (((unsigned) n - 12u) % SL_ACT_RECSZ != 0u) {
+        fprintf(stderr, "sightline native: SL_ACT %s has %u byte(s) of records,"
+                        " not a whole multiple of %u\n", path,
+                (unsigned) n - 12u, (unsigned) SL_ACT_RECSZ);
+        exit(2);
+    }
+    /* EVERY record is validated here rather than as it is reached, so a file
+     * written by another version is refused before the run starts instead of
+     * part way through a replay that has already produced output. */
+    {
+        unsigned off;
+        for (off = 12u; off + SL_ACT_RECSZ <= (unsigned) n; off += SL_ACT_RECSZ) {
+            const char *fault = sl_act_record_fault(sl_act_data + off);
+            if (fault != 0) {
+                fprintf(stderr, "sightline native: SL_ACT %s record %u has %s"
+                                " - refusing the sidecar\n", path,
+                        (off - 12u) / SL_ACT_RECSZ, fault);
+                exit(2);
+            }
+        }
+    }
+
+    sl_act_data += 12;
+    sl_act_len   = (unsigned) n - 12u;
+    sl_act_pos   = 0;
+    atexit(sl_act_frame_report);
+    fprintf(stderr, "sightline native: action sidecar %s (%lu retraces) - "
+                    "held actions are replayed\n",
+            path, (unsigned long) (sl_act_len / SL_ACT_RECSZ));
+}
+
+static unsigned sl_act_rd16(const unsigned char *p)
+{
+    return ((unsigned) p[0] << 8) | p[1];
+}
+
+/* Every must-be-zero field of one record, checked before any of it is used.
+ * Returns a description of the first violation, or a null pointer when the
+ * record is one this version wrote. */
+static const char *sl_act_record_fault(const unsigned char *b)
+{
+    if ((b[0] & 0xfeu) != 0u)
+        return "an unknown flag bit";
+    if (b[1] != 0u)
+        return "a nonzero reserved byte at offset 1";
+    if ((sl_act_rd16(b + 6) & ~((1u << SL_ACT_ACTIONS) - 1u)) != 0u)
+        return "a held bit past the action count";
+    if (b[36] != 0u || b[37] != 0u || b[38] != 0u || b[39] != 0u)
+        return "a nonzero reserved word at offset 36";
+    return 0;
+}
+
+/* Restore the action state from one record. */
+static void sl_act_apply(const unsigned char *b)
+{
+    unsigned pending[SL_ACT_ACTIONS];
+    int i;
+
+    for (i = 0; i < SL_ACT_ACTIONS; i++)
+        pending[i] = sl_act_rd16(b + 8 + i * 2);
+    sl_action_channels_restore(b[0] & 1, sl_act_rd16(b + 6), pending,
+                               (int) sl_act_rd16(b + 2),
+                               (int) sl_act_rd16(b + 4));
+}
+
+/* Past the end of the sidecar the channels go NEUTRAL rather than holding the
+ * last record: a replay whose sidecar is shorter than its input stream must
+ * not leave Sprint held for the rest of the run. Same rule as .move and as the
+ * input stream's own neutral-after-end. */
+static void sl_act_neutral(void)
+{
+    sl_action_channels_restore(0, 0u, NULL, 0, 0);
+}
+
+static void sl_act_publish_vi(void)
+{
+    if (sl_act_data == NULL)
+        return;
+    if (sl_act_pos + SL_ACT_RECSZ > sl_act_len) {
+        sl_act_neutral();
+        return;
+    }
+    sl_act_apply(sl_act_data + sl_act_pos);
+    sl_act_pos += SL_ACT_RECSZ;
+}
+
+/* The record the game reads this frame: the one after the pad's poll head,
+ * published without consuming it. The reasoning is sl_move_publish_frame_read's
+ * in full - one publication per frame, read by the next frame's game work -
+ * and the action channels ride the same loop, so the same cursor rule applies.
+ */
+static void sl_act_publish_frame_read(void)
+{
+    if (sl_act_data == NULL)
+        return;
+    if (sl_act_pos + SL_ACT_RECSZ > sl_act_len) {
+        sl_act_neutral();
+        sl_act_frame_misses++;
+        return;
+    }
+    sl_act_apply(sl_act_data + sl_act_pos);
+    sl_act_frame_reads++;
+}
+
+/* Write the record for THIS retrace, beside the pad's and .move's. On a replay
+ * this records what the sidecar just published, so re-recording a replay
+ * round-trips - the property the pad and .move recorders already have. */
+static void sl_act_record_vi(void)
+{
+    unsigned char w[SL_ACT_RECSZ];
+    unsigned pending[SL_ACT_ACTIONS], held = 0u;
+    int active = 0, zin = 0, zout = 0, i;
+
+    if (!sl_act_rec_tried) {
+        const char *path = getenv("SL_ACT_RECORD");
+        sl_act_rec_tried = 1;
+        if (path != NULL) {
+            sl_act_rec = fopen(path, "wb");
+            if (sl_act_rec == NULL) {
+                fprintf(stderr, "sightline native: SL_ACT_RECORD open "
+                                "failed: %s\n", path);
+            } else {
+                unsigned char head[12];
+                sl_w32be(head, SL_ACT_MAGIC);
+                sl_w32be(head + 4, SL_ACT_RECSZ);
+                sl_w32be(head + 8, SL_ACT_VERSION);
+                fwrite(head, 1, 12, sl_act_rec);
+                fprintf(stderr, "sightline native: recording held actions "
+                                "-> %s\n", path);
+            }
+        }
+    }
+    if (sl_act_rec == NULL)
+        return;
+
+    for (i = 0; i < SL_ACT_ACTIONS; i++)
+        pending[i] = 0u;
+    sl_action_channels_peek(&active, &held, pending, &zin, &zout);
+
+    /* NOT CLAMPED. A value this format cannot hold ends the recording with an
+     * explicit message, so what remains on disk is exactly what was published
+     * and the loss is announced rather than hidden inside a plausible number.
+     * The file stops at a record boundary, which replays as neutral after its
+     * end - the same rule a short sidecar already follows. */
+    if (zin < 0) zin = 0;
+    if (zout < 0) zout = 0;
+    {
+        unsigned over = 0u;
+        const char *which = 0;
+        if ((unsigned) zin > SL_ACT_FIELDMAX)  { over = (unsigned) zin;  which = "zoom in ticks"; }
+        if ((unsigned) zout > SL_ACT_FIELDMAX) { over = (unsigned) zout; which = "zoom out ticks"; }
+        for (i = 0; i < SL_ACT_ACTIONS; i++)
+            if (pending[i] > SL_ACT_FIELDMAX) { over = pending[i]; which = "a pending edge count"; }
+        if (which != 0) {
+            fprintf(stderr, "sightline native: SL_ACT_RECORD stopping - %s is "
+                            "%u, past the %u this format holds; the sidecar "
+                            "ends at the last faithful record\n",
+                    which, over, (unsigned) SL_ACT_FIELDMAX);
+            fclose(sl_act_rec);
+            sl_act_rec = NULL;
+            sl_act_rec_aborted = 1;
+            return;
+        }
+    }
+
+    memset(w, 0, sizeof w);
+    w[0] = (unsigned char) (active ? 1 : 0);
+    sl_w16be(w + 2, (unsigned) zin);
+    sl_w16be(w + 4, (unsigned) zout);
+    sl_w16be(w + 6, held);
+    for (i = 0; i < SL_ACT_ACTIONS; i++)
+        sl_w16be(w + 8 + i * 2, pending[i]);
+    fwrite(w, 1, SL_ACT_RECSZ, sl_act_rec);
+    /* flushed every retrace: a crash or a hang must keep the tail. */
+    fflush(sl_act_rec);
+}
+
 /* Absolute menu pointer state, one record per input retrace. The pad stream
  * and .move sidecar do not contain where the mouse cursor was placed. A replay
  * can otherwise confirm a different menu item despite identical button bits.
@@ -3783,9 +4198,11 @@ void sl_input_vi_advance(void)
      * publish first so a replayed record is in place before the recorder reads
      * it back, which is what makes re-recording a replay round-trip. */
     sl_move_publish_vi();
+    sl_act_publish_vi();
     sl_pointer_publish_vi();
     sl_input_record_vi();
     sl_move_record_vi();
+    sl_act_record_vi();
     sl_pointer_record_vi();
 }
 
@@ -5272,9 +5689,13 @@ u32 sl_ticks_next(void)
             sl_vi_polls++;
         }
         /* The keyboard/mouse movement record this frame's game work reads
-         * is the one after the pad head - see sl_move_publish_frame_read. */
-        if (move_frame_read && sl_vis_lag == 0u)
+         * is the one after the pad head - see sl_move_publish_frame_read. The
+         * action record rides the same publication and the same read, so it
+         * moves with it rather than on a rule of its own. */
+        if (move_frame_read && sl_vis_lag == 0u) {
             sl_move_publish_frame_read();
+            sl_act_publish_frame_read();
+        }
     }
     /* SL_TICK_DBG: the frame's simulation rate, beside the VI accounting it
      * comes from. deltaFrames IS the simulation clock (frametiming.c:44), so
@@ -5365,6 +5786,26 @@ void sl_shim_configure(void)
             memcpy(side + vl, ".move", 6);
             probe = fopen(side, "rb");
             if (probe != NULL) { fclose(probe); sl_move_init(side); }
+        }
+    }
+    /* THE ACTION SIDECAR, found the same way and for the same reason: a live
+     * native session records `<run>/input`, `<run>/input.move` and
+     * `<run>/input.act` together, so naming one must not require naming the
+     * others. An explicit SL_ACT always wins and is fatal if it cannot be
+     * opened, because it was asked for; a MISSING <input>.act is silent and
+     * inert, which is what keeps every stream recorded before this file
+     * existed replaying byte for byte. */
+    if ((v = getenv("SL_ACT")) != NULL) {
+        sl_act_init(v);
+    } else if ((v = getenv("SL_INPUT")) != NULL) {
+        char side[512];
+        FILE *probe;
+        size_t vl = strlen(v);
+        if (vl + 5 < sizeof side) {
+            memcpy(side, v, vl);
+            memcpy(side + vl, ".act", 5);
+            probe = fopen(side, "rb");
+            if (probe != NULL) { fclose(probe); sl_act_init(side); }
         }
     }
     /* An optional absolute-pointer sidecar sits beside the same input stream.

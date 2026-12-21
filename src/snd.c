@@ -1,8 +1,47 @@
 #include <ultra64.h>
 #include <PR/libaudio.h>
 #include <os_extension.h>
+#ifndef __sgi
+#include <stdio.h>
+#include <stdlib.h>
+#include <bondconstants.h>
+#endif
 #include "music.h"
 #include "snd.h"
+#ifndef __sgi
+static struct {
+    unsigned vi;
+    s16 id;
+    int allocated;
+} sl_tank_sfx_events[2048];
+static unsigned sl_tank_sfx_count, sl_tank_sfx_dropped;
+
+static void sl_tank_sfx_report(void)
+{
+    unsigned i;
+    for (i = 0; i < sl_tank_sfx_count; i++)
+        fprintf(stderr, "TANKSFX vi=%u id=%d allocated=%d\n",
+                sl_tank_sfx_events[i].vi,
+                sl_tank_sfx_events[i].id,
+                sl_tank_sfx_events[i].allocated);
+    fprintf(stderr, "TANKSFXSUM recorded=%u dropped=%u\n",
+            sl_tank_sfx_count, sl_tank_sfx_dropped);
+}
+
+static void sl_tank_sfx_note(unsigned vi, s16 id, int allocated)
+{
+    if (sl_tank_sfx_count == 0)
+        atexit(sl_tank_sfx_report);
+    if (sl_tank_sfx_count < 2048) {
+        sl_tank_sfx_events[sl_tank_sfx_count].vi = vi;
+        sl_tank_sfx_events[sl_tank_sfx_count].id = id;
+        sl_tank_sfx_events[sl_tank_sfx_count].allocated = allocated;
+        sl_tank_sfx_count++;
+    } else {
+        sl_tank_sfx_dropped++;
+    }
+}
+#endif
 #ifdef SIGHTLINE_AUDIO_EVENTS
 #include "sl_audioev.h"
 #endif
@@ -938,6 +977,14 @@ ALSoundState *sndPlaySfx(struct ALBankAlt_s *soundBank, s16 soundIndex, ALSoundS
         sound = soundBank->instArray[0]->soundArray[soundIndex - 1];
 
         newState = sndSetupSound(soundBank, sound);
+
+#ifndef __sgi
+        if (soundIndex == CRUSHED_YELL_SFX || soundIndex == TANK_CRUSH_MAN_SFX)
+        {
+            extern unsigned sl_record_index(void);
+            sl_tank_sfx_note(sl_record_index(), soundIndex, newState != NULL);
+        }
+#endif
 
         if (newState != NULL)
         {

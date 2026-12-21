@@ -148,6 +148,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'release\Prepare-XBLA-Portable.ps1') `
         -Destination (Join-Path $folder 'tools\Prepare-XBLA.ps1')
     Copy-Item -LiteralPath $xblaToolkit -Destination (Join-Path $folder 'tools\xbla') -Recurse
+    # The launcher's Share recording button runs this from tools\ beside it.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'export-run.ps1') `
+        -Destination (Join-Path $folder 'tools\export-run.ps1')
     New-Item -ItemType Directory -Force -Path (Join-Path $folder 'tools\mapping') | Out-Null
     foreach ($textureFile in @('get-textures.ps1', 'community-source.json', 'mapping\community.json')) {
         Copy-Item -LiteralPath (Join-Path (Join-Path $package 'tools') $textureFile) `
@@ -181,7 +184,7 @@ try {
                                 'Get-Textures.cmd', 'Prepare-XBLA.cmd', 'tools/Prepare-XBLA.ps1',
                                 'tools/xbla/xbla-toolkit-files.sha256',
                                 'tools/xbla/tools/windows/prepare-xbla.ps1',
-                                'tools/get-textures.ps1',
+                                'tools/get-textures.ps1', 'tools/export-run.ps1',
                                 'tools/community-source.json', 'tools/mapping/community.json')) {
             if (($entries | Where-Object { $_ -eq "$folderName/$required" }).Count -ne 1) {
                 throw "Portable ZIP is missing $required or has an unexpected root."

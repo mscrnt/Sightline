@@ -254,6 +254,8 @@
 #include "../platform/sl_display.h"
 #include "../platform/sl_window.h"       /* #52: the request seam and the applied state */
 #include "../platform/sl_perf.h"         /* the one performance selection and its policy */
+#include "../platform/sl_audio.h"        /* the host output gain: the AUDIO tab's MASTER row */
+#include "options.h"                     /* the game's own two volumes as a percent (SL_GVOL_*) */
 
 /* front.c helpers with no header prototype - all non-static there; declared
  * here rather than in a decomp header this file has no business editing
@@ -328,8 +330,11 @@ extern void  sl_world_detail_set(int detail);
 extern int         sl_presentation(void);
 extern const char *sl_presentation_name(int presentation);
 extern void        sl_presentation_step(int dir);
-/* The N64 include tree's <stdlib.h> has no getenv (sl_cheat.c's rule). */
+/* The N64 include tree's <stdlib.h> has no getenv (sl_cheat.c's rule), and no
+ * atexit either; both are declared here because an implicit declaration under
+ * this file's -w would give atexit a wrong prototype silently. */
 extern char *getenv(const char *);
+extern int atexit(void (*)(void));
 
 #define FONT_CHARS ((SL_HOST_ADDR) ptrFontZurichBoldChars)
 #define FONT       ((SL_HOST_ADDR) ptrFontZurichBold)
@@ -566,7 +571,43 @@ static s32 set_row_y(s32 slot);
 #define SET_BAR_BOTTOM 28
 #define SET_COL_BAR    3                     /* the bar, in s_set_col */
 #define SET_TAB_Y     0x30
-#define SET_TAB_X(i)  (SET_X_LABEL + (i) * 0x5A)
+/* THE TAB STRIP's x positions, FROM THE LABELS' OWN MEASURED WIDTHS.
+ *
+ * A fixed pitch stopped holding the strip at the fifth tab: SET_X_LABEL +
+ * 4 * 0x5A is 415, past TABS_LEFT_EDGE (390), where the cursor at the strip's
+ * y belongs to the right-hand tab column already (front.c
+ * frontCheckCursorOnStartTab claims x > 390 for y <= STARTTAB_TAB_BOTTOM,
+ * 130.5) - a tab there would be drawn over that column and could never be
+ * clicked. So the strip is laid out left to right from each label's measured
+ * width plus one shared gap, and the gap comes out of whatever span is left
+ * between SET_X_LABEL and SET_TAB_RIGHT.
+ *
+ * SET_TAB_RIGHT is 6 clear of TABS_LEFT_EDGE because a tab's hit band opens
+ * SET_COL_TOP (6) left of its text: the band of a tab ending at
+ * SET_TAB_RIGHT still starts left of 390, so no band and no glyph crosses into
+ * the right-hand column. The gap never falls below SET_TAB_GAP_MIN (> 6), so
+ * each band opens inside the gap before its own label and never inside the
+ * label to its left.
+ *
+ * The widths are the FONT's, read out of the ROM at run time, so nothing here
+ * assumes a glyph width: a wider font spaces the tabs wider and the strip
+ * still ends by SET_TAB_RIGHT until the labels alone fill the span, which
+ * sl_front_settings_tab_geometry reports and the layout check tests.
+ *
+ * THE SUPPORTED CONDITION, measured through textMeasure over the shipped
+ * character table (assets/font/fontZurichBold.c, the fontzurichbold segment):
+ * CONTROL 67, GAMEPLAY 78, DISPLAY 59, PAD 29, AUDIO 44 - 277 of the 329 px
+ * span (0x37..384), so the five labels plus the four minimum gaps need 309 and
+ * the shared gap comes out at 13. That is the one font the page is drawn with,
+ * and the strip is NOT claimed to hold five labels in an arbitrary font: at a
+ * uniform glyph width of 10 the same labels measure 390, past the span, and
+ * sl_front_settings_tab_strip_fits() then answers 0 rather than running a band
+ * into the right-hand tab column. A sixth tab, or a caption wider than the
+ * ~52 px of gap budget left, has to be measured again before it is added. */
+#define SET_TAB_GAP_MIN 8
+#define SET_TAB_RIGHT   384
+#define SET_TAB_X(i)  set_tab_x(i)
+static s32 set_tab_x(s32 i);
 #define SET_SLOTS     11                     /* slots per tab, BACK included: 5 until #46
                                               * added the BINDINGS row, 6 until #50 added
                                               * the two sensitivity rows, 8 until #87 added
@@ -630,7 +671,13 @@ enum { SR_NONE = 0, SR_LOOK, SR_AIM, SR_MINV, SR_SPRINT, SR_BINDINGS, SR_ASPECT,
                          * whole optional control (the held control's class ring, the
                          * Q double-tap return and the slow motion while it is open).
                          * Ships OFF */
-       SR_WHEELMODE };  /* WHEEL MODE - HOLD / TOGGLE, the SPRINT MODE row's two values */
+       SR_WHEELMODE,    /* WHEEL MODE - HOLD / TOGGLE, the SPRINT MODE row's two values */
+       SR_MASTER,       /* MASTER - the host output gain, a slider row (sl_master_volume);
+                         * a settings-file row, so it needs no save file */
+       SR_MUSIC,        /* MUSIC - Rare's own mTrack2Vol, a slider row through
+                         * sl_game_volume_* (options.h). Belongs to the SELECTED SAVE
+                         * FILE: dimmed and inert when no save file is selected */
+       SR_FX };         /* EFFECTS - the sfx slots' volume, the same rules */
 
 /* THE TAB LIST. Adding a tab = one entry: its label and its content rows in
  * slot order (BACK takes the slot after the last row, SET_ROW_BACK_MIN at
@@ -682,8 +729,126 @@ static const struct sl_settings_tab s_tabs[] = {
      * attached / the buttons"; seven rows, so BACK takes slot 7 (y 0x130,
      * the bindings editor's own footer line, still above PREVIOUS). */
     { "PAD\n",      { SR_BLAYOUT, SR_SLAYOUT, SR_PSENS, SR_PDZ, SR_MDZ, SR_PAD, SR_BINDINGS } },
+    /* AUDIO, the fifth tab and the last: three slider rows, the watch's AUDIO
+     * child in the same order (MASTER first - it bounds the other two). The
+     * strip stopped fitting a fixed pitch here, which is why SET_TAB_X
+     * measures (see above). */
+    { "AUDIO\n",    { SR_MASTER, SR_MUSIC, SR_FX, SR_NONE, SR_NONE, SR_NONE, SR_NONE } },
 };
 #define SET_TABS ((s32) (sizeof s_tabs / sizeof s_tabs[0]))
+
+/* THE STRIP's LAYOUT TABLE, measured ONCE when the font is loaded. The draw
+ * and the hit test must agree to the pixel, so both read this one table
+ * instead of measuring separately - textMeasure also reads the text_spacing
+ * global, which the title tabs invert around their own sideways text. */
+static s32 s_tab_x[SET_TABS];
+static s32 s_tab_w[SET_TABS];
+static s32 s_tab_laid;
+
+static void set_tab_layout(void)
+{
+    s32 i, sum = 0, gap, x;
+
+    if (s_tab_laid || ptrFontZurichBoldChars == NULL || ptrFontZurichBold == NULL)
+        return;
+    for (i = 0; i < SET_TABS; i++)
+    {
+        s32 w = 0, h = 0;
+        textMeasure(&h, &w, (char *) s_tabs[i].label, ptrFontZurichBoldChars, ptrFontZurichBold, 0);
+        s_tab_w[i] = w;
+        sum += w;
+    }
+    gap = SET_TABS > 1 ? (SET_TAB_RIGHT - SET_X_LABEL - sum) / (SET_TABS - 1) : 0;
+    if (gap < SET_TAB_GAP_MIN) gap = SET_TAB_GAP_MIN;
+    x = SET_X_LABEL;
+    for (i = 0; i < SET_TABS; i++)
+    {
+        s_tab_x[i] = x;
+        x += s_tab_w[i] + gap;
+    }
+    s_tab_laid = 1;
+}
+
+static s32 set_tab_x(s32 i)
+{
+    set_tab_layout();
+    if (i < 0) i = 0;
+    if (i >= SET_TABS) i = SET_TABS - 1;
+    /* Before the font is loaded there is nothing to measure - and nothing is
+     * drawn or clicked either. The span divided equally answers meanwhile, so
+     * the bands stay ordered and inside SET_TAB_RIGHT in that window too. */
+    if (!s_tab_laid)
+        return SET_X_LABEL + i * ((SET_TAB_RIGHT - SET_X_LABEL) / SET_TABS);
+    return s_tab_x[i];
+}
+
+/* WHICH TAB the cursor is over: the strip's band rule, resolved from the right
+ * as every other band on the page is - tab i owns from SET_COL_TOP(x_i) up to
+ * the next tab's band. -1 = left of the first tab. The right-hand tab column
+ * is not this function's business: front.c claims x > TABS_LEFT_EDGE for
+ * itself before the strip is consulted, and SET_TAB_RIGHT keeps every band
+ * left of that. */
+static s32 set_tab_at(f32 x)
+{
+    s32 i;
+
+    for (i = SET_TABS - 1; i >= 0; i--)
+        if (SET_COL_TOP(set_tab_x(i)) <= x)
+            return i;
+    return -1;
+}
+
+/* THE STRIP AS LAID OUT, for the layout check (tools/windows/test-menu-text.c)
+ * and the diagnostic line: tab i's x and its measured width, and whether the
+ * widths came from the font. Interface rather than scaffolding because the
+ * strip's geometry is now derived at run time: a check that re-derived it
+ * would be testing its own copy of the rule, and the one thing that must hold
+ * - that no band overlaps another or the right-hand tab column - is a property
+ * of these numbers. */
+s32 sl_front_settings_tab_count(void) { return SET_TABS; }
+
+s32 sl_front_settings_tab_geometry(s32 i, s32 *x, s32 *w)
+{
+    set_tab_layout();
+    if (i < 0 || i >= SET_TABS)
+        return 0;
+    if (x != NULL) *x = set_tab_x(i);
+    if (w != NULL) *w = s_tab_w[i];
+    return s_tab_laid;
+}
+
+s32 sl_front_settings_tab_at(f32 x) { return set_tab_at(x); }
+
+/* DOES THE STRIP FIT? 1 when the last label ends by SET_TAB_RIGHT, so no band
+ * and no glyph reaches the right-hand tab column.
+ *
+ * It can answer 0: the gap is clamped at SET_TAB_GAP_MIN, so with labels wide
+ * enough to fill the span on their own there is nowhere left to take the room
+ * from. The layout then keeps the tabs in order and apart - overlapping labels
+ * would be worse than a tab that runs long - and says so here rather than
+ * failing silently. At the font the page draws with this holds with room to
+ * spare (the labels measure about 7.5 units a glyph, recorded in options.h;
+ * five labels of 7, 8, 7, 3 and 5 glyphs leave a gap near 18), and the layout
+ * check runs the strip across a range of widths and requires this to be 1
+ * through that regime - so a sixth tab, or a longer label, is caught here
+ * instead of on screen. */
+s32 sl_front_settings_tab_strip_fits(void)
+{
+    set_tab_layout();
+    if (!s_tab_laid)
+        return 0;
+    return s_tab_x[SET_TABS - 1] + s_tab_w[SET_TABS - 1] <= SET_TAB_RIGHT;
+}
+
+/* The strip's ORDER, so the layout check can hold the tabs to their labels
+ * rather than to an index. Its SELECTION is answered further down, where
+ * s_set_tab is declared. */
+const char *sl_front_settings_tab_label(s32 i)
+{
+    if (i < 0 || i >= SET_TABS)
+        return "";
+    return s_tabs[i].label;
+}
 #define SET_ROW_BINDINGS 5                   /* the CONTROL tab's slot of SR_BINDINGS */
 static s32 s_set_open_tab, s_set_open_row;   /* where the bindings editor was opened from (#63: two tabs hold BINDINGS) */
 
@@ -692,6 +857,10 @@ static s32 s_set_row;       /* highlighted: SET_ROW_TABS, or a content slot */
 static s32 s_set_col;       /* strip: the tab under the cursor; row: -1 label, 0/1 value */
 static s32 s_set_go;        /* -1 none, else a MENU to open (the bindings editor) */
 static s32 s_set_return_tab = -1, s_set_return_row;  /* where to land on re-entry */
+
+/* The tab the page has selected (the entry default is the first, set by
+ * sl_init_menu_settings), for the layout check. */
+s32 sl_front_settings_tab_selected(void) { return s_set_tab; }
 static s32 s_set_drag;      /* a press landed on a slider's bar and the button is still held (#50) */
 
 /* THE DROPDOWN (#52 follow-up, 2026-09-20). The RESOLUTION row's list, open
@@ -933,7 +1102,258 @@ static void dd_interface(void)
 static s32 set_row_is_slider(s32 kind)
 {
     return kind == SR_FOV || kind == SR_MSENS || kind == SR_SSENS
-        || kind == SR_PSENS || kind == SR_PDZ || kind == SR_MDZ;
+        || kind == SR_PSENS || kind == SR_PDZ || kind == SR_MDZ
+        || kind == SR_MASTER || kind == SR_MUSIC || kind == SR_FX;
+}
+
+/* THE SAVE FILE the AUDIO tab's MUSIC and EFFECTS rows belong to, or NULL.
+ *
+ * Those two values live in the selected folder's save record, and the commit
+ * path (deleteCurrentSelectedFolder -> fileClearSavefileForFolder) CREATES a
+ * save for an empty folder: it builds one from BLANKSAVEDATA when
+ * fileGetSaveForFoldernum answers NULL and writes it through. The front end
+ * also leaves selected_folder_num at -1 while no folder is chosen. So a row
+ * that wrote without this check could create a save file the player never
+ * made, or write to folder -1. When this answers NULL the two rows draw dimmed
+ * and do nothing - the launcher shows the same rows as unavailable when no save
+ * file is selected, for the same reason. MASTER is unaffected: it is a
+ * settings-file row and belongs to no save file. */
+static save_data *set_audio_save(void)
+{
+    if (selected_folder_num < FOLDER1 || selected_folder_num >= MAX_FOLDER_COUNT)
+        return NULL;
+    return fileGetSaveForFoldernum(selected_folder_num);
+}
+
+static s32 set_row_editable(s32 kind)
+{
+    if (kind == SR_MUSIC || kind == SR_FX)
+        return set_audio_save() != NULL;
+    return 1;
+}
+
+/* The two rows' `which` for sl_game_volume_* (options.h). */
+static s32 set_row_gvol(s32 kind)
+{
+    if (kind == SR_MUSIC) return SL_GVOL_MUSIC;
+    if (kind == SR_FX)    return SL_GVOL_FX;
+    return -1;
+}
+
+/* MAKING ONE LEVEL AUDIBLE HERE AND NOW.
+ *
+ * The front end plays its music on TRACK 1 (musicTrack1Play(M_FOLDERS)), while
+ * the saved MUSIC control is track 2's volume (mTrack2Vol). That is not two
+ * controls: the rest of the game applies mTrack2Vol to track 1 whenever a
+ * track starts (mp_music.c musicTrack1ApplySeqpVol(sub_GAME_7F0C0BF0), and
+ * sub_GAME_7F0C0BF0 reads mTrack2Vol; bondview2.c does the same on a death
+ * track), so the MUSIC row maps onto track 1 here by the game's own rule -
+ * which is what the menu's entry force overrode.
+ *
+ * ONLY THE CONTROL NAMED. EFFECTS needs no second call at all: its setter IS
+ * the sfx slots' apply. MUSIC needs track 1. Applying music after an EFFECTS
+ * edit would move a gain the player did not touch - and in the front end it
+ * would drop the entry force's full music the moment an unrelated row changed.
+ *
+ * NATIVE ONLY by construction (this file is not in the cartridge build), so
+ * the cartridge keeps Rare's forced full volume in the front end. */
+static void set_audio_apply(s32 which)
+{
+    if (which == SL_GVOL_MUSIC)
+        musicTrack1ApplySeqpVol(get_mTrack2Vol());
+}
+
+static void set_audio_commit(void);      /* the pending write, defined below */
+
+/* RE-APPLYING THE PLAYER's OWN LEVELS over the front end's entry force.
+ *
+ * MEASURED, front.c init_menu0E_mpoptions and init_menu0C_missionfailed: on
+ * entry from a mission each calls sndApplyVolumeAllSfxSlot(0x7fff) and
+ * musicTrack1ApplySeqpVol(0x7fff). That overwrites the SFX SLOTS' volume - the
+ * live value the EFFECTS row shows and would commit - and TRACK 1's volume,
+ * which is what the menu then plays (musicTrack1Play(M_FOLDERS)). It does NOT
+ * touch mTrack2Vol, so the MUSIC row's stored value survives it; what does not
+ * survive is the music being audible at that level.
+ *
+ * So without this seam the EFFECTS row would read 100% after a mission whatever
+ * the player saved - and a commit from either row would write that 100% over
+ * their saved level - and the MUSIC row would move a bar nobody could hear.
+ *
+ * Rare's force stands in the cartridge build: this file is native only, and
+ * the divergence is recorded in docs/divergences.md. AT THE DEFAULT IT CHANGES
+ * NOTHING: a blank record stores 0xFF / 0xFF (BLANKSAVEDATA), which expands to
+ * VOLUME_MAX - the forced value - so only a player who lowered a volume hears
+ * a difference, which is the level that player chose. With NO save file
+ * selected nothing is restored and nothing is applied: the force stands
+ * exactly as before, which is also what the rows then report (dimmed, inert).
+ */
+void sl_front_audio_restore(void)
+{
+    save_data *save;
+
+    /* Anything a drag left pending is written BEFORE the save's own levels are
+     * read back, or the restore would overwrite the player's last value with
+     * the one still on disk. */
+    set_audio_commit();
+
+    save = set_audio_save();
+    if (save == NULL)
+        return;
+    /* file2.c fileLoadSettingsForFolder's own two expansions, and only those -
+     * the rest of that function's option bits are not this seam's business and
+     * the front end never reloaded them here. */
+    set_mTrack2Vol((u16) ((save->music_vol << 7) | (save->music_vol >> 1)));
+    sub_GAME_7F0A91A0((u16) ((save->sfx_vol << 7) | (save->sfx_vol >> 1)));
+    set_audio_apply(SL_GVOL_MUSIC);
+}
+
+/* THE PENDING WRITE, and why there is one.
+ *
+ * A bar drag produces a new value every frame the cursor moves, and each 5%
+ * step that moves the stored byte is a whole save commit:
+ * fileOverwriteSaveSlotWithNewSave writes TWO EEPROM slots (the new one and
+ * the vacated one, blanked), and on native each slot write goes through
+ * sl_eeprom_commit - fwrite, _commit, then MoveFileEx WRITE_THROUGH
+ * (sl_ultra_shim.c). A one-second drag across the bar is 20 grid steps, so 40
+ * synchronous replacements of the save file: enough to hitch the audio the
+ * drag is adjusting.
+ *
+ * So a DRAG applies the value live and records what to write; the write itself
+ * happens when the drag ends or the page is left. A single press or pad step
+ * still writes immediately - it is one value, deliberately chosen.
+ *
+ * The pending state holds the VALUES AND THE FOLDER, not a "something changed"
+ * flag, so a flush writes what the player set even if the live globals have
+ * since been overwritten (the front end's entry force does exactly that) or
+ * the selected folder has moved on. The writer itself is untouched: a flush is
+ * the same fileOverwriteSaveSlotWithNewSave call a press makes.
+ *
+ * LOST ON A KILL: a pending value that no flush reached is not on disk. The
+ * flush points cover the drag's release, a tab change, every menu change
+ * (front.c frontChangeMenu, so BACK, the options screen, and starting a
+ * mission) and a normal exit (the atexit hook below, which also covers closing
+ * the window mid-drag). A kill, a crash, or any exit that runs no atexit
+ * handler loses THE WHOLE UNRELEASED DRAG: the record keeps the last COMMITTED
+ * value, which is the one from before the drag began. A held drag can cross
+ * the entire bar without being released, so that is up to 100 percentage
+ * points, not one step. */
+static s32 s_audio_pending;              /* 1 = the values below are waiting to be written */
+static s32 s_audio_folder = -1;          /* the folder they belong to */
+static u16 s_audio_music, s_audio_sfx;   /* the live pair, captured at the edit */
+static s32 s_audio_tab = -1;             /* the tab the edit was made on */
+static s32 s_audio_atexit;               /* the exit flush is registered */
+
+/* COMMIT, after a MUSIC or EFFECTS edit: THE TWO VOLUME BYTES AND NOTHING
+ * ELSE.
+ *
+ * NOT through the cartridge's own settings commit (deleteCurrentSelectedFolder
+ * -> fileClearSavefileForFolder -> fileSaveSettingsForFolder). That path
+ * rebuilds the whole options word from the cur_player getters and also runs
+ * sl_settings_sync_from_game (file2.c), which is right at a watch close - the
+ * player was just editing those very options - and wrong here: in the front
+ * menus those globals need not match the selected save, so a volume edit would
+ * rewrite the save's other options, and the native settings file with them.
+ *
+ * Instead the record is COPIED, the two bytes are set, and the copy goes
+ * through the established write (fileOverwriteSaveSlotWithNewSave, the idiom
+ * fileUnlockStageInFolderAtDifficulty uses), which rotates the slot flag and
+ * writes through fileWriteSave - so the slot's CRC is recomputed by the game's
+ * own writer and stays valid. The save format is authority-documented in
+ * "Gameplay and Misc/Goldeneye eeprom saves.txt": five 0x60 save_data slots,
+ * each with a CRC over wire bytes +0x08..+0x60 stored big-endian at +0/+4,
+ * which is why the write has to go through that writer and not through a byte
+ * poke of the two fields.
+ *
+ * WRITE ONLY ON CHANGE: the bytes are the value >> 7 (file2.c
+ * fileSaveSettingsForFolder's own derivation), so a drag that moves the live
+ * value inside one byte writes nothing, and a drag that does not move it at
+ * all writes nothing either. The record is re-read here from the pending
+ * FOLDER, so a flush can never write to a folder the player has since left,
+ * and the same guards as set_audio_save keep it off folder -1 and off a folder
+ * with no record. */
+static void set_audio_commit(void)
+{
+    save_data *save;
+    save_data copy;
+    u8 music, sfx;
+
+    if (!s_audio_pending)
+        return;
+    s_audio_pending = 0;
+    if (s_audio_folder < FOLDER1 || s_audio_folder >= MAX_FOLDER_COUNT)
+        return;
+    save = fileGetSaveForFoldernum(s_audio_folder);
+    if (save == NULL)
+        return;
+    music = (u8) (s_audio_music >> 7);
+    sfx = (u8) (s_audio_sfx >> 7);
+    if (save->music_vol == music && save->sfx_vol == sfx)
+        return;
+    copy = *save;
+    copy.music_vol = music;
+    copy.sfx_vol = sfx;
+    fileOverwriteSaveSlotWithNewSave(save, &copy);
+}
+
+/* THE ONE PUBLIC FLUSH, called from every path that leaves the value behind.
+ * Idempotent: with nothing pending it does not touch the save at all, so it is
+ * safe on paths a volume edit never took. */
+void sl_front_audio_flush(void)
+{
+    set_audio_commit();
+    /* The MASTER row's own held edit, released at the same points: its value
+     * lives in the settings file, not in the save record, so it has a
+     * different writer and the same lifecycle (sl_audio.c). */
+    sl_master_volume_release();
+}
+
+static void set_audio_flush_atexit(void)
+{
+    set_audio_commit();
+}
+
+/* Capture the live pair as what a flush will write. */
+static void set_audio_mark(void)
+{
+    if (set_audio_save() == NULL)
+        return;
+    s_audio_music = get_mTrack2Vol();
+    s_audio_sfx = call_sndGetSfxSlotFirstNaturalVolume();
+    s_audio_folder = selected_folder_num;
+    s_audio_tab = s_set_tab;
+    s_audio_pending = 1;
+    if (!s_audio_atexit)
+    {
+        s_audio_atexit = 1;
+        (void) atexit(set_audio_flush_atexit);
+    }
+}
+
+/* WHAT ONE EDIT OF A MUSIC / EFFECTS ROW DOES, after the value has moved: the
+ * edited control is made audible, and the pair becomes what the save file will
+ * hold. Every edit path on the page goes through one of these two, so there is
+ * one answer to "what happens on an edit" rather than one per path, and the
+ * focused regression drives the same functions the page does.
+ *
+ * sl_front_audio_edited writes NOW. Its callers are the `-` / `+` cells, the
+ * label and the pad: one deliberate value, with no release to wait for.
+ *
+ * sl_front_audio_dragged applies now and leaves the write to the next flush.
+ * Its callers are everything that goes through the BAR - the press that lands
+ * on the track and every frame of the drag that follows it - so a quick click
+ * is one write and a drag across the bar is one write, where committing at the
+ * press and again at the release would be two. */
+void sl_front_audio_edited(s32 which)
+{
+    set_audio_apply(which);
+    set_audio_mark();
+    set_audio_commit();
+}
+
+void sl_front_audio_dragged(s32 which)
+{
+    set_audio_apply(which);
+    set_audio_mark();
 }
 
 /* The #51 rows' id for the platform layer's four calls (sl_pad_tune_*),
@@ -954,6 +1374,10 @@ static s32 set_row_value(s32 kind)
         return sl_fov_h16_displayed();
     if (set_row_pad_tune(kind) >= 0)
         return sl_pad_tune_get(set_row_pad_tune(kind));
+    if (kind == SR_MASTER)
+        return sl_master_volume();
+    if (set_row_gvol(kind) >= 0)
+        return sl_game_volume_pct(set_row_gvol(kind));
     return sl_mouse_sens_get(kind == SR_SSENS);
 }
 
@@ -1012,7 +1436,17 @@ static f32 set_bar_fraction(void)
 }
 
 /* A slider row's value at a fraction of its bar (#50): the platform layer's
- * own snap to the value's grid (sl_input.c / sl_display.c). */
+ * own snap to the value's grid (sl_input.c / sl_display.c).
+ *
+ * EVERY CALL IS PART OF A HELD INTERACTION. A bar is only ever reached by a
+ * press on the track, which starts a drag (s_set_drag), or by a frame of that
+ * drag; the `-` / `+` cells, the label and the pad do not come through here.
+ * So the three audio rows persist on the RELEASE and not here: a press that is
+ * released without moving is one write, and a drag across the bar is one write
+ * too, where committing at the press and again at the release would be two.
+ *
+ * The other slider rows keep the behaviour they had - they write to the
+ * settings file per step, as before this seam existed. */
 static void set_slide(s32 kind, f32 t)
 {
     if (kind == SR_FOV)
@@ -1021,6 +1455,29 @@ static void set_slide(s32 kind, f32 t)
         sl_mouse_sens_set_fraction(kind == SR_SSENS, t);
     else if (set_row_pad_tune(kind) >= 0)
         sl_pad_tune_set_fraction(set_row_pad_tune(kind), t);
+    else if (kind == SR_MASTER)
+    {
+        /* The gain moves now; the settings file is written once, when the hold
+         * ends (sl_audio.c sl_master_volume_hold / _release). Without the hold
+         * each 5% step of a drag would replace config.ini on its own -
+         * sl_settings_set saves immediately unless a batch is open. */
+        sl_master_volume_hold();
+        sl_master_volume_set_fraction(t);
+    }
+    else if (set_row_gvol(kind) >= 0 && set_row_editable(kind))
+    {
+        sl_game_volume_set_fraction(set_row_gvol(kind), t);
+        sl_front_audio_dragged(set_row_gvol(kind));
+    }
+}
+
+/* THE END OF A HELD BAR INTERACTION, wherever it is noticed: the drag flag
+ * drops and everything a held edit deferred is written. One function so the
+ * input path and the focused regression end a drag the same way. */
+static void set_drag_release(void)
+{
+    s_set_drag = 0;
+    sl_front_audio_flush();
 }
 
 static f32 set_row_fill(s32 kind)
@@ -1029,6 +1486,10 @@ static f32 set_row_fill(s32 kind)
         return sl_fov_fraction();
     if (set_row_pad_tune(kind) >= 0)
         return sl_pad_tune_fraction(set_row_pad_tune(kind));
+    if (kind == SR_MASTER)
+        return sl_master_volume_fraction();
+    if (set_row_gvol(kind) >= 0)
+        return sl_game_volume_fraction(set_row_gvol(kind));
     return sl_mouse_sens_fraction(kind == SR_SSENS);
 }
 
@@ -1198,6 +1659,30 @@ static void set_activate(s32 row, s32 col)
             if (col == SET_COL_BAR) { set_slide(set_row_kind(row), set_bar_fraction()); s_set_drag = 1; }
             else sl_pad_tune_step(set_row_pad_tune(set_row_kind(row)), col == 0 ? -1 : +1);
             break;
+        case SR_MASTER:
+            /* The FOV row's rule on the host output gain: the percent is read
+             * at every audio submit, so the press is heard on the next block,
+             * in this menu, with no restart. */
+            if (col == SET_COL_BAR) { set_slide(SR_MASTER, set_bar_fraction()); s_set_drag = 1; }
+            else sl_master_volume_step(col == 0 ? -1 : +1);
+            break;
+        case SR_MUSIC:
+        case SR_FX:
+            /* The same rule on the game's own two volumes, and NOTHING at all
+             * while no save file is selected (set_row_editable): these belong
+             * to the selected folder's save record. On a change the value is
+             * applied to what the menu is playing and committed to that
+             * record - commit on change only, so a row nobody touched cannot
+             * write the full volume the front end's entry forces. */
+            if (!set_row_editable(set_row_kind(row)))
+                break;
+            if (col == SET_COL_BAR) { set_slide(set_row_kind(row), set_bar_fraction()); s_set_drag = 1; }
+            else
+            {
+                sl_game_volume_step(set_row_gvol(set_row_kind(row)), col == 0 ? -1 : +1);
+                sl_front_audio_edited(set_row_gvol(set_row_kind(row)));
+            }
+            break;
         default:
             break;
         }
@@ -1228,6 +1713,41 @@ static void set_activate(s32 row, s32 col)
                 sl_presentation(), sl_presentation_name(sl_presentation()),
                 sl_perf_opt());
     }
+}
+
+/* THE PRESS AND THE RELEASE, for the focused regression (tools/windows/
+ * test-front-audio.c). Nothing in the game calls these: the input path calls
+ * set_activate and set_drag_release directly, and these exist so a test drives
+ * THOSE rather than the commit helpers under them - a bar press, the drag
+ * frames, the release, in the order and through the code the page itself uses.
+ * The bar fraction comes from cursor_h_pos, as it does in play. */
+void sl_front_settings_press(s32 row, s32 col)
+{
+    set_activate(row, col);
+}
+
+void sl_front_settings_release(void)
+{
+    set_drag_release();
+}
+
+s32 sl_front_settings_dragging(void)
+{
+    return s_set_drag;
+}
+
+/* A frame of a held drag, exactly as set_interface runs it. */
+void sl_front_settings_drag_frame(void)
+{
+    if (!s_set_drag || !set_row_is_slider(set_row_kind(s_set_row)))
+        return;
+    set_slide(set_row_kind(s_set_row), set_bar_fraction());
+}
+
+/* Where the cursor is, so a test can put it on a point of the bar. */
+void sl_front_settings_cursor_row(s32 row)
+{
+    s_set_row = row;
 }
 
 void sl_init_menu_settings(void)
@@ -1291,9 +1811,17 @@ void sl_interface_menu_settings(void)
 
     /* A slider drag (#50) ends when neither A / Z nor the left mouse button
      * is held any more - the 007 page's rule, with the mouse button as the
-     * pointer's A (a click is one A edge, not a held A). */
+     * pointer's A (a click is one A edge, not a held A). The RELEASE is the
+     * volume rows' write point: the drag's last value is what the player chose,
+     * and the steps on the way to it are not written (set_audio_commit). */
     if (s_set_drag && joyGetButtons(PLAYER_1, A_BUTTON | Z_TRIG) == 0 && !sl_input_pointer_lmb_held())
-        s_set_drag = 0;
+        set_drag_release();
+
+    /* A TAB CHANGE leaves the page the edit was made on, by any route - a click
+     * on the strip, the pad, the keyboard - so the pending value is written
+     * before the new tab's rows are read. */
+    if (s_audio_pending && s_set_tab != s_audio_tab)
+        sl_front_audio_flush();
 
     /* As the cheat menu: the highlight follows the cursor only while A/Z are
      * up, so a press acts on what was under the cursor when it arrived - and
@@ -1323,14 +1851,12 @@ void sl_interface_menu_settings(void)
             }
             if (s_set_row == SET_ROW_TABS)
             {
-                for (i = SET_TABS - 1; i >= 0; i--)
-                {
-                    if (SET_COL_TOP(SET_TAB_X(i)) <= cursor_h_pos)
-                    {
-                        s_set_col = i;
-                        break;
-                    }
-                }
+                /* The strip's own band rule, the function the layout check
+                 * reads; left of the first tab the strip keeps tab 0, as it
+                 * did when this loop was written out here. */
+                s32 t = set_tab_at(cursor_h_pos);
+                if (t >= 0)
+                    s_set_col = t;
             }
             else
             {
@@ -1431,6 +1957,13 @@ void sl_interface_menu_settings(void)
                     sl_pad_tune_get(SL_PAD_TUNE_MOVE_DEADZONE));
     }
 
+    /* A QUICK CLICK on a bar: the press above started a held edit, but the
+     * button is already up, so the edit ends in THIS tick rather than waiting
+     * for the release check at the top of the next one. The same condition as
+     * that check - this is only about when it is noticed. */
+    if (s_set_drag && joyGetButtons(PLAYER_1, A_BUTTON | Z_TRIG) == 0 && !sl_input_pointer_lmb_held())
+        set_drag_release();
+
     disable_all_switches(walletinst[0]);
     set_item_visibility_in_objinstance(walletinst[0], SW_TABS, 1);
     set_item_visibility_in_objinstance(walletinst[0], SW_BLANK, 1);
@@ -1497,19 +2030,31 @@ static Gfx *set_short_value_row(Gfx *DL, s32 slot, s8 *label, s8 *v0, s8 *v1, s8
  * (x 55..355, y + 17..28, the box shade) and the fill to `fill` in the
  * 007 page's darker 0x64, boxed when the cursor is on it like any hovered
  * element. `pct` prints a `%` after the digits. The digits are built by
- * hand (the decomp's sprintf produces nothing natively). */
-static Gfx *set_slider_row(Gfx *DL, s32 slot, s8 *label, s32 value, s32 pct, f32 fill)
+ * hand (the decomp's sprintf produces nothing natively).
+ *
+ * `dim` draws the row as unavailable - every element in SHADE_DIM and no
+ * highlight box, the bar still showing the level because it is the one place
+ * the value can be read. The AUDIO tab's MUSIC and EFFECTS rows take it when
+ * no save file is selected (set_row_editable), the CONTROLLER row's
+ * informational convention. */
+static Gfx *set_slider_row(Gfx *DL, s32 slot, s8 *label, s32 value, s32 pct, f32 fill, s32 dim)
 {
     static char v_minus[] = "-\n";
     static char v_plus[]  = "+\n";
     char v[8];
     s32 y = SET_ROW_Y(slot);
-    s32 on = s_set_row == slot && !tab_prev_highlight;
+    s32 on = s_set_row == slot && !tab_prev_highlight && !dim;
+    s32 lit = dim ? SHADE_DIM : 0xFF;
     s32 i = 0;
     s32 x1 = SET_BAR_X0 + (s32) ((f32) SET_BAR_W * fill + 0.5f);
 
     if (value >= 100) v[i++] = (char) ('0' + (value / 100) % 10);
-    v[i++] = (char) ('0' + (value / 10) % 10);
+    /* No leading zero below ten: a volume row reaches 0 and 5, where "00%"
+     * would read as a different scale from the launcher's "0%". The two
+     * deadzone rows (SL_PAD_DEADZONE_MIN 0) are the only earlier rows that
+     * reach below ten; FIELD OF VIEW (60..110) and the sensitivities (10 up)
+     * are unchanged. */
+    if (value >= 10) v[i++] = (char) ('0' + (value / 10) % 10);
     v[i++] = (char) ('0' + value % 10);
     if (pct) v[i++] = '%';
     v[i++] = '\n';
@@ -1519,10 +2064,10 @@ static Gfx *set_slider_row(Gfx *DL, s32 slot, s8 *label, s32 value, s32 pct, f32
         DL = microcode_constructor_related_to_menus(DL, SET_BAR_X0, y + SET_BAR_TOP, x1, y + SET_BAR_BOTTOM, 0x64);
     if (on && s_set_col == SET_COL_BAR)
         DL = microcode_constructor_related_to_menus(DL, SET_BAR_X0 - 2, y + SET_BAR_TOP - 2, SET_BAR_X0 + SET_BAR_W + 2, y + SET_BAR_BOTTOM + 2, 0x32);
-    DL = set_text(DL, SET_X_LABEL, y, label, 0xFF, on && s_set_col < 0);
-    DL = set_text(DL, SET_X_VAL3_1, y, (s8 *) v_minus, 0xFF, on && s_set_col == 0);
-    DL = set_text(DL, SET_X_VAL3_2, y, (s8 *) v, SHADE_ON, on && s_set_col == 1);
-    DL = set_text(DL, SET_X_VAL3_3, y, (s8 *) v_plus, 0xFF, on && s_set_col == 2);
+    DL = set_text(DL, SET_X_LABEL, y, label, lit, on && s_set_col < 0);
+    DL = set_text(DL, SET_X_VAL3_1, y, (s8 *) v_minus, lit, on && s_set_col == 0);
+    DL = set_text(DL, SET_X_VAL3_2, y, (s8 *) v, dim ? SHADE_DIM : SHADE_ON, on && s_set_col == 1);
+    DL = set_text(DL, SET_X_VAL3_3, y, (s8 *) v_plus, lit, on && s_set_col == 2);
     return DL;
 }
 
@@ -1547,6 +2092,9 @@ Gfx *sl_constructor_menu_settings(Gfx *DL)
     static char l_fov[]   = "FIELD OF VIEW\n";
     static char l_msens[] = "MOUSE SENSITIVITY\n";
     static char l_ssens[] = "SCOPED SENSITIVITY\n";
+    static char l_master[] = "MASTER\n";          /* the AUDIO tab's three */
+    static char l_music[]  = "MUSIC\n";
+    static char l_fx[]     = "EFFECTS\n";
     static char l_psens[] = "LOOK SENSITIVITY\n";     /* #51 */
     static char l_pdz[]   = "LOOK DEADZONE\n";
     static char l_mdz[]   = "MOVE DEADZONE\n";
@@ -1654,24 +2202,38 @@ Gfx *sl_constructor_menu_settings(Gfx *DL)
         case SR_FOV:
             /* #45 / #50: `-  <h16>  +` over the bar, the number in the ON
              * colour (it is the value). */
-            DL = set_slider_row(DL, i, l_fov, sl_fov_h16_displayed(), 0, set_row_fill(SR_FOV));
+            DL = set_slider_row(DL, i, l_fov, sl_fov_h16_displayed(), 0, set_row_fill(SR_FOV), 0);
             break;
         case SR_MSENS:
-            DL = set_slider_row(DL, i, l_msens, sl_mouse_sens_get(0), 1, set_row_fill(SR_MSENS));
+            DL = set_slider_row(DL, i, l_msens, sl_mouse_sens_get(0), 1, set_row_fill(SR_MSENS), 0);
             break;
         case SR_SSENS:
-            DL = set_slider_row(DL, i, l_ssens, sl_mouse_sens_get(1), 1, set_row_fill(SR_SSENS));
+            DL = set_slider_row(DL, i, l_ssens, sl_mouse_sens_get(1), 1, set_row_fill(SR_SSENS), 0);
             break;
         case SR_PSENS:
             /* #51: the controller's three, the same slider row; the
              * deadzones print a percent of stick travel. */
-            DL = set_slider_row(DL, i, l_psens, sl_pad_tune_get(SL_PAD_TUNE_LOOK_SENS), 1, set_row_fill(SR_PSENS));
+            DL = set_slider_row(DL, i, l_psens, sl_pad_tune_get(SL_PAD_TUNE_LOOK_SENS), 1, set_row_fill(SR_PSENS), 0);
             break;
         case SR_PDZ:
-            DL = set_slider_row(DL, i, l_pdz, sl_pad_tune_get(SL_PAD_TUNE_LOOK_DEADZONE), 1, set_row_fill(SR_PDZ));
+            DL = set_slider_row(DL, i, l_pdz, sl_pad_tune_get(SL_PAD_TUNE_LOOK_DEADZONE), 1, set_row_fill(SR_PDZ), 0);
             break;
         case SR_MDZ:
-            DL = set_slider_row(DL, i, l_mdz, sl_pad_tune_get(SL_PAD_TUNE_MOVE_DEADZONE), 1, set_row_fill(SR_MDZ));
+            DL = set_slider_row(DL, i, l_mdz, sl_pad_tune_get(SL_PAD_TUNE_MOVE_DEADZONE), 1, set_row_fill(SR_MDZ), 0);
+            break;
+        case SR_MASTER:
+            /* The host output gain: the same slider row, a percent, never
+             * dimmed - it belongs to the settings file, not to a save file. */
+            DL = set_slider_row(DL, i, l_master, sl_master_volume(), 1, set_row_fill(SR_MASTER), 0);
+            break;
+        case SR_MUSIC:
+        case SR_FX:
+            /* The game's own two volumes, dimmed and inert while no save file
+             * is selected (set_row_editable): the value belongs to that
+             * file's record. The bar still shows what is audible. */
+            DL = set_slider_row(DL, i, set_row_kind(i) == SR_MUSIC ? l_music : l_fx,
+                                set_row_value(set_row_kind(i)), 1, set_row_fill(set_row_kind(i)),
+                                !set_row_editable(set_row_kind(i)));
             break;
         case SR_WMODE:
         {

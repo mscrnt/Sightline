@@ -1114,6 +1114,18 @@ extern char *getenv(const char *);
 extern int fprintf(void *, const char *, ...);
 extern void *stderr;
 
+/* THE AUDIO CHILD's MASTER row (src/platform/sl_audio.h). Declared rather than
+ * included: src/game must not include from src/platform (check-layering), and
+ * an extern declaration is not an include. The percent is the HOST OUTPUT gain
+ * and never reaches the simulation - see options.h's three-volume note. */
+extern s32  sl_master_volume(void);
+extern void sl_master_volume_set(s32 pct);
+extern s32  sl_master_volume_step(s32 dir);
+extern f32  sl_master_volume_fraction(void);
+extern void sl_master_volume_set_fraction(f32 t);
+extern void sl_master_volume_hold(void);
+extern void sl_master_volume_release(void);
+
 /* THE VIEWS (options.h): a heading and a row list each. The SIGHTLINE page
  * itself is view 0; a SUBMENU row opens the child it names; every child ends
  * in BACK. GRAPHICS was DIMMED (visible, unselectable - the CHEATS-row
@@ -1126,7 +1138,8 @@ static const struct sl_watch_view sl_watch_views[SL_WVIEW_COUNT] = {
     { "sightline\n", { { "graphics\n", SL_WROW_SUBMENU, SL_WVIEW_GRAPHICS },
                        { "gameplay\n", SL_WROW_SUBMENU, SL_WVIEW_GAMEPLAY },
                        { "display\n",  SL_WROW_SUBMENU, SL_WVIEW_DISPLAY },
-                       { "controls\n", SL_WROW_SUBMENU, SL_WVIEW_CONTROLS } }, 4 },
+                       { "audio\n",    SL_WROW_SUBMENU, SL_WVIEW_AUDIO },   /* beside DISPLAY: the two output children */
+                       { "controls\n", SL_WROW_SUBMENU, SL_WVIEW_CONTROLS } }, 5 },
     { "gameplay\n",  { { "sprint\n",         SL_WROW_TOGGLE_SPRINT, 0 },
                        { "sprint mode\n",    SL_WROW_TOGGLE_SMODE, 0 },    /* #56: hold / toggle */
                        { "crouch mode\n",    SL_WROW_TOGGLE_CMODE, 0 },    /* #56 */
@@ -1174,6 +1187,16 @@ static const struct sl_watch_view sl_watch_views[SL_WVIEW_COUNT] = {
     { "graphics\n",  { { "world detail\n",   SL_WROW_VALUE_WDETAIL, 0 },   /* #43: original / enhanced */
                        { "presentation\n",   SL_WROW_VALUE_PRESENTATION, 0 },  /* #68: original / community hd / xbla */
                        { "optimized rendering\n", SL_WROW_VALUE_PERFOPT, 0 },  /* off / on */
+                       { "back\n",           SL_WROW_BACK, 0 } }, 4 },
+    /* AUDIO: the host output gain, then the game's own two volumes - three
+     * slider rows (one bar each) and BACK, well inside the face. MASTER sits
+     * first because it bounds the other two: at 0% nothing is audible whatever
+     * MUSIC and EFFECTS read. MUSIC and EFFECTS drive the SAME live values as
+     * Rare's Game Options page (options.h's three-volume note), so this child
+     * holds no second copy of either and the two pages cannot disagree. */
+    { "audio\n",     { { "master\n",         SL_WROW_VALUE_MASTER, 0 },
+                       { "music\n",          SL_WROW_VALUE_MUSIC, 0 },
+                       { "effects\n",        SL_WROW_VALUE_FX, 0 },
                        { "back\n",           SL_WROW_BACK, 0 } }, 4 },
 };
 
@@ -1239,6 +1262,9 @@ static void sl_sightline_open_view(s32 view)
 void sl_sightline_back(void)
 {
     if (sl_wview == SL_WVIEW_SIGHTLINE || sl_wview_depth <= 0) return;
+    /* LEAVING THE VIEW ends a held slider edit on it: the AUDIO child's MASTER
+     * row defers its file write to the release, and this page is going away. */
+    sl_master_volume_release();
     sl_wview_depth--;
     sl_wview = sl_wview_stack_view[sl_wview_depth];
     sl_sightline_row_index = (u32) sl_wview_stack_row[sl_wview_depth];
@@ -4338,6 +4364,81 @@ static void sl_sightline_toggle_set(s32 kind, u32 on)
  * store at its next frame reset (an aspect change resizes the window on the
  * next frame, the watch re-centred in it; the FOV shows the moment the watch
  * closes on the world). */
+/* THE GAME's TWO VOLUMES AS A PERCENT (options.h: SL_GVOL_*). The value stays
+ * Rare's own live global; these read and write it, and the conversion and the
+ * step grid live here only, so the watch's AUDIO child and the front end's
+ * AUDIO tab cannot drift apart. */
+static s32 sl_gvol_value(s32 which)
+{
+    if (which == SL_GVOL_MUSIC)
+        return (s32) get_mTrack2Vol();
+    return (s32) call_sndGetSfxSlotFirstNaturalVolume();
+}
+
+static void sl_gvol_set_value(s32 which, s32 v)
+{
+    if (v < 0) v = 0;
+    if (v > VOLUME_MAX) v = VOLUME_MAX;
+    /* The game's own setters: each applies the value to what it drives
+     * (musicTrack2ApplySeqpVol / the sfx slots), so a press is audible on the
+     * next block, and the cartridge's own commit saves what they hold. */
+    if (which == SL_GVOL_MUSIC)
+        set_mTrack2Vol((u16) v);
+    else
+        sub_GAME_7F0A91A0((u16) v);
+}
+
+s32 sl_game_volume_pct(s32 which)
+{
+    s32 v = sl_gvol_value(which);
+
+    if (v <= 0) return 0;
+    if (v >= VOLUME_MAX) return 100;
+    return (v * 100 + VOLUME_MAX / 2) / VOLUME_MAX;
+}
+
+void sl_game_volume_set_pct(s32 which, s32 pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    /* The end points EXACTLY: 0 is silence and 100 is VOLUME_MAX, not
+     * 100 * VOLUME_MAX / 100 rounded down. */
+    sl_gvol_set_value(which, pct == 0 ? 0 : pct == 100 ? VOLUME_MAX : pct * VOLUME_MAX / 100);
+}
+
+/* One press: onto the percent grid, then one step, clamped at both ends -
+ * sl_master_volume_step's rule, so the three rows behave identically. */
+void sl_game_volume_step(s32 which, s32 dir)
+{
+    s32 pct = sl_game_volume_pct(which);
+
+    if (dir > 0)
+        pct = (pct / SL_GVOL_STEP) * SL_GVOL_STEP + SL_GVOL_STEP;
+    else if (dir < 0)
+        pct = (pct + SL_GVOL_STEP - 1) / SL_GVOL_STEP * SL_GVOL_STEP - SL_GVOL_STEP;
+    sl_game_volume_set_pct(which, pct);
+}
+
+f32 sl_game_volume_fraction(s32 which)
+{
+    return (f32) sl_gvol_value(which) / (f32) VOLUME_MAX;
+}
+
+void sl_game_volume_set_fraction(s32 which, f32 t)
+{
+    s32 k;
+
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    /* Nearest grid point, the arithmetic every other bar on every surface
+     * uses, so a drag inside one point changes nothing. */
+    k = (s32) (t * (100.0f / (f32) SL_GVOL_STEP) + 0.5f);
+    sl_game_volume_set_pct(which, k * SL_GVOL_STEP);
+}
+
+/* The AUDIO child's row kinds as `which`. */
+#define SL_WROW_GVOL(k) ((k) == SL_WROW_VALUE_MUSIC ? SL_GVOL_MUSIC : SL_GVOL_FX)
+
 static void sl_sightline_value_step(s32 kind, s32 dir)
 {
     u32 dummy = 0;
@@ -4368,6 +4469,17 @@ static void sl_sightline_value_step(s32 kind, s32 dir)
         /* #51: one grid step of the controller row, clamped by the platform
          * layer; the pad seam reads the store on its next poll. */
         sl_pad_tune_step(SL_WROW_PAD_TUNE_ID(kind), dir > 0 ? 1 : -1);
+    }
+    else if (kind == SL_WROW_VALUE_MASTER)
+    {
+        /* The host output gain: one step of the settings row, clamped by the
+         * platform layer. The gain is read at every submit, so the press is
+         * heard on the next block of audio - with the watch still open. */
+        sl_master_volume_step(dir > 0 ? 1 : -1);
+    }
+    else if (kind == SL_WROW_VALUE_MUSIC || kind == SL_WROW_VALUE_FX)
+    {
+        sl_game_volume_step(SL_WROW_GVOL(kind), dir > 0 ? 1 : -1);
     }
     else if (kind == SL_WROW_VALUE_WMODE)
     {
@@ -4498,6 +4610,9 @@ void sl_sightline_click(s32 row, s32 value)
     case SL_WROW_VALUE_PRESENTATION:
     case SL_WROW_VALUE_FPS:
     case SL_WROW_VALUE_PERFOPT:
+    case SL_WROW_VALUE_MASTER:
+    case SL_WROW_VALUE_MUSIC:
+    case SL_WROW_VALUE_FX:
         if (value < 0) { watch_play_beep_sound(); break; }
         sl_sightline_value_step(kind, value == 0 ? -1 : +1);
         break;
@@ -4514,6 +4629,10 @@ static f32 sl_sightline_row_fill(s32 kind)
         return sl_fov_fraction();
     if (SL_WROW_IS_PAD_TUNE(kind))
         return sl_pad_tune_fraction(SL_WROW_PAD_TUNE_ID(kind));
+    if (kind == SL_WROW_VALUE_MASTER)
+        return sl_master_volume_fraction();
+    if (kind == SL_WROW_VALUE_MUSIC || kind == SL_WROW_VALUE_FX)
+        return sl_game_volume_fraction(SL_WROW_GVOL(kind));
     return sl_mouse_sens_fraction(kind == SL_WROW_VALUE_SSENS);
 }
 
@@ -4525,6 +4644,10 @@ static s32 sl_sightline_slider_value(s32 kind)
         return sl_fov_h16_displayed();
     if (SL_WROW_IS_PAD_TUNE(kind))
         return sl_pad_tune_get(SL_WROW_PAD_TUNE_ID(kind));
+    if (kind == SL_WROW_VALUE_MASTER)
+        return sl_master_volume();
+    if (kind == SL_WROW_VALUE_MUSIC || kind == SL_WROW_VALUE_FX)
+        return sl_game_volume_pct(SL_WROW_GVOL(kind));
     return sl_mouse_sens_get(kind == SL_WROW_VALUE_SSENS);
 }
 
@@ -4545,11 +4668,34 @@ void sl_sightline_slide(s32 row, f32 t)
         sl_fov_set_fraction(t);
     else if (SL_WROW_IS_PAD_TUNE(kind))
         sl_pad_tune_set_fraction(SL_WROW_PAD_TUNE_ID(kind), t);
+    else if (kind == SL_WROW_VALUE_MASTER)
+    {
+        /* A bar is only reached by a press on the track or by a frame of the
+         * drag that follows, so this is a HELD edit: the gain moves now and
+         * the settings file is written once, at the release
+         * (sl_sightline_slide_release). Without the hold each 5% step would
+         * replace config.ini on its own. The game's own two volumes need no
+         * equivalent: they are persisted at the watch's close, by Rare's
+         * commit, and not per step. */
+        sl_master_volume_hold();
+        sl_master_volume_set_fraction(t);
+    }
+    else if (kind == SL_WROW_VALUE_MUSIC || kind == SL_WROW_VALUE_FX)
+        sl_game_volume_set_fraction(SL_WROW_GVOL(kind), t);
     else
         sl_mouse_sens_set_fraction(kind == SL_WROW_VALUE_SSENS, t);
     after = sl_sightline_slider_value(kind);
     if (after != before)
         game_option_select_value(&dummy, 1);
+}
+
+/* THE END OF A HELD BAR INTERACTION on this page: whatever a slider row
+ * deferred is written now. Idempotent, and a no-op for every row that defers
+ * nothing, so the pointer layer calls it on each path a drag can end by - the
+ * button released, the page left, the watch closed. */
+void sl_sightline_slide_release(void)
+{
+    sl_master_volume_release();
 }
 
 /* The label y of a row of the view in force: SL_SIGHTLINE_ROW_Y0, YINC per
@@ -4740,7 +4886,12 @@ static Gfx *sl_draw_sightline_slider(Gfx *gdl, s32 row, s32 y, char *label)
     if (selected)
         sl_sightline_latched_input(row);
     if (h >= 100) value[i++] = (char) ('0' + (h / 100) % 10);
-    value[i++] = (char) ('0' + (h / 10) % 10);
+    /* No leading zero below ten: the volume rows reach 0 and 5, where "00%"
+     * and "05%" would read as a different scale from the launcher's "0%". The
+     * two deadzone rows (SL_PAD_DEADZONE_MIN 0) are the only earlier rows that
+     * reach below ten, and this gives them the launcher's text too - FIELD OF
+     * VIEW (60..110) and the sensitivities (10 up) are unchanged. */
+    if (h >= 10) value[i++] = (char) ('0' + (h / 10) % 10);
     value[i++] = (char) ('0' + h % 10);
     if (pct) value[i++] = '%';
     value[i++] = '\n'; value[i] = '\0';

@@ -207,6 +207,7 @@ static void test_store_roundtrip(void)
         { SL_SET_FULLSCREEN_WIDTH, 1920 }, { SL_SET_FULLSCREEN_HEIGHT, 1080 },
         { SL_SET_VSYNC, 1 }, { SL_SET_WORLD_DETAIL, 1 }, { SL_SET_RENDER_FPS, -1 },
         { SL_SET_SHOW_FPS, 1 }, { SL_SET_OPTIMIZED_RENDERING, 0 }, { SL_SET_WEAPON_WHEEL_MODE, 1 },
+        { SL_SET_MASTER_VOLUME, 40 },
     };
     size_t i, len;
     int fov_v;
@@ -252,7 +253,8 @@ static void test_store_roundtrip(void)
        strstr(text, "render_fps=60") == NULL, "roundtrip: a duplicated key is rewritten at every occurrence");
     ck(strstr(text, "vsync=1\r\n") && strstr(text, "pad_stick_layout=2\r\n") &&
        strstr(text, "weapon_wheel=1\r\n") && strstr(text, "weapon_wheel_mode=1\r\n") &&
-       strstr(text, "fullscreen_width=1920\r\n") && strstr(text, "optimized_rendering=0\r\n"),
+       strstr(text, "fullscreen_width=1920\r\n") && strstr(text, "optimized_rendering=0\r\n") &&
+       strstr(text, "master_volume=40\r\n"),
        "roundtrip: changed keys not in the file are appended");
     ck(!bare_lf(text), "roundtrip: a CRLF file stays CRLF");
     ck(strstr(text, "presentation = 0 \r\n") != NULL && strstr(text, "presentation=") == NULL,
@@ -317,6 +319,37 @@ static void test_store_bounds(void)
        "bounds: frame rate walks the game's list ORIGINAL 30 60 120 144 165 240 UNLIMITED and wraps");
     for (i = 0; i < 5; i++) step_move(NULL, stick, +1);
     ck(sl_settings_get(SL_SET_PAD_STICK_LAYOUT) == 1, "bounds: stick layout wraps through its four layouts");
+
+    /* MASTER VOLUME: the row's range and step come from the game's own table,
+     * so the launcher and the two in-game surfaces step the same grid between
+     * the same ends. It is a PERCENT row, and the default is FULL - the value
+     * at which an existing player hears exactly what they heard before. */
+    {
+        const struct row_def *mv = row_for(SL_SET_MASTER_VOLUME);
+        wchar_t shown[64];
+        double frac = -1.0;
+        ck(launcher_store_row_default(SL_SET_MASTER_VOLUME) == SL_MASTER_VOLUME_MAX &&
+           launcher_store_row_lo(SL_SET_MASTER_VOLUME) == 0 &&
+           launcher_store_row_hi(SL_SET_MASTER_VOLUME) == 100,
+           "bounds: master volume 0..100, default FULL (the game's row)");
+        ck(mv != NULL && mv->step == SL_MASTER_VOLUME_STEP,
+           "bounds: master volume steps by the row's own step");
+        step_text(NULL, mv, shown, 64, &frac);
+        ck(wcscmp(shown, L"100% (default)") == 0 && frac > 0.999,
+           "bounds: master volume shows a full percent and a full bar by default");
+        for (i = 0; i < 40; i++) step_move(NULL, mv, -1);
+        ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 0, "bounds: master volume steps down to 0 and stops");
+        step_text(NULL, mv, shown, 64, &frac);
+        ck(wcscmp(shown, L"0%") == 0 && frac < 0.001,
+           "bounds: at 0 it shows 0% with an empty bar and is not called the default");
+        for (i = 0; i < 40; i++) step_move(NULL, mv, +1);
+        ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 100, "bounds: and back up to 100 and stops");
+        step_set_fraction(NULL, mv, 0.5);
+        ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 50, "bounds: a bar click at the middle is 50%");
+        step_move(NULL, mv, -1);
+        ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 50 - SL_MASTER_VOLUME_STEP,
+           "bounds: one step down from the middle");
+    }
 }
 
 static void test_store_lf_and_empty(void)
@@ -1858,12 +1891,19 @@ static void test_pages(void)
         { SL_SET_CROUCH_MODE, PG_GAMEPLAY, V_ALL }, { SL_SET_AIM_CONTROL, PG_GAMEPLAY, V_ALL },
         { SL_SET_WEAPON_WHEEL, PG_GAMEPLAY, V_ALL }, { SL_SET_WEAPON_WHEEL_MODE, PG_GAMEPLAY, V_ALL },
         { SL_SET_WORLD_DETAIL, PG_GRAPHICS, V_ALL }, { SL_SET_OPTIMIZED_RENDERING, PG_GRAPHICS, V_ALL },
+        /* Master volume is a config row and the two volumes beside it are save
+         * fields; all three are on SAVE FILES because that is where a player
+         * looks for the volume, and the page's note says which file each one
+         * is kept in. */
+        { SL_SET_MASTER_VOLUME, PG_SAVES, V_ALL },
         { SP_SAVE_FILE, PG_SAVES, V_ALL }, { SP_SAVE_MUSIC, PG_SAVES, V_ALL },
         { SP_SAVE_EFFECTS, PG_SAVES, V_ALL }, { SP_SAVE_AUTOAIM, PG_SAVES, V_ALL },
         { SP_SAVE_SIGHT, PG_SAVES, V_ALL }, { SP_SAVE_AMMO, PG_SAVES, V_ALL },
         { SP_SAVE_LOOKAHEAD, PG_SAVES, V_ALL }, { SP_SAVE_SCREEN, PG_SAVES, V_ALL },
         { SP_SAVE_RATIO, PG_SAVES, V_ALL },
-        { SP_SHOW_LAUNCHER, PG_EXTRAS, V_ALL }, { SP_RECORD, PG_EXTRAS, V_ALL },
+        { SP_SHOW_LAUNCHER, PG_EXTRAS, V_ALL }, { SP_RECORD, PG_RECORDING, V_ALL },
+        { SP_SHARE_PICK, PG_RECORDING, V_ALL }, { SP_SHARE_NOW, PG_RECORDING, V_ALL },
+        { SP_SHARE_OPEN, PG_RECORDING, V_ALL },
         { SP_CHEATS, PG_EXTRAS, V_ALL }, { SP_ALL_LEVELS, PG_EXTRAS, V_ALL },
         { SP_CRASH, PG_EXTRAS, V_ALL },
         { SP_CHECK_UPDATES, PG_UPDATES, V_INSTALLED }, { SP_CHECK_NOW, PG_UPDATES, V_INSTALLED },
@@ -2334,6 +2374,196 @@ static void test_releases_link(struct launcher_state *s)
     launcher_open_url = ShellExecuteW;
 }
 
+static void note_text(struct launcher_state *s, int setting, wchar_t *out, int n)
+{
+    int r;
+    out[0] = L'\0';
+    for (r = 0; r < ROW_COUNT; r++)
+        if (g_rows[r].setting == setting && g_rows[r].kind == RK_NOTE && row_in_build(&g_rows[r]))
+            GetWindowTextW(GetDlgItem(s->window, ROW_ID(r, ROW_LABEL_PART)), out, n);
+}
+
+/* ------------------------------------------------- sharing a recording -- */
+
+/* A stand-in exporter at the path the launcher runs (tools\export-run.ps1
+ * beside this program), with the real script's parameters. It records the
+ * arguments it was given, so each case can prove what the launcher asked
+ * for, and then does what the case needs. The real exporter's own behaviour
+ * is checked by tools/windows/test-export-run.ps1 against real run folders;
+ * what is checked here is the launcher's side of the contract. */
+static int fake_exporter(const char *body)
+{
+    wchar_t dir[PATH_CAP], tools[PATH_CAP], script[PATH_CAP];
+    static char text[4096];
+    if (!app_dir(dir, PATH_CAP) || !join(tools, PATH_CAP, dir, L"tools") ||
+        !join(script, PATH_CAP, tools, L"export-run.ps1")) return 0;
+    if (body == NULL)
+        return DeleteFileW(script) || GetLastError() == ERROR_FILE_NOT_FOUND ||
+               GetLastError() == ERROR_PATH_NOT_FOUND;
+    CreateDirectoryW(tools, NULL);
+    snprintf(text, sizeof text,
+             "param([string]$RunPath, [string]$OutDir, [switch]$Quiet, [string]$ResultFile)\r\n"
+             "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'share-args.txt'),"
+             " \"run=$RunPath`nout=$OutDir`nquiet=$Quiet`nresult=$([bool]$ResultFile)\")\r\n"
+             "function Say([string]$line) { [IO.File]::WriteAllText($ResultFile, $line) }\r\n"
+             "%s\r\n", body);
+    return put_bytes(script, text, strlen(text));
+}
+
+static void share_arg_file(wchar_t *out)
+{
+    wchar_t dir[PATH_CAP];
+    app_dir(dir, PATH_CAP);
+    swprintf(out, PATH_CAP, L"%ls\\tools\\share-args.txt", dir);
+}
+
+/* What the stand-in recorded, as one UTF-8 blob, or "" when it never ran. */
+static void share_args(char *out, size_t cap)
+{
+    wchar_t p[PATH_CAP];
+    share_arg_file(p);
+    if (get_bytes(p, out, cap) == (size_t)-1) out[0] = '\0';
+}
+
+static void share_args_clear(void)
+{
+    wchar_t p[PATH_CAP];
+    share_arg_file(p);
+    DeleteFileW(p);
+}
+
+static int make_run(const wchar_t *id, int complete)
+{
+    wchar_t runs[PATH_CAP], dir[PATH_CAP], file[PATH_CAP];
+    if (!join(runs, PATH_CAP, g_root, L"runs")) return 0;
+    CreateDirectoryW(runs, NULL);
+    if (!join(dir, PATH_CAP, runs, id)) return 0;
+    if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return 0;
+    if (!complete) return 1;   /* no env sidecar: not a recording the launcher offers */
+    return join(file, PATH_CAP, dir, L"env") && put_bytes(file, "SL_RUN=1\n", 9) &&
+           join(file, PATH_CAP, dir, L"input") && put_bytes(file, "\0\0\0\0", 4);
+}
+
+/* Press a button row by its setting. */
+static void press(struct launcher_state *s, int setting)
+{
+    int r = row_index_of(setting);
+    if (r < 0) { ck(0, "share: button row present"); return; }
+    on_command(s, ROW_ID(r, 0), GetDlgItem(s->window, ROW_ID(r, 0)));
+}
+
+static void test_share(struct launcher_state *s)
+{
+    wchar_t note[200], shown[200], shared[PATH_CAP], zip[PATH_CAP];
+    char args[1024];
+    int pick = row_index_of(SP_SHARE_PICK), now = row_index_of(SP_SHARE_NOW);
+    double f;
+    if (pick < 0 || now < 0) { ck(0, "share: the rows are in this build"); return; }
+    select_page(s, PG_RECORDING);
+
+    /* Nothing recorded yet: the row says so and the button is dead. */
+    s->share_scanned = 0;
+    refresh(s);
+    step_text(s, &g_rows[pick], shown, 200, &f);
+    note_text(s, SP_SHARE_STATUS, note, 200);
+    ck(s->share_count == 0 && wcscmp(shown, L"None yet") == 0 &&
+       !IsWindowEnabled(GetDlgItem(s->window, ROW_ID(now, 0))) &&
+       wcsstr(note, L"No recordings yet") != NULL,
+       "share: with no recordings the row says None yet and the button is disabled");
+
+    /* Three recordings and two folders that are not recordings. */
+    ck(make_run(L"20261210-223816-lvldam", 1) && make_run(L"20261209-101500-lvlfacility", 1) &&
+       make_run(L"20261211-000001-lvlsilo", 1) && make_run(L"not-a-recording", 0) &&
+       make_run(L"20261212-120000-lvlrunway", 0),
+       "share: run folders made for the test");
+    s->share_scanned = 0;
+    refresh(s);
+    step_text(s, &g_rows[pick], shown, 200, &f);
+    ck(s->share_count == 3 && wcscmp(s->share_runs[0], L"20261211-000001-lvlsilo") == 0 &&
+       wcscmp(s->share_runs[2], L"20261209-101500-lvlfacility") == 0 && s->share_pick == 0 &&
+       IsWindowEnabled(GetDlgItem(s->window, ROW_ID(now, 0))),
+       "share: only folders holding a recording are listed, newest first, newest picked");
+    ck(wcscmp(shown, L"2026-12-11 00:00  silo") == 0,
+       "share: the row names the recording by date and level, not by its folder");
+
+    /* The stepper walks the list and stops at both ends. */
+    step_move(s, &g_rows[pick], 1);
+    step_move(s, &g_rows[pick], 1);
+    step_move(s, &g_rows[pick], 1);
+    ck(s->share_pick == 2, "share: the stepper stops at the oldest recording");
+    step_move(s, &g_rows[pick], -1);
+    ck(s->share_pick == 1, "share: the stepper walks back towards the newest");
+
+    /* No exporter beside the program: the launcher says so and starts
+     * nothing. */
+    ck(fake_exporter(NULL), "share: no exporter staged");
+    share_args_clear();
+    press(s, SP_SHARE_NOW);
+    note_text(s, SP_SHARE_STATUS, note, 200);
+    share_args(args, sizeof args);
+    ck(s->share_kind == SHR_MISSING && args[0] == '\0' && wcsstr(note, L"not part of this copy") != NULL,
+       "share: a copy without the exporter says so and runs nothing");
+
+    /* The ordinary case. The launcher passes the picked recording, its own
+     * shared folder and a result file, asks for quiet, and reports only the
+     * archive's name. */
+    ck(fake_exporter("Say \"ok $OutDir\\sightline-run-20261211-004500.zip\"\r\nexit 0"),
+       "share: stand-in exporter staged");
+    share_args_clear();
+    s->share_scanned = 0;
+    refresh(s);
+    ck(s->share_pick == 1, "share: a re-read keeps the recording the player picked");
+    press(s, SP_SHARE_NOW);
+    note_text(s, SP_SHARE_STATUS, note, 200);
+    share_args(args, sizeof args);
+    join(shared, PATH_CAP, g_root, L"shared");
+    ck(s->share_kind == SHR_OK && wcscmp(s->share_leaf, L"sightline-run-20261211-004500.zip") == 0 &&
+       wcsstr(note, L"sightline-run-20261211-004500.zip") != NULL &&
+       wcsstr(note, L"save") != NULL && wcsstr(note, L"folder names") != NULL &&
+       wcsstr(note, L"read it before you send it") != NULL,
+       "share: a written archive is named in the row with what it leaves out, and says to read it first");
+    ck(strstr(args, "run=") != NULL && strstr(args, "20261210-223816-lvldam") != NULL &&
+       strstr(args, "quiet=True") != NULL && strstr(args, "result=True") != NULL,
+       "share: the exporter is given the picked recording, quiet, and a result file");
+    ck(GetFileAttributesW(shared) != INVALID_FILE_ATTRIBUTES,
+       "share: the launcher's own shared folder is created, inside the player data folder");
+    ck(wcsstr(note, L"audio") == NULL, "share: the row promises no audio capture");
+
+    /* The exporter's refusals, each read back as the row's own words. */
+    ck(fake_exporter("Say 'active'\r\nexit 3"), "share: stand-in refusing an active run staged");
+    press(s, SP_SHARE_NOW);
+    note_text(s, SP_SHARE_STATUS, note, 200);
+    ck(s->share_kind == SHR_ACTIVE && wcsstr(note, L"still being written") != NULL &&
+       wcsstr(note, L"Close Sightline") != NULL,
+       "share: a recording still being written is refused and the player is told why");
+    ck(fake_exporter("Say 'refused'\r\nexit 2"), "share: stand-in refusing on content staged");
+    press(s, SP_SHARE_NOW);
+    note_text(s, SP_SHARE_STATUS, note, 200);
+    ck(s->share_kind == SHR_REFUSED && wcsstr(note, L"nothing was written") != NULL,
+       "share: a refusal says nothing was written");
+    ck(fake_exporter("Say 'notrun'\r\nexit 4"), "share: stand-in rejecting the folder staged");
+    press(s, SP_SHARE_NOW);
+    ck(s->share_kind == SHR_NOTRUN, "share: a folder the exporter does not accept is reported");
+    /* Exit 0 with nothing reported is an error, never a silent success. */
+    ck(fake_exporter("exit 0"), "share: silent stand-in staged");
+    press(s, SP_SHARE_NOW);
+    note_text(s, SP_SHARE_STATUS, note, 200);
+    ck(s->share_kind == SHR_ERROR && s->share_leaf[0] == L'\0' &&
+       wcsstr(note, L"could not write") != NULL,
+       "share: an exporter that reports nothing is an error, not a success without a name");
+    ck(fake_exporter("exit 9"), "share: failing stand-in staged");
+    press(s, SP_SHARE_NOW);
+    ck(s->share_kind == SHR_ERROR, "share: an unknown exit is an error");
+
+    /* The folder button only resolves and creates; opening it is Explorer's
+     * job and is not driven here. */
+    ck(share_out_dir(s, zip) && _wcsicmp(zip, shared) == 0 &&
+       GetFileAttributesW(zip) != INVALID_FILE_ATTRIBUTES,
+       "share: Open shared copies resolves the player's own shared folder");
+    ck(fake_exporter(NULL), "share: stand-in exporter removed");
+    share_args_clear();
+}
+
 #ifndef SL_PORTABLE
 /* A stand-in checker at the path the launcher runs (tools\update-sightline.ps1
  * beside this program). Its prelude records its PID and arguments, and
@@ -2418,15 +2648,6 @@ static int checker_alive(void)
     alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
     CloseHandle(h);
     return alive;
-}
-
-static void note_text(struct launcher_state *s, int setting, wchar_t *out, int n)
-{
-    int r;
-    out[0] = L'\0';
-    for (r = 0; r < ROW_COUNT; r++)
-        if (g_rows[r].setting == setting && g_rows[r].kind == RK_NOTE && row_in_build(&g_rows[r]))
-            GetWindowTextW(GetDlgItem(s->window, ROW_ID(r, ROW_LABEL_PART)), out, n);
 }
 
 static int new_window(struct launcher_state *s)
@@ -2706,22 +2927,23 @@ static void test_updates(struct launcher_state *s)
             { "stalled lookup", "Start-Sleep -Seconds 20; Mark 'ran-on'", 0, UPD_TIMED_OUT, 0 },
             { "unanswered question", "Report 'asking 9.9.4'; Start-Sleep -Seconds 20; Mark 'ran-on'", 0, UPD_TIMED_OUT, 0 },
             { "stalled accepted download", "$p = Partial (Join-Path $env:LOCALAPPDATA 'sightline\\updates');"
-              " Report \"downloading 9.9.5 $p\"; Mark 'partial.txt' $p; Start-Sleep -Seconds 20; Mark 'ran-on'", 0, UPD_TIMED_OUT, 0 },
+              " Mark 'partial.txt' $p; Report \"downloading 9.9.5 $p\"; Start-Sleep -Seconds 20; Mark 'ran-on'", 0, UPD_TIMED_OUT, 0 },
             { "up to date", "Report 'current 9.9.3'; exit 0", 0, UPD_CURRENT, 0 },
             { "installer started", "Report 'started 9.9.3'; Mark 'installer-started'; exit 10", 10, UPD_STARTED, 0 },
         };
         static struct launcher_state s8;
         int k;
-        /* PowerShell startup can exceed 1.5 s on a busy CI runner. Keep the
-         * stalled cases short, but give helpers expected to finish enough
-         * time to report their result. Production uses a 30 s lookup limit. */
+        /* PowerShell startup can exceed 1.5 s on a busy CI runner. Give the
+         * accepted-download case time to reach that phase before timing its
+         * stall; otherwise its partial file is never created or tested.
+         * Production uses a 30 s lookup limit. */
         g_update_check_limit_ms = 1500;
         g_update_ask_limit_ms = 1500;
         g_update_download_limit_ms = 1500;
         for (k = 0; k < 5; k++) {
             int r;
             DWORD took;
-            g_update_check_limit_ms = k >= 3 ? 6000 : 1500;
+            g_update_check_limit_ms = k >= 2 ? 6000 : 1500;
             ZeroMemory(&s8, sizeof s8);
             s8.signed_copy = 1;
             tool_clear();
@@ -2947,6 +3169,7 @@ int main(int argc, char **argv)
     test_dependencies(&state);
     test_presets(&state);
     test_releases_link(&state);
+    test_share(&state);
 #ifndef SL_PORTABLE
     state.result = 0;
     test_updates(&state);

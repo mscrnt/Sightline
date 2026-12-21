@@ -41,6 +41,7 @@
  *     world_detail=0
  *     presentation=0
  *     optimized_rendering=1
+ *     master_volume=100
  *
  * Unknown keys are ignored and preserved nowhere (the file is rewritten from
  * the table), a malformed or out-of-range value falls back to that setting's
@@ -342,6 +343,33 @@ enum sl_setting {
     SL_SET_WHEEL_SLOT_2,
     SL_SET_WHEEL_SLOT_3,
     SL_SET_WHEEL_SLOT_4,
+    /* MASTER VOLUME: the HOST OUTPUT gain, as a percent of the stream the
+     * game produced - SL_MASTER_VOLUME_MIN..MAX, default
+     * SL_MASTER_VOLUME_DEFAULT = 100 = today's output sample for sample.
+     *
+     * NOT A GAME SETTING, and that is the whole reason it lives here rather
+     * than in the save. The cartridge's own MUSIC and EFFECTS volumes are
+     * save fields that reach the audio command stream, so they change what
+     * the game PRODUCES; this row is applied once, to the finished stereo
+     * PCM, at the last seam before the host device (src/platform/sl_audio.c
+     * sl_audio_submit) - after the SL_AUDIO_DUMP recorder tap and after the
+     * production statistics, so neither recorded bytes nor a parity
+     * comparison can see it. Nothing in src/game reads it, and an INACTIVE
+     * store (trace replay, headless health, the matching build) answers the
+     * default, so the gain is exactly 1 there and no recorded trace can be
+     * reached by it.
+     *
+     * 0 = silence, 100 = unattenuated. The gain is never above 1, so it
+     * cannot clip: every output sample satisfies |out| <= |in|. A missing key
+     * reads 100, which is why an existing player's config hears no change.
+     *
+     * THIS ROW IS THE SINGLE SOURCE - no environment override, unlike
+     * SHOW FPS or OPTIMIZED RENDERING. One of its three surfaces is a separate
+     * process (the launcher), so a per-launch override could leave the row a
+     * player had just set there disagreeing with the gain the game applied,
+     * and a disagreement between two answers to one question is exactly what
+     * this store exists to prevent. Missing / malformed / out-of-range -> 100. */
+    SL_SET_MASTER_VOLUME,
     SL_SET_COUNT
 };
 
@@ -428,6 +456,16 @@ const char *sl_stick_layout_name(int layout);
 #define SL_PAD_DEADZONE_MAX      40
 #define SL_PAD_DEADZONE_STEP     1
 #define SL_PAD_DEADZONE_DEFAULT  15
+
+/* MASTER VOLUME's bounds and UI step. A percent, so the three surfaces that
+ * show it (the launcher's row, the watch's AUDIO child and the front end's
+ * AUDIO tab) all print the same number; the step matches the launcher's
+ * existing music / effects rows, so one press moves every volume row on
+ * every surface by the same amount. 100 = today's output. */
+#define SL_MASTER_VOLUME_MIN     0
+#define SL_MASTER_VOLUME_MAX     100
+#define SL_MASTER_VOLUME_STEP    5
+#define SL_MASTER_VOLUME_DEFAULT 100
 
 /* The "bind." extension (#46): at most this many lines, key / value sizes
  * including the terminator. 15 actions x 2 devices x 2 slots = 60 fit (#47

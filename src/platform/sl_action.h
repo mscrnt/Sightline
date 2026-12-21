@@ -147,6 +147,12 @@ typedef struct {
     int       wheel_up;           /* notches this poll, >= 0                 */
     int       wheel_down;         /* notches this poll, >= 0                 */
     int       wheel_ctx;          /* enum sl_wheel_ctx                       */
+    /* THE AIM FACT, handed in like wheel_ctx and for the same reason: this
+     * layer asks the game nothing, so the caller measures "the player is in
+     * sights" (src/native/sl_game_query.c sl_game_aim_mode) and passes the
+     * answer. It selects the AIM ROW below; 0 - what a zeroed snapshot holds -
+     * means no aim row is live, which is the pre-existing behaviour exactly. */
+    int       aim;
     void     *pad;                /* SDL_GameController*, or NULL            */
     /* Pad buttons this poll reads as UP whatever the device says: bit
      * (1u << SDL_GameControllerButton). 0 - what a zeroed snapshot holds -
@@ -171,6 +177,50 @@ typedef struct {
     unsigned char held_kbm;  /* #46: held by a keyboard / mouse source       */
     unsigned char held_pad;  /* #46: held by a controller source             */
 } sl_action_state;
+
+/* THE AIM ROW (v0.6.1): while the player is in sights, the keyboard control
+ * that MOVES BACK outside aim is a second source of CROUCH.
+ *
+ * WHY IT IS A ROW OF THE EXISTING ACTION rather than an action of its own.
+ * On the cartridge one physical control carries both meanings across the aim
+ * boundary: under a 1.x style C-down steps Bond back while he is not aiming
+ * (bondview2.c:5494) and crouches him while he is (:5616-5618), and C-left /
+ * C-right likewise step and lean (:5529-5533 against :5624-5628). The
+ * keyboard's equivalent of that pair is A / S / D, so the aim meaning belongs
+ * on whatever the player bound to MOVE BACK - not on a new binding row, which
+ * would also have to steal A / S / D from the movement rows under the
+ * registry's conflict policy (sl_bindings.h), and not on a new published
+ * channel bit, because the action channel count is pinned by the recorded
+ * action sidecar's format (src/platform/sl_ultra_shim.c, SL_ACT_ACTIONS).
+ *
+ * WHAT IT BUYS by being a row of CROUCH and not a parallel mechanism:
+ *
+ *   - RELEASE. The level is OR'd into CROUCH's own level, so letting the key
+ *     up drops CROUCH, and the game's hold-to-crouch arm raises Bond
+ *     (bondview2.c, g_sl_crouch_native). Leaving aim with the key still down
+ *     does the same thing, because the row stops being live. A raw aim +
+ *     C-down synthesis would NOT: the cartridge raises Bond from C-UP, not
+ *     from the release of C-down, so the crouch would stick.
+ *   - HOLD / TOGGLE. sl_action_modes_apply runs after the evaluation and sees
+ *     one action, so S behaves exactly as the bound CROUCH control does in
+ *     whichever mode is in force - including that a key ALREADY HELD when aim
+ *     begins crouches under HOLD (the level) and does not toggle under TOGGLE
+ *     (there is no fresh press). That asymmetry is deliberate: the HOLD arm is
+ *     Rare's own, whose crouchDown is a LEVEL tested every tick while aiming,
+ *     and the TOGGLE arm follows this layer's standing rule that a control
+ *     held through a change cannot flip a latch until it is released.
+ *   - THE PLAYER'S OWN BINDING. CROUCH keeps whatever it is bound to and keeps
+ *     working; the aim row is an ADDITIONAL source, never a replacement, and
+ *     the editors still show one CROUCH row with one binding.
+ *   - THE RECORDED STREAM. The row is resolved before the level is published,
+ *     so the action sidecar records the crouch that resulted and a replay
+ *     reproduces it without re-deriving anything.
+ *   - THE CONTROLLER. Only the KEYBOARD / MOUSE level of MOVE BACK is read, so
+ *     no pad source can reach this row however it is bound.
+ *
+ * The matching lean half of the same rule is NOT here: lean has no action and
+ * no channel, and it is emitted as the N64 button pair Rare's own lean reads
+ * (src/platform/sl_input.c, THE AIM LEAN). */
 
 /* Evaluate the binding registry (sl_bindings.h) against one device snapshot.
  * `out` receives every action's state; the edge history is kept between

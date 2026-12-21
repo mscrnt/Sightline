@@ -409,6 +409,19 @@ static void sl_run_open(void)
             snprintf(path, sizeof path, "%s.move", g_rec_stream);
             setenv("SL_MOVE_RECORD", path, 1);
         }
+        /* AND THE ACTION SIDECAR, on exactly the same argument. The four
+         * movement channels say where the player walked; they say nothing
+         * about a HELD action, so a session played with Sprint or crouch held
+         * records a stream that replays with the action never held. The same
+         * person who will not set SL_MOVE_RECORD will not set this one
+         * either, so an ordinary recording has to capture it by default or it
+         * will not exist when it is needed. `<stream>.act`, the name
+         * SL_INPUT=<stream> looks for beside the others. See the SL_ACT block
+         * in sl_ultra_shim.c. */
+        if (getenv("SL_ACT_RECORD") == NULL) {
+            snprintf(path, sizeof path, "%s.act", g_rec_stream);
+            setenv("SL_ACT_RECORD", path, 1);
+        }
         /* Menu selection also depends on the absolute pointer and its motion
          * serial. Capture it beside the pad and movement streams so the next
          * live run can replay menu navigation without guessing cursor motion. */

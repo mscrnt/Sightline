@@ -210,6 +210,12 @@ extern int sl_game_control_style(int player_num);
 extern int sl_game_menu_mode(void);
 extern int sl_game_aim_mode(int player_num);
 
+/* "Is the player in the tank right now", 0 or 1, same file and same rules.
+ * Read for ONE narrow purpose - see THE AIM LEAN in sl_input_live_poll: in
+ * the tank the d-pad left-right pair turns the turret with no aim gate and
+ * the lean is not consumed, so the aim-lean emitter refuses there. */
+extern int sl_game_in_tank(void);
+
 /* The Look Up/Down option, read for ONE narrow purpose - see "THE MOUSE OWNS
  * ITS OWN PITCH" at map_kbm. Read-only, like the three above. */
 extern int sl_game_look_upright(void);
@@ -252,6 +258,7 @@ extern void sl_watch_pointer_release(void);
  * reason sl_live_input_active has one: a second copy is a second thing that
  * can drift, and what it would drift on is whether a replay is faithful. */
 extern int sl_move_replay_active(void);
+extern int sl_act_replay_active(void);
 /* The optional per-retrace pointer sidecar is owned by sl_ultra_shim.c. */
 extern int sl_pointer_replay_active(void);
 extern int sl_pointer_replay_get(int *x, int *y, int *win_w, int *win_h,
@@ -2010,16 +2017,16 @@ static void read_keyboard(sl_intent *in, int menu)
      * native ACTIONS instead - E INTERACT, R RELOAD - through the binding
      * registry (sl_bindings.c), and reach the game as semantics rather than
      * as buttons, which is what lets E in front of nothing do nothing and R
-     * in front of a door leave the door alone. Space is still B: the classic
-     * contextual button stays on the keyboard, unchanged, and the pad's A/B
-     * and X are untouched. The weapon cycle on the keyboard is now 1 / 2 and
-     * the wheel; Left Ctrl crouches. See "THE ACTION LAYER" in the header.
+     * in front of a door leave the door alone. Space remains B in menus, where
+     * it goes back; in play it is a fixed CROUCH source in sl_action.c. The
+     * weapon cycle on the keyboard is now 1 / 2 and the wheel; Left Ctrl also
+     * crouches. See "THE ACTION LAYER" in the header.
      *
      * F AND Q ARE NOT HERE EITHER (#46): FIRE and AIM are registry actions
      * now (mouse 1 / F and mouse 2 / Q by default), evaluated with the rest
      * and written into `fire` / `aim` in sl_input_live_poll. Same N64 Z / R
      * downstream; only where the key is named changed. */
-    if (k[SDL_SCANCODE_SPACE]) in->action = 1;      /* N64 B, contextual */
+    if (menu && k[SDL_SCANCODE_SPACE]) in->action = 1; /* menu back */
     /* ENTER IS CONFIRM AND NOTHING ELSE. It used to raise `pause`, which
      * map_kbm turned into START outside a menu, which is bondviewProcessInput's
      * own trigger for the watch (:4839) - so pressing Enter in play opened the
@@ -3624,7 +3631,7 @@ static void map_kbm(const sl_intent *in, int menu, int menu_stick, int aim,
     if (in->fire)        b |= SL_BTN_Z;      /* mouse 1 / F  */
     if (in->aim)         b |= SL_BTN_R;      /* mouse 2 / Q  */
     if (in->next_weapon) b |= SL_BTN_A;      /* R            */
-    if (in->action)      b |= SL_BTN_B;      /* E / Space    */
+    if (in->action)      b |= SL_BTN_B;      /* menu Space   */
     if (in->confirm)     b |= SL_BTN_A;      /* Enter: accept, never START */
     if (in->pause)       b |= SL_BTN_START;  /* no keyboard source; kept for
                                               * the shared intent shape */
@@ -4089,6 +4096,13 @@ void sl_input_live_poll(void)
         dev.wheel_up      = menu ? 0 : g_wheel_act_up;
         dev.wheel_down    = menu ? 0 : g_wheel_act_down;
         dev.wheel_ctx     = wheel_ctx;
+        /* THE AIM ROW's one input (sl_action.h): the game's own aim mode, not
+         * g_scoped_now - the scope predicate is narrower (it also wants the
+         * cannot-crouch stat bit) and a crouch while aiming has nothing to do
+         * with what is in Bond's hands. A menu is excluded here as well as in
+         * the gameplay predicate below, so a stale aim flag cannot make a key
+         * press in the watch into a crouch. */
+        dev.aim           = !menu && aim;
         dev.pad           = pad_active_handle();
         /* The right-stick click the weapon wheel consumed reads as up until
          * it is released (g_wheel_r3_mask). */
@@ -4137,10 +4151,18 @@ void sl_input_live_poll(void)
             if (act[i].held)    act_held    |= 1u << i;
             if (act[i].pressed) act_pressed |= 1u << i;
         }
-        sl_action_channels_set(act_on, act_held);
-        for (i = 0; i < SL_ACT_COUNT; i++)
-            if (act[i].pressed)
-                sl_action_channels_pulse(i, act[i].pressed);
+        /* A RECORDED SIDECAR ALWAYS WINS, exactly as it does for the movement
+         * channels below (sl_move_replay_active). `live` is 0 during every
+         * replay, so without this the two calls here would publish
+         * sl_action_channels_set(0, ...) once per presented frame and clear
+         * the action sidecar's restored record between retraces - silently,
+         * and looking exactly like a sidecar that failed to load. */
+        if (!sl_act_replay_active()) {
+            sl_action_channels_set(act_on, act_held);
+            for (i = 0; i < SL_ACT_COUNT; i++)
+                if (act[i].pressed)
+                    sl_action_channels_pulse(i, act[i].pressed);
+        }
 
         /* #47, retargeted by #68. THE PRESENTATION CYCLE is consumed HERE and
          * published to the game nowhere: the setting is the renderer's, not
@@ -4244,6 +4266,77 @@ void sl_input_live_poll(void)
 
     map_kbm(&kbm, menu, menu_stick, aim, sl_game_look_upright(),
             &bk, &kx, &ky, &cw, &cs, &ct, &cp);
+
+    /* ---- THE AIM LEAN (v0.6.1) ------------------------------------------
+     *
+     * WHAT. While the player is in sights, the keyboard controls that STRAFE
+     * outside aim lean him left and right - Rare's own aim behaviour for the
+     * d-pad / C left-right pair, reached from the keyboard. Outside aim these
+     * keys are untouched and strafe exactly as they did.
+     *
+     * HOW, and why it is an N64 BUTTON here when the crouch half is an ACTION.
+     * Lean is not a gameplay semantic the cartridge lacks a button for: it IS
+     * aim + C-left, and bondviewProcessInput already derives it from that pair
+     * at :5624-5628 (`rLeanLeft = insightaimmode && (buttons & (L_JPAD |
+     * L_CBUTTONS))`). So the right thing to hand the game is the button, and
+     * then every line of the lean - the +/-75 sway target, the interpolation,
+     * the firing-animation arm - is Rare's, unmodified, with no token added to
+     * src/game at all.
+     *
+     * The three alternatives were each worse for a measurable reason:
+     *
+     *   a NEW CHANNEL beside the movement and action channels. It would be
+     *     ABSENT from both recorded sidecars: the action sidecar's record
+     *     carries 14 action levels and refuses a held bit past that count
+     *     (sl_ultra_shim.c, SL_ACT_ACTIONS), so a session recorded while
+     *     leaning would replay with no lean. The button word has no such
+     *     problem - sl_input_record_vi writes the published buttons into every
+     *     .input record and osContGetReadData replays exactly those bytes - so
+     *     this path is recorded and reproduced with no format change.
+     *   a NEW BINDING ROW for lean. The registry's conflict policy allows one
+     *     action per source per context, so a row defaulting to A / D would
+     *     steal them from STRAFE LEFT / STRAFE RIGHT.
+     *   a GAME-SIDE derivation from the published action levels. Those levels
+     *     do not carry the device, so a pad button bound by hand to STRAFE
+     *     LEFT would lean, which is a controller behaviour change.
+     *
+     * WHICH BITS, and why nothing new becomes reachable. The d-pad pair, not
+     * the C pair, because the keyboard ALREADY emits the d-pad: the arrow keys
+     * write SL_BTN_DLEFT / SL_BTN_DRIGHT into the same word (read_keyboard),
+     * and the game ORs d-pad with C everywhere it reads either. So A while
+     * aiming does exactly what the Left arrow while aiming already does, and
+     * the set of code paths a keyboard can reach does not grow. Emitting the C
+     * pair instead WOULD grow it - the keyboard has never raised a C button
+     * (bondview2.c records this), and C-left / C-right are read by paths the
+     * d-pad is not.
+     *
+     * Both bits are emitted when both keys are held, so the game's own
+     * `if (rLeanLeft) ... else if (rLeanRight)` at :6339-6346 decides - left
+     * wins, exactly as it does for a pad holding both.
+     *
+     * THE GATES, each a real restriction:
+     *   act_on          live keyboard / mouse input, no menu, no open weapon
+     *                   ring - the same predicate the action levels are
+     *                   published under, so a replay (live == 0) emits
+     *                   nothing and takes its buttons from the recorded
+     *                   stream instead
+     *   capture_blocking a binding capture owns the devices this poll
+     *   aim             the game's own aim mode. Outside aim no bit is
+     *                   emitted, which is what keeps `digitalStepLeft`
+     *                   (:5529-5533, itself !aiming-gated) from ever seeing
+     *                   one and turning a strafe into a d-pad step as well
+     *   in_tank == 0    in the tank the same pair turns the TURRET with no aim
+     *                   gate (:5509-5527) and the lean is not consumed at all
+     *                   (:6339 sits off the tank), so there it would be pure
+     *                   side effect
+     * The levels are the KEYBOARD / MOUSE ones, so the controller cannot raise
+     * this however its strafe rows are bound, and map_pad_modern - which
+     * passes the pad's own d-pad in menus only - is untouched. */
+    if (act_on && !sl_bindings_capture_blocking() && aim
+        && sl_game_in_tank() == 0) {
+        if (act[SL_ACT_STRAFE_LEFT].held_kbm)  bk |= SL_BTN_DLEFT;
+        if (act[SL_ACT_STRAFE_RIGHT].held_kbm) bk |= SL_BTN_DRIGHT;
+    }
 
     /* Merge. Buttons are a union - a player may hold a key and a pad button at
      * once and both should reach the game. The stick is not summable, so the

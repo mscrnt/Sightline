@@ -69,8 +69,10 @@ Community HD is optional and is not included in the ZIP.
 
 OPTIONAL XBLA ARTWORK
 ---------------------
-Double-click Prepare-XBLA.cmd in this folder. Choose your own compatible
-GoldenEye 007 USA .z64 file and your own XBLA artwork .7z archive when asked.
+Double-click Prepare-XBLA.cmd in this folder. Two file pickers open, one
+after the other: step 1 asks for your own compatible GoldenEye 007 USA .z64
+file, step 2 for your own XBLA artwork .7z archive. Each picker's title says
+which of the two steps it is.
 The bundled converter prepares the artwork under player-data\assets. It
 shows progress and an estimate while it works. When it finishes, open or
 reopen the launcher and choose XBLA under Starting presentation.

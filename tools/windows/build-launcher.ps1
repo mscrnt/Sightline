@@ -80,6 +80,9 @@ $rc = Join-Path $rcDir 'sightline_launcher.rc'
 $res = Join-Path $out 'sightline_launcher_res.o'
 $exe = Join-Path $out 'Sightline.exe'
 $updateTool = Join-Path $PSScriptRoot 'launcher\update-sightline.ps1'
+# The launcher's Share recording button runs this, from {app}\tools. Both
+# builds carry it: a portable copy records too.
+$exportTool = Join-Path $PSScriptRoot 'export-run.ps1'
 $priorPath = $env:PATH
 try {
     $env:PATH = "$mingwBin;$priorPath"
@@ -108,6 +111,7 @@ try {
     $toolsOut = Join-Path $out 'tools'
     New-Item -ItemType Directory -Force -Path $toolsOut | Out-Null
     Copy-Item -LiteralPath $updateTool -Destination (Join-Path $toolsOut 'update-sightline.ps1') -Force
+    Copy-Item -LiteralPath $exportTool -Destination (Join-Path $toolsOut 'export-run.ps1') -Force
     Write-Output "Built $exe"
     Write-Output ('Imports: ' + ($imports -join ', '))
 } finally {

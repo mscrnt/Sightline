@@ -364,12 +364,16 @@ static int game_running(void)
 
 /* ------------------------------------------------------------------ pages -- */
 
+/* RECORDING is its own page because the rows do not fit anywhere else: a
+ * page holds TOP_Y..FOOT_LINE, and EXTRAS had 50 px left in the installed
+ * build and 20 px in the portable one (ROW_PITCH is 42), measured by the
+ * layout checks in optionstest.c. */
 enum { PG_PLAY, PG_DISPLAY, PG_CONTROLS, PG_BINDINGS, PG_GAMEPLAY, PG_GRAPHICS,
-       PG_SAVES, PG_EXTRAS, PG_UPDATES, PG_COUNT };
+       PG_SAVES, PG_RECORDING, PG_EXTRAS, PG_UPDATES, PG_COUNT };
 
 static const wchar_t *const g_page_names[PG_COUNT] = {
     L"PLAY", L"DISPLAY", L"CONTROLS", L"BINDINGS", L"GAMEPLAY", L"GRAPHICS",
-    L"SAVE FILES", L"EXTRAS", L"UPDATES"
+    L"SAVE FILES", L"RECORDING", L"EXTRAS", L"UPDATES"
 };
 
 /* RK_HALF: a toggle in half a row; two in a row share one line. */
@@ -386,11 +390,32 @@ enum {
     SP_CHEATS, SP_ALL_LEVELS, SP_CRASH, SP_CHECK_NOW, SP_RELEASES, SP_UPDATE_METHOD, SP_UPDATE_STATUS,
     SP_SAVE_FILE, SP_SAVE_STATUS, SP_SAVE_MUSIC, SP_SAVE_EFFECTS, SP_SAVE_AUTOAIM,
     SP_SAVE_SIGHT, SP_SAVE_AMMO, SP_SAVE_LOOKAHEAD, SP_SAVE_SCREEN, SP_SAVE_RATIO,
-    SP_PRESET, SP_PRESET_STATUS
+    SP_PRESET, SP_PRESET_STATUS,
+    /* Sharing a recording. Added after the save range on purpose: IS_SAVE_ROW
+     * is a range test over SP_SAVE_FILE..SP_SAVE_RATIO. */
+    SP_SHARE_PICK, SP_SHARE_NOW, SP_SHARE_OPEN, SP_SHARE_STATUS
 };
 #define IS_SAVE_ROW(s) ((s) >= SP_SAVE_FILE && (s) <= SP_SAVE_RATIO)
 
 enum { V_ALL, V_INSTALLED, V_PORTABLE };
+
+/* SHARING A RECORDING.
+ *
+ * A run folder is private evidence: its `env` sidecar carries every SL_
+ * variable the launch had, and its `log` carries the game's whole standard
+ * error, which names the folders it read. So the launcher never offers the
+ * folder - it runs tools\export-run.ps1, which writes a separate ZIP with the
+ * paths, account names and non-allowlisted variables taken out, refuses
+ * cartridge and asset content, and refuses outright if anything it must
+ * remove survives. That archive is DIAGNOSTIC ONLY: the save and the engine
+ * state stream are never in it, so it cannot replay the session.
+ *
+ * Nothing is uploaded. The player is shown where the file is and sends it
+ * themselves, or does not.
+ */
+#define SHARE_MAX 24
+enum { SHR_NONE, SHR_OK, SHR_ACTIVE, SHR_NOTRUN, SHR_REFUSED, SHR_ERROR,
+       SHR_MISSING, SHR_START_FAILED, SHR_TIMEOUT };
 
 struct row_def {
     unsigned char page, kind, variant;
@@ -416,7 +441,7 @@ static const struct row_def g_rows[] = {
     { PG_PLAY, RK_NOTE, V_ALL, SP_PRESET_STATUS, 0, L"", {0} },
     { PG_PLAY, RK_NOTE, V_ALL, SP_NONE, 0, L"A preset sets the frame cap and world detail, and turns on Sprint and the Weapon Wheel.", {0} },
     { PG_PLAY, RK_NOTE, V_ALL, SP_NONE, 0, L"Changes are kept when you press Play or Save. Cancel leaves them as they were.", {0} },
-    { PG_PLAY, RK_NOTE, V_ALL, SP_NONE, 0, L"Volume, auto-aim and other original options are kept in each save file; see Save Files.", {0} },
+    { PG_PLAY, RK_NOTE, V_ALL, SP_NONE, 0, L"Volume, auto-aim and other original options are on the Save Files page.", {0} },
 
     { PG_DISPLAY, RK_HEAD, V_ALL, SP_NONE, 0, L"Picture", {0} },
     { PG_DISPLAY, RK_TOGGLE, V_ALL, SL_SET_VSYNC, 0, L"VSync", {0} },
@@ -451,6 +476,15 @@ static const struct row_def g_rows[] = {
     { PG_GRAPHICS, RK_TOGGLE, V_ALL, SL_SET_OPTIMIZED_RENDERING, 0, L"Optimized rendering", {0} },
     { PG_GRAPHICS, RK_NOTE, V_ALL, SP_NONE, 0, L"Uses a different drawing path for the sky and background. If the picture looks wrong, turn it off.", {0} },
 
+    /* VOLUME. Master is a Sightline setting (config.ini) and the two below it
+     * are cartridge save fields, so they are edited through different files -
+     * but a player looking for "the volume" looks in one place, which is why
+     * the three sit together here, as they do on the watch's AUDIO page and
+     * the front end's AUDIO tab. The note is what tells them apart. */
+    { PG_SAVES, RK_HEAD, V_ALL, SP_NONE, 0, L"Volume", {0} },
+    { PG_SAVES, RK_STEP, V_ALL, SL_SET_MASTER_VOLUME, SL_MASTER_VOLUME_STEP, L"Master volume", {0} },
+    { PG_SAVES, RK_NOTE, V_ALL, SP_NONE, 0, L"Master applies to every save file. Music and Effects belong to the file chosen below.", {0} },
+
     { PG_SAVES, RK_HEAD, V_ALL, SP_NONE, 0, L"Original game options", {0} },
     { PG_SAVES, RK_NOTE, V_ALL, SP_NONE, 0, L"These are stored in each game save file, apart from Sightline's own settings.", {0} },
     { PG_SAVES, RK_CHOICE, V_ALL, SP_SAVE_FILE, 0, L"Save file", { L"File 1", L"File 2", L"File 3", L"File 4" } },
@@ -464,12 +498,23 @@ static const struct row_def g_rows[] = {
     { PG_SAVES, RK_CHOICE, V_ALL, SP_SAVE_SCREEN, 0, L"Screen size", { L"Full", L"Wide", L"Cinema" } },
     { PG_SAVES, RK_CHOICE, V_ALL, SP_SAVE_RATIO, 0, L"Screen ratio", { L"Normal", L"16:9" } },
 
+    { PG_RECORDING, RK_HEAD, V_ALL, SP_NONE, 0, L"Recording", {0} },
+    { PG_RECORDING, RK_TOGGLE, V_ALL, SP_RECORD, 0, L"Record this playthrough", {0} },
+    { PG_RECORDING, RK_NOTE, V_ALL, SP_NONE, 0, L"Keeps a local replay and crash log in your Sightline data folder.", {0} },
+    /* Sharing. The archive is a diagnostic copy: the raw recording never
+     * leaves this folder, and nothing is sent anywhere by the launcher. */
+    { PG_RECORDING, RK_HEAD, V_ALL, SP_NONE, 0, L"Sharing", {0} },
+    { PG_RECORDING, RK_STEP, V_ALL, SP_SHARE_PICK, 0, L"Which recording", {0} },
+    { PG_RECORDING, RK_BUTTON, V_ALL, SP_SHARE_NOW, 0, L"Share recording...", {0} },
+    { PG_RECORDING, RK_NOTE, V_ALL, SP_SHARE_STATUS, 0, L"", {0} },
+    { PG_RECORDING, RK_NOTE, V_ALL, SP_NONE, 0, L"A shareable copy leaves out your save, your folder names and the sound capture.", {0} },
+    { PG_RECORDING, RK_NOTE, V_ALL, SP_NONE, 0, L"Open it and read it before you send it. What it removes is a known list, not everything.", {0} },
+    { PG_RECORDING, RK_BUTTON, V_ALL, SP_SHARE_OPEN, 0, L"Open shared copies", {0} },
+    { PG_RECORDING, RK_NOTE, V_ALL, SP_NONE, 0, L"Nothing is sent anywhere. The recording itself stays on this PC, unchanged.", {0} },
+
     { PG_EXTRAS, RK_HEAD, V_ALL, SP_NONE, 0, L"Startup", {0} },
     { PG_EXTRAS, RK_TOGGLE, V_ALL, SP_SHOW_LAUNCHER, 0, L"Show this launcher when Sightline starts", {0} },
     { PG_EXTRAS, RK_NOTE, V_PORTABLE, SP_NONE, 0, L"This portable copy keeps its settings and saves beside the game.", {0} },
-    { PG_EXTRAS, RK_HEAD, V_ALL, SP_NONE, 0, L"Recording", {0} },
-    { PG_EXTRAS, RK_TOGGLE, V_ALL, SP_RECORD, 0, L"Record this playthrough", {0} },
-    { PG_EXTRAS, RK_NOTE, V_ALL, SP_NONE, 0, L"Keeps a local replay and crash log in your Sightline data folder.", {0} },
     { PG_EXTRAS, RK_HEAD, V_ALL, SP_NONE, 0, L"Cheats", {0} },
     { PG_EXTRAS, RK_TOGGLE, V_ALL, SP_CHEATS, 0, L"Make all cheats available", {0} },
     { PG_EXTRAS, RK_TOGGLE, V_ALL, SP_ALL_LEVELS, 0, L"Make all levels available", {0} },
@@ -613,6 +658,12 @@ struct launcher_state {
     wchar_t update_version[16];  /* the version the checker named, if any */
     wchar_t update_result[MAX_PATH];
     wchar_t update_partial[PATH_CAP]; /* the download it named, if any */
+    /* Sharing a recording: the runs this copy can offer, and the last
+     * outcome. share_scanned is cleared to make the list be read again. */
+    wchar_t share_runs[SHARE_MAX][64];
+    int share_count, share_pick, share_scanned;
+    int share_kind;                   /* SHR_* */
+    wchar_t share_leaf[64];           /* the archive the exporter wrote */
     wchar_t message[200];
     int result;
     wchar_t data_dir[PATH_CAP];
@@ -624,6 +675,248 @@ struct launcher_state {
 };
 
 #define SC(s, v) MulDiv((v), (s)->ui_dpi, 96)
+
+/* ------------------------------------------------------- share a recording --
+ * The player's recordings, and the one command that turns one into something
+ * shareable. See the note on SHARE_MAX above for why the folder itself is
+ * never offered.
+ */
+static int share_runs_dir(const struct launcher_state *state, wchar_t *out)
+{
+    return join(out, PATH_CAP, state->data_dir, L"runs");
+}
+
+/* Where the archives go: beside the player's other data, like the crash
+ * reports folder, and created only when it is needed. */
+static int share_out_dir(const struct launcher_state *state, wchar_t *out)
+{
+    if (!join(out, PATH_CAP, state->data_dir, L"shared")) return 0;
+    if (!CreateDirectoryW(out, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return 0;
+    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* The recorder's folder name read back for a person: 20261210-223816-lvldam
+ * becomes "2026-12-10 22:38  dam". A name in any other shape is shown as it
+ * is, because a folder can be renamed and guessing at it would be worse. */
+static void share_run_label(const wchar_t *id, wchar_t *out, int n)
+{
+    int i, plain = wcslen(id) >= 19 && id[8] == L'-' && id[15] == L'-' &&
+                   wcsncmp(id + 16, L"lvl", 3) == 0;
+    for (i = 0; plain && i < 15; i++)
+        if (i != 8 && (id[i] < L'0' || id[i] > L'9')) plain = 0;
+    if (!plain) {
+        int k;
+        for (k = 0; k < n - 1 && id[k]; k++) out[k] = id[k];
+        out[k] = L'\0';
+        return;
+    }
+    swprintf(out, (size_t)n, L"%.4ls-%.2ls-%.2ls %.2ls:%.2ls  %ls",
+             id, id + 4, id + 6, id + 9, id + 11, id + 19);
+}
+
+/* The recordings this copy can offer, newest first. A folder counts only if
+ * it holds the `env` sidecar the recorder writes, so an unrelated folder in
+ * there is not offered; the names begin with a timestamp, so ordering them as
+ * text orders them by time. */
+static void share_scan(struct launcher_state *state)
+{
+    static wchar_t runs[PATH_CAP], pattern[PATH_CAP], probe[PATH_CAP], sidecar[PATH_CAP];
+    wchar_t had[64];
+    WIN32_FIND_DATAW found;
+    HANDLE h;
+    int k;
+
+    /* The player's choice survives a re-read: a recording that finished
+     * while the page was open must not move the selection under the button. */
+    wcscpy(had, state->share_count > 0 ? state->share_runs[state->share_pick] : L"");
+    state->share_count = 0;
+    state->share_pick = 0;
+    state->share_scanned = 1;
+    if (!share_runs_dir(state, runs) || !join(pattern, PATH_CAP, runs, L"*")) return;
+    h = FindFirstFileW(pattern, &found);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        int at, i;
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (found.cFileName[0] == L'.') continue;
+        if (wcslen(found.cFileName) >= 64) continue;
+        if (!join(probe, PATH_CAP, runs, found.cFileName) ||
+            !join(sidecar, PATH_CAP, probe, L"env") ||
+            GetFileAttributesW(sidecar) == INVALID_FILE_ATTRIBUTES) continue;
+        for (at = 0; at < state->share_count; at++)
+            if (_wcsicmp(found.cFileName, state->share_runs[at]) > 0) break;
+        if (at >= SHARE_MAX) continue;
+        if (state->share_count < SHARE_MAX) state->share_count++;
+        for (i = state->share_count - 1; i > at; i--)
+            wcscpy(state->share_runs[i], state->share_runs[i - 1]);
+        wcscpy(state->share_runs[at], found.cFileName);
+    } while (FindNextFileW(h, &found));
+    FindClose(h);
+    for (k = 0; had[0] && k < state->share_count; k++)
+        if (wcscmp(state->share_runs[k], had) == 0) { state->share_pick = k; break; }
+}
+
+/* What the exporter wrote to its -ResultFile: one word, and for a success the
+ * archive it wrote ("ok C:\...\sightline-run-<stamp>.zip"). Only the file's
+ * own name is kept - the folder is shown to the player by opening it, not by
+ * printing it. */
+static void share_read_result(struct launcher_state *state, const wchar_t *result)
+{
+    static const struct { const char *word; int kind; } words[] = {
+        { "ok", SHR_OK }, { "active", SHR_ACTIVE }, { "notrun", SHR_NOTRUN },
+        { "refused", SHR_REFUSED }, { "error", SHR_ERROR }
+    };
+    char text[512];
+    DWORD got = 0;
+    size_t i, len;
+    HANDLE h = CreateFileW(result, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (!ReadFile(h, text, sizeof text - 1, &got, NULL)) got = 0;
+    CloseHandle(h);
+    text[got] = '\0';
+    while (got > 0 && (text[got - 1] == '\r' || text[got - 1] == '\n' || text[got - 1] == ' '))
+        text[--got] = '\0';
+    for (i = 0; i < sizeof words / sizeof words[0]; i++) {
+        len = strlen(words[i].word);
+        if (strncmp(text, words[i].word, len) != 0 || (text[len] != '\0' && text[len] != ' '))
+            continue;
+        state->share_kind = words[i].kind;
+        if (words[i].kind == SHR_OK && text[len] == ' ') {
+            wchar_t wide[PATH_CAP];
+            const wchar_t *leaf;
+            if (MultiByteToWideChar(CP_UTF8, 0, text + len + 1, -1, wide, PATH_CAP)) {
+                leaf = wcsrchr(wide, L'\\');
+                leaf = leaf ? leaf + 1 : wide;
+                if (wcslen(leaf) < 64) wcscpy(state->share_leaf, leaf);
+            }
+        }
+        return;
+    }
+}
+
+/* Run the exporter on the selected recording and wait for it. It is a short
+ * job - it copies the small sidecars and refuses the large ones - so it is
+ * waited for rather than followed like the update checker, with a bound in
+ * case it is not. Started hidden, so no console appears; every path is
+ * quoted, so a profile or install folder with spaces in it works. */
+static void share_start(struct launcher_state *state)
+{
+    static wchar_t dir[PATH_CAP], shell[PATH_CAP], script[PATH_CAP], sysdir[PATH_CAP];
+    static wchar_t runs[PATH_CAP], runpath[PATH_CAP], outdir[PATH_CAP], command[PATH_CAP];
+    wchar_t temp[MAX_PATH], result[MAX_PATH];
+    STARTUPINFOW start;
+    PROCESS_INFORMATION process;
+    HCURSOR previous;
+    DWORD code = 0, waited;
+    int n;
+
+    state->share_kind = SHR_NONE;
+    state->share_leaf[0] = L'\0';
+    if (state->share_count <= 0 || state->share_pick < 0 ||
+        state->share_pick >= state->share_count) return;
+    if (!app_dir(dir, PATH_CAP) || !join(script, PATH_CAP, dir, L"tools\\export-run.ps1") ||
+        GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES ||
+        !GetSystemDirectoryW(sysdir, PATH_CAP) ||
+        !join(shell, PATH_CAP, sysdir, L"WindowsPowerShell\\v1.0\\powershell.exe")) {
+        state->share_kind = SHR_MISSING;
+        return;
+    }
+    if (!share_runs_dir(state, runs) ||
+        !join(runpath, PATH_CAP, runs, state->share_runs[state->share_pick]) ||
+        !share_out_dir(state, outdir) ||
+        !GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"sls", 0, result)) {
+        state->share_kind = SHR_START_FAILED;
+        return;
+    }
+    n = swprintf(command, PATH_CAP,
+                 L"\"%ls\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%ls\" "
+                 L"-RunPath \"%ls\" -OutDir \"%ls\" -Quiet -ResultFile \"%ls\"",
+                 shell, script, runpath, outdir, result);
+    ZeroMemory(&start, sizeof start);
+    ZeroMemory(&process, sizeof process);
+    start.cb = sizeof start;
+    start.dwFlags = STARTF_USESHOWWINDOW;
+    start.wShowWindow = SW_HIDE;
+    if (n < 0 || n >= PATH_CAP ||
+        !CreateProcessW(shell, command, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                        NULL, dir, &start, &process)) {
+        DeleteFileW(result);
+        state->share_kind = SHR_START_FAILED;
+        return;
+    }
+    CloseHandle(process.hThread);
+    previous = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    waited = WaitForSingleObject(process.hProcess, 180000);
+    if (waited != WAIT_OBJECT_0) {
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, 5000);
+        state->share_kind = SHR_TIMEOUT;
+    } else if (!GetExitCodeProcess(process.hProcess, &code)) {
+        state->share_kind = SHR_ERROR;
+    } else {
+        share_read_result(state, result);
+        /* The exit code decides; the report only names the archive. The two
+         * disagreeing means the report was not written, which is an error
+         * rather than a success with no name. */
+        if (code == 0 && state->share_kind != SHR_OK) state->share_kind = SHR_ERROR;
+        else if (code == 3) state->share_kind = SHR_ACTIVE;
+        else if (code == 4) state->share_kind = SHR_NOTRUN;
+        else if (code == 2) state->share_kind = SHR_REFUSED;
+        else if (code != 0) state->share_kind = SHR_ERROR;
+    }
+    SetCursor(previous);
+    CloseHandle(process.hProcess);
+    DeleteFileW(result);
+    /* A fresh archive means the list is worth reading again (a recording may
+     * have finished while the page was open). */
+    state->share_scanned = 0;
+}
+
+static void share_status_text(const struct launcher_state *state, wchar_t *out, int n)
+{
+    switch (state->share_kind) {
+    case SHR_OK:
+        /* What it left out, and then the part no redaction can promise: the
+         * player is the only one who can judge the rest of the text. */
+        swprintf(out, (size_t)n,
+                 L"Saved %ls. Your save and your folder names are left out. Open it and read it before you send it.",
+                 state->share_leaf[0] ? state->share_leaf : L"a shareable copy");
+        return;
+    case SHR_ACTIVE:
+        swprintf(out, (size_t)n, L"That recording is still being written. Close Sightline and share it again.");
+        return;
+    case SHR_NOTRUN:
+        swprintf(out, (size_t)n, L"That folder is not a recording.");
+        return;
+    case SHR_REFUSED:
+        swprintf(out, (size_t)n, L"Sightline would not write a shareable copy of that recording, so nothing was written.");
+        return;
+    case SHR_MISSING:
+        swprintf(out, (size_t)n, L"The sharing tool is not part of this copy of Sightline.");
+        return;
+    case SHR_START_FAILED:
+        swprintf(out, (size_t)n, L"Sightline could not start the sharing tool.");
+        return;
+    case SHR_TIMEOUT:
+        /* It was stopped, which is not the same as it having written nothing:
+         * it may have finished the write in the moment before. Saying
+         * "nothing was written" here would sometimes be false. */
+        swprintf(out, (size_t)n,
+                 L"The sharing tool took too long and was stopped. Check Open shared copies: it may or may not have finished.");
+        return;
+    case SHR_ERROR:
+        swprintf(out, (size_t)n, L"Sightline could not write a shareable copy of that recording.");
+        return;
+    default:
+        if (state->share_count <= 0)
+            swprintf(out, (size_t)n, L"No recordings yet. Turn on Record this playthrough and play.");
+        else
+            out[0] = L'\0';
+        return;
+    }
+}
 
 static void detect_presentations(struct launcher_state *state)
 {
@@ -783,6 +1076,8 @@ static int row_live(const struct launcher_state *state, const struct row_def *d)
     if (d->setting == SP_CHECK_UPDATES) return state != NULL && state->signed_copy;
     /* live while a check runs too: it is then the Cancel control */
     if (d->setting == SP_CHECK_NOW) return state != NULL && state->signed_copy;
+    /* Nothing to share until a recording exists. */
+    if (d->setting == SP_SHARE_NOW) return state != NULL && state->share_count > 0;
     return 1;
 }
 
@@ -1110,6 +1405,11 @@ static void step_text(const struct launcher_state *state, const struct row_def *
         *fraction = (double)(v - SL_FOV_H16_MIN) / (double)(SL_FOV_H16_MAX - SL_FOV_H16_MIN);
         return;
     }
+    if (d->setting == SP_SHARE_PICK) {
+        if (state->share_count <= 0) { swprintf(out, (size_t)n, L"None yet"); return; }
+        share_run_label(state->share_runs[state->share_pick], out, n);
+        return;
+    }
     {
         int v = sl_settings_get(d->setting);
         int lo = launcher_store_row_lo(d->setting), hi = launcher_store_row_hi(d->setting);
@@ -1122,6 +1422,7 @@ static void step_text(const struct launcher_state *state, const struct row_def *
 static int step_enabled(const struct launcher_state *state, const struct row_def *d)
 {
     if (IS_SAVE_ROW(d->setting)) return save_editable(state);
+    if (d->setting == SP_SHARE_PICK) return state->share_count > 0;
     return d->setting != SP_RESOLUTION || resolution_editable(state);
 }
 
@@ -1146,6 +1447,12 @@ static void step_move(struct launcher_state *state, const struct row_def *d, int
                         SL_STICK_LAYOUT_COUNT);
     } else if (d->setting == SP_FOV) {
         sl_fov_step(dir);
+    } else if (d->setting == SP_SHARE_PICK) {
+        /* Stops at the ends rather than wrapping: the list is ordered newest
+         * first, and the newest is where the row starts. */
+        int i = state->share_pick + (dir > 0 ? 1 : -1);
+        if (i >= 0 && i < state->share_count) state->share_pick = i;
+        state->share_kind = SHR_NONE;
     } else {
         int v = sl_settings_get(d->setting) + (dir > 0 ? d->step : -d->step);
         int lo = launcher_store_row_lo(d->setting), hi = launcher_store_row_hi(d->setting);
@@ -1478,6 +1785,10 @@ static void refresh(struct launcher_state *state)
 {
     int i, r;
     HWND had_focus = GetFocus();   /* disabling a control clears the focus */
+    /* The recordings are listed once, and again after a share: a recording
+     * made while the launcher was open is then offered without a restart.
+     * The flag keeps the timer's refreshes off the disk. */
+    if (!state->share_scanned) share_scan(state);
     for (r = 0; r < ROW_COUNT; r++) {
         const struct row_def *d = &g_rows[r];
         if (d->kind == RK_STEP) {
@@ -1496,11 +1807,13 @@ static void refresh(struct launcher_state *state)
             HWND c = GetDlgItem(state->window, ROW_ID(r, 0));
             if (c) EnableWindow(c, IS_SAVE_ROW(d->setting) ? save_editable(state) : row_live(state, d));
         } else if (d->kind == RK_NOTE && (d->setting == SP_SAVE_STATUS || d->setting == SP_UPDATE_METHOD ||
-                                          d->setting == SP_UPDATE_STATUS || d->setting == SP_PRESET_STATUS)) {
+                                          d->setting == SP_UPDATE_STATUS || d->setting == SP_PRESET_STATUS ||
+                                          d->setting == SP_SHARE_STATUS)) {
             HWND c = GetDlgItem(state->window, ROW_ID(r, ROW_LABEL_PART));
             wchar_t text[200], was[200];
             if (d->setting == SP_SAVE_STATUS) save_status_text(state, text, 200);
             else if (d->setting == SP_PRESET_STATUS) preset_status_text(text, 200);
+            else if (d->setting == SP_SHARE_STATUS) share_status_text(state, text, 200);
             else if (d->setting == SP_UPDATE_METHOD) update_method_text(state, text, 200);
             else update_status_text(state, text, 200);
             if (c && (!GetWindowTextW(c, was, 200) || wcscmp(was, text) != 0)) SetWindowTextW(c, text);
@@ -1793,6 +2106,17 @@ static void step_value_click(struct launcher_state *state, const struct row_def 
         pick = popup_pick(state, control, items, SL_STICK_LAYOUT_COUNT,
                           sl_settings_get(SL_SET_PAD_STICK_LAYOUT));
         if (pick >= 0) sl_settings_set(SL_SET_PAD_STICK_LAYOUT, pick);
+        return;
+    }
+    if (d->setting == SP_SHARE_PICK) {
+        static wchar_t runs[SHARE_MAX][48];
+        if (state->share_count <= 0) return;
+        for (i = 0; i < state->share_count; i++) share_run_label(state->share_runs[i], runs[i], 48);
+        pick = popup_pick(state, control, runs, state->share_count, state->share_pick);
+        if (pick >= 0) {
+            state->share_pick = pick;
+            state->share_kind = SHR_NONE;
+        }
         return;
     }
     {
@@ -2549,6 +2873,19 @@ static void on_command(struct launcher_state *state, int id, HWND control)
             if ((INT_PTR)launcher_open_url(state->window, L"open", SL_RELEASES_URL, NULL, NULL, SW_SHOWNORMAL) <= 32)
                 error(L"Sightline could not open the releases page. Visit github.com/mscrnt/Sightline/releases "
                       L"in a web browser.");
+        } else if (d->setting == SP_SHARE_NOW) {
+            if (row_live(state, d)) {
+                share_start(state);
+                /* The outcome is the row's own note, so the window says what
+                 * happened without a dialog to dismiss; the folder button is
+                 * next to it. */
+                refresh(state);
+            }
+        } else if (d->setting == SP_SHARE_OPEN) {
+            static wchar_t folder[PATH_CAP];
+            if (!share_out_dir(state, folder) ||
+                (INT_PTR)ShellExecuteW(state->window, L"open", folder, NULL, NULL, SW_SHOWNORMAL) <= 32)
+                error(L"Sightline could not open the local folder it writes shareable copies to.");
 #ifndef SL_PORTABLE
         } else if (d->setting == SP_CHECK_NOW) {
             if (state->update_process) update_check_cancel(state);

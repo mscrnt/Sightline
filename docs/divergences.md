@@ -62,6 +62,264 @@ Copy this block. Newest entries at the top of the log.
 
 ## Log
 
+### D-059 - WHILE AIMING, THE KEYBOARD'S MOVEMENT KEYS LEAN AND CROUCH: in sights, the keys bound to STRAFE LEFT / STRAFE RIGHT raise the N64 d-pad left / right bits that Rare's own aim path turns into a lean, and the key bound to MOVE BACK also raises the existing CROUCH action; outside aim all three keep their movement meaning exactly, the player's own CROUCH binding keeps working in both HOLD and TOGGLE modes, and the controller and the cartridge build are untouched (live keyboard/mouse only)
+
+- **Date:**        2026-12-11
+- **Phase:**       1
+- **Commit:**      (this change, uncommitted): src/platform/sl_action.h / .c (the AIM ROW of the existing CROUCH action), src/platform/sl_input.c (the aim-lean emitter in the live poll), src/native/sl_game_query.c (`sl_game_in_tank`, plus the `sl_sway` witness line in the camera probe)
+- **Re-baseline:** none required - see "Why it is safe"
+- **Levels:**      all (the seam is the live poll; the consumers are in bondviewProcessInput)
+- **First tick:**  n/a for the pinned trace suite and its archived inputs, and
+                   for one reason that is checkable rather than hopeful: on
+                   REPLAY the live poll's button word never reaches the game at
+                   all. `osContGetReadData` takes the stream when one is loaded
+                   and only falls through to live input when there is none
+                   (src/platform/sl_ultra_shim.c:2649-2664, "a recorded stream
+                   always wins"), and `sl_input_record_vi` records the stream's
+                   own bytes on the same rule (:2752-2763). So neither the
+                   emitter nor the aim row can move a hashed field under those
+                   inputs, whatever they contain.
+                   SYNTHETIC replay input is a different matter and DOES move
+                   state, as measured: in build/diag/r029-replay-2 the arms
+                   `aim-left`, `aim-right`, `left-no-aim` and `aim-crouch` each
+                   produce a different eye series and a different state hash
+                   from the `aim` arm. That difference is caused by the crafted
+                   BYTES - Rare's own aim path responding to a d-pad bit, and
+                   the D-005 crouch action responding to a recorded held mask -
+                   not by this change, which contributes nothing on a replay by
+                   the rule cited above.
+                   `grep -rn "no hashed state moves under replay or headless"
+                   docs/` returns two other hits, D-005 and D-006, both
+                   earlier entries of this same keyboard class and both meaning
+                   the scoped claim spelled out here; entries are append-only
+                   (rule 4), so they are left as they stand.
+- **Fields:**      none under the pinned trace suite. Under LIVE
+                   keyboard/mouse only, and only while the game reports aim
+                   mode:
+                   moveData.rLeanLeft / rLeanRight (through the published N64
+                   button word) and moveData.crouchDown / crouchUp (through
+                   SL_ACTCH_CROUCH, the D-005 path)
+- **Toggle:**      none needed by rule 3's own terms, exactly as D-005: the
+                   cartridge had no keyboard, so there is no original keyboard
+                   behaviour being overridden. The pad path is byte-for-byte
+                   untouched - the emitter and the aim row both read the
+                   KEYBOARD level of a binding and nothing else - so aim plus
+                   the C cluster remains the original behaviour for a
+                   controller. The player's own CROUCH binding is an
+                   additional source, never replaced.
+
+**What changed**
+
+Two narrow additions, in the native input layer only.
+
+THE LEAN. `src/platform/sl_input.c`'s live poll, after the keyboard mapping and
+before the button word is published, raises `SL_BTN_DLEFT` /
+`SL_BTN_DRIGHT` from the keyboard levels of STRAFE LEFT / STRAFE RIGHT (A and
+D by default) while the game reports aim mode. Nothing in `src/game` changed:
+`bondviewProcessInput` derives `moveData.rLeanLeft` / `rLeanRight` from
+`buttons & (L_JPAD | L_CBUTTONS)` and `(R_JPAD | R_CBUTTONS)` under
+`insightaimmode` (bondview2.c:5624-5628) and consumes them through
+`currentPlayerSetSwayTarget` (:6339-6350), so every line of the lean itself is
+Rare's. Both bits are emitted when both keys are held, so Rare's own
+left-wins ordering decides.
+
+THE CROUCH. `src/platform/sl_action.c` gains an AIM ROW on the existing
+`SL_ACT_CROUCH`: while the caller reports aim, the keyboard level of MOVE BACK
+(S by default) also raises CROUCH's level, in the pass between the level
+evaluation and the edge detection. The game side is the D-005 native crouch arm
+already in place (bondview2.c:5892-5907), unchanged. MOVE BACK's own state is
+not touched, so S still is MOVE BACK - the point is moot in practice because
+aim mode withholds the walk and strafe channels (bondview2.c:5808-5815), which
+is also why A / S / D cannot step, strafe or walk while aiming.
+
+Four gates on the emitter: aim mode as the game reports it, not in a menu, not
+while a binding capture is open, and not in the TANK - there the same d-pad
+pair turns the turret with no aim gate (bondview2.c:5509-5527) and the lean is
+not consumed at all, so raising the bits there would turn the turret instead of
+leaning. `sl_game_in_tank` is the read-only query added for that one test.
+
+Two decisions worth stating, both deliberate:
+
+- A key already held as aim BEGINS. In HOLD mode the player crouches
+  immediately, because the level is tested every tick - which is also what
+  Rare's `crouchDown` does for a C-button held as aim begins. In TOGGLE mode
+  there is no press edge, so nothing toggles; that follows the action layer's
+  standing rule that a control held through a change cannot flip a latch.
+- S and the bound CROUCH key overlapping. They are two sources of ONE action,
+  so the level is the OR of them and the latch is shared: whichever is pressed
+  first crouches, releasing one while the other is held keeps the crouch, and
+  in TOGGLE mode no second edge is produced while either is still held.
+
+**Why**
+
+Aiming on a keyboard had no lean at all, while the pad's aim plus C cluster has
+had one since the cartridge. The three keys the hand is already on are the same
+three the cartridge uses for the same job while aiming (its d-pad / C pair),
+and they are free while aiming because aim mode withholds the movement
+channels.
+
+**Why it is safe**
+
+- NO NEW REACHABILITY FROM A KEYBOARD. `map_kbm` already publishes
+  `in->dpad` unconditionally during play, so the ARROW KEYS raise these exact
+  bits today; the emitter adds no bit a keyboard could not already raise. The C
+  pair was considered and rejected for the opposite reason: a keyboard has
+  never raised a C button, and the C pair additionally reaches `chr.c`
+  :2674-2684 (a per-character offset editor, live while L_TRIG is held) which
+  the d-pad pair does not. Tree-wide: `grep -rn "L_JPAD\|R_JPAD" src/ include/`
+  = 212 hits, `"L_CBUTTONS\|R_CBUTTONS"` = 192; outside bondview2.c every
+  gameplay-time reader of the d-pad pair is a menu, the watch, the on-screen
+  controller model (gunfire.c:2275-2281) or a debug path.
+- NOTHING CAN STICK. The lean is a per-tick write with an unconditional
+  `currentPlayerSetSwayTarget(0)` else-arm, so a key release, an aim
+  transition, a menu or a focus loss re-centres it on the next tick. The crouch
+  is the D-005 action, which raises `crouchUp` on release until the player is
+  back at `CROUCH_STAND`. Rare's own `crouchUp` row is true on almost every aim
+  tick (`~buttons & (U_JPAD | U_CBUTTONS)`), and that is harmless because the
+  consumer is an if/ELSE with `crouchDown` first (bondview2.c:6352-6358): one
+  adjustment per tick, no flicker.
+- THE PAD AND THE CARTRIDGE. Both new reads are of `held_kbm`, the keyboard
+  level of a binding; no pad preset binds a movement row, and a pad source
+  bound to MOVE BACK or STRAFE LEFT by hand produces neither crouch nor lean.
+  The cartridge build compiles none of this (`#ifndef __sgi`), and no `src/game`
+  line changed.
+- CONTROL STYLES. Every d-pad and C read in `bondviewProcessInput` is in the
+  1.x branch; the 2.x branch reads neither pair, and `aimButtons` / `invButtons`
+  never contain a d-pad bit. Solo play pins the style to 1.1 Honey on every
+  stage start (D-011), so the lean rows are the ones reached; under a 2.x style
+  the pair means nothing in that function and the keyboard lean would simply do
+  nothing, as the arrow keys do today.
+- RECORDED PLAYTHROUGHS. Both halves were already recorded, with no stream
+  format change: the lean rides the published button word, which
+  `sl_input_record_vi` writes into bytes 2-3 of every `.input` record and
+  `osContGetReadData` replays; the crouch is action 2 of the SLAC action
+  sidecar's held mask. Measured on the real x64 binary
+  (`tools/windows/test-aim-replay.py`, 30 checks): a crafted stream carrying
+  R plus d-pad left reaches the game's own button reader with aim mode set, the
+  sway target is -75 leaning left and +75 leaning right, the eye is displaced
+  75.9 and 74.1 units in OPPOSITE directions, the same bits with NO aim give a
+  sway target of 0 and a 693-unit digital step instead, a recorded CROUCH
+  lowers the eye by 100, both arms re-centre to 0 once the input stops, and
+  each arm's eye series, sway series and state hash reproduce exactly on a
+  second replay.
+- MEASURED OFFLINE on both architectures through the real translation layer
+  (`tools/native/inputtest.c` INPUTTEST_CASE=aim-controls, 81 checks, driven by
+  `tools/windows/test-aim-controls.ps1`): the launcher's CROUCH remap end to
+  end through the real registry, A / S / D alone and combined, aim on and off
+  with keys held, menus and focus loss, HOLD and TOGGLE including the two
+  decisions above, a remapped CROUCH and a remapped MOVE BACK, every pad button
+  in turn, the tank refusal, and the arrow keys unchanged. Six mutants - the
+  pre-change behaviour, a sticky crouch, an ungated lean, the aim row reading
+  any device, the tank gate dropped, and the C pair in place of the d-pad -
+  each compile and each are caught.
+- SPRINT. The committed sprint-continuity rule is untouched and was re-measured
+  across aim transitions (INPUTTEST_CASE=sprint-transition, sequence 5): the
+  SPRINT level stays up with no fresh edge through aim on and aim off, the
+  channels are back on the square the poll aim ends, the off-aim diagonal after
+  an aim still sits exactly on the cap, and the aim keys cannot feed the sprint
+  direction rule because walk and strafe are withheld while aiming.
+- NOT MEASURED, stated plainly: `make trace-verify` is not available here and
+  WSL is not used, so no cartridge trace run backs this entry. The native
+  substitutes are the two measurements above plus the full headless Windows
+  gate, the romtree cartridge-view check and the native regression suite.
+
+### D-058 - THE NATIVE FRONT END PLAYS THE SELECTED SAVE'S MUSIC AND EFFECTS LEVELS, instead of Rare's forced full volume, and can edit them: after every front-end menu init the selected save record's two volume bytes are expanded back onto `mTrack2Vol` and the sfx slots and the menu's own track is re-applied, so the menus play at the level the player saved; a new AUDIO tab carries MASTER (a native host-output gain, the D-009 class), MUSIC and EFFECTS, and an edit of the latter two writes those two bytes of that record and nothing else; at the default - a record holding `BLANKSAVEDATA` - the re-applied value IS the forced full volume, so nothing changes (native-only; the cartridge keeps the force under `__sgi`)
+
+- **Date:**        2026-12-11
+- **Phase:**       1
+- **Commit:**      (this change, uncommitted): src/native/sl_front_options.c (the AUDIO tab, the re-apply, the commit and its deferral), src/game/front.c (two native arms: the re-apply after each menu init, the flush at the transition boundary in `frontChangeMenu`), src/game/options.c / options.h (the watch's AUDIO child and the game-volume percent interface), src/platform/sl_audio.c / .h (the host output gain)
+- **Re-baseline:** none required - see "Why it is safe"
+- **Levels:**      n/a (the front end and the host audio output)
+- **First tick:**  n/a
+- **Fields:**      none hashed
+- **Toggle:**      none for the re-apply: it has no effect at the default value, and the cartridge build keeps Rare's force. MASTER defaults to 100 (today's output exactly).
+
+**What changed**
+
+MEASURED, `front.c`: `init_menu0E_mpoptions` and `init_menu0C_missionfailed`
+each call `sndApplyVolumeAllSfxSlot(0x7fff)` and
+`musicTrack1ApplySeqpVol(0x7fff)` on entry from a mission. That overwrites the
+sfx slots' volume and TRACK 1's volume - the track the front end then plays
+(`musicTrack1Play(M_FOLDERS)`) - and it does NOT touch `mTrack2Vol`, the value
+the save record actually stores for music.
+
+Natively that force is now followed by a re-apply of the selected record's own
+two levels (`sl_front_audio_restore`), using `file2.c
+fileLoadSettingsForFolder`'s own two expansions and nothing else from that
+function. The MUSIC control reaches the front end's track by the game's own
+rule: `mp_music.c sub_GAME_7F0C0BF0` reads `mTrack2Vol` and
+`musicTrack1ApplySeqpVol` applies it whenever a track starts, so re-applying it
+here is what that rule would have done at the next track start.
+
+The AUDIO tab's MUSIC and EFFECTS rows edit those two values live and persist
+them to the selected record through `fileOverwriteSaveSlotWithNewSave`, which
+rotates the slot and recomputes the CRC through `fileWriteSave`. Only
+`music_vol` and `sfx_vol` are set on the copied record; the cartridge's own
+settings commit (`fileClearSavefileForFolder` -> `fileSaveSettingsForFolder`)
+is deliberately not used from here, because it rebuilds the whole options word
+from the `cur_player` getters, which need not match the selected record in the
+front menus.
+
+A `-` / `+` cell, the label, or a pad step writes AT ONCE: one deliberate
+value, with no release to wait for. Everything that goes through a BAR is a
+held edit and writes ONCE, at the end of the hold - the button released, a tab
+change, or the menu transition boundary (`frontChangeMenu`). That includes a
+quick click on the bar, which is a press and a release: one write, not two.
+The reason is cost: each 5% step would otherwise be two synchronous EEPROM slot
+replacements (`sl_ultra_shim.c sl_eeprom_commit`: fwrite, `_commit`,
+`MoveFileEx` WRITE_THROUGH), dozens of them during one drag across the bar.
+
+MASTER is deferred the same way and for the same reason, through a different
+writer: its value is a settings-file row, and `sl_settings_set` replaces
+config.ini on every change unless a batch is open, so a bar press opens the
+store's batch (`sl_audio.c sl_master_volume_hold`) and the release closes it.
+The watch's AUDIO page does the same (`options.c sl_sightline_slide_release`,
+called by the pointer layer on mouse-up, on a page change and as the watch
+closes); the watch's MUSIC and EFFECTS need no equivalent, because Rare's own
+watch-close commit already persists them once rather than per step.
+
+The cost of that deferral, stated plainly: if the process is killed or crashes
+while a drag is still held, with no `atexit` handler run, the record keeps the
+last COMMITTED value - the one from before the drag began. A held drag can
+cross the whole bar, so what is lost is the entire drag, up to 100 percentage
+points, not one step.
+
+**Why**
+
+Rare's force makes the saved music and effects levels unreachable in the front
+end: a player who lowered the music heard it at full in the menus, and - worse -
+the EFFECTS row of a native settings page would have READ that forced 0x7fff
+and written 100% over their saved level on the next edit. The force is kept
+(project rule 5): it still happens, and in the cartridge build it is the end of
+it. What is added is the native re-apply after it.
+
+**Why it is safe**
+
+- **Nothing at the default.** A blank record stores 0xFF / 0xFF
+  (`BLANKSAVEDATA`), which expands to `VOLUME_MAX` - the forced value - so only
+  a player who lowered a volume hears any difference, which is the control they
+  asked for.
+- **Nothing with no save file.** `selected_folder_num` outside
+  [`FOLDER1`, `MAX_FOLDER_COUNT`), or a folder with no record, applies nothing,
+  writes nothing, and draws the two rows dimmed and inert. No save file is ever
+  created to hold a volume.
+- **Native only by construction.** `sl_front_options.c` is not in the cartridge
+  build, and both `front.c` arms are inside `#ifndef __sgi`.
+- **Measured, not argued.** `tools/windows/test-front-audio.ps1` links the
+  game's own compiled `sl_front_options.o`, `options.o`, `file2.o`, `crc.o`,
+  `sl_ported_asm.o` and `textrelated.o` and drives the shipped functions: the
+  entry apply, the return from a mission, re-entry, the no-save cases, the
+  volume-only commit (every other logical field of the record byte-identical,
+  the written image's CRC validated), one control at a time, no write without a
+  change, the drag's single coalesced commit, and the tab strip's geometry at
+  the shipped font. It also reads from the objects that `menu_init` calls the
+  re-apply and `frontChangeMenu` calls the flush, each with a scratch-mutant
+  negative control.
+- **The trace harness cannot reach this.** `make trace-verify` needs a MIPS
+  toolchain that is not on this machine, and the corpus replays recorded
+  in-mission input: it never enters a front-end menu, and the code is absent
+  from the cartridge build in any case.
+
 ### D-057 — A THROWN OBJECT STUCK TO A REPLACED PROP IS DRAWN ON THE ITEM'S SURFACE (all stages): under a presentation that draws a prop from an item (PRESENTATION XBLA), a thrown object the game stuck to that prop - a remote mine, plastique, a bug - is drawn moved along its own up axis onto the item's surface and turned about its contact into the item's face, where the item's facet stands off and turns from the cartridge facet the game stuck it to; its position, collision and every game field stay the game's; default ON within such a presentation, `SL_PROP_LIFT=0` draws it at the game's place (native-only, render-only, the D-027 / D-045 class)
 
 - **Date:**        2026-12-06
@@ -4543,6 +4801,152 @@ over the first 240 ticks against W+D's 2789.0 (ratio 0.999, straight,
 dz = 0.0), W+D+Shift 2789.0 = W+D exactly (every 40-tick segment identical);
 with the setting OFF, W+Shift = W to the unit. `test.ps1` facility 300 PASS.
 `make trace-verify` was NOT run (no MIPS toolchain on this host).
+
+- **Addendum (2026-12-11, head-speed continuity across a turn):** the seam
+  above holds the magnitude of the REQUEST, which turned out not to hold the
+  magnitude of the MOVEMENT. `bheadUpdatePos` (`src/game/bondhead.c`)
+  low-passes each component of the head velocity independently, so the
+  smoothed vector crosses the chord between the old direction and the new
+  instead of following the arc, and a turn at constant request came out slower
+  than either end of it. Measured on Dam at 20167.4, 60.3, 16892.6 facing 90,
+  room 135: the realised horizontal step equals the horizontal length of
+  `headpos` tick for tick, successive deviations shrink by 0.926 a tick (the
+  pole, `CURRENTPLAYERUPDATEHEADPOS_SCALE` = 0.93), and the step troughed at
+  10.665 against 11.585 before the turn - a ratio of 0.9205 where the chord of
+  a 45-degree change predicts cos(22.5) = 0.9239. Both ends settled near 11.8,
+  so the shortfall was transient and geometric, not the cap, the run-up timer
+  or the ground.
+  The rule added beside that filter runs it a second time on the head velocity
+  DE-ROTATED by the direction the speed block capped, and scales the
+  horizontal part of the smoothed head position by |smoothed de-rotated| /
+  |smoothed, horizontal|. De-rotation removes the commanded turn and nothing
+  else, because a rotation preserves length, so with the command steady the
+  two lengths are equal and the factor is exactly 1 - the walk cycle's own
+  sway, which is Rare's and which an earlier attempt did flatten, is present
+  in both lengths and cancels. The resulting speed is the smoothed de-rotated
+  length, which cannot exceed the smoothed length of the same sequence; that
+  ceiling is also taken explicitly as the smaller of the two bounds.
+  **Fields:** `headpos.f[0]` and `.f[2]` only, and only on ticks the seam's own
+  gates held - the rule asks `sl_bond_sprint_dir`, so every restriction the
+  seam carries restricts it too, with no second copy of the list. `headpossum`
+  is never written, so the engine's filter state is untouched and nothing
+  accumulates. **Toggle:** the same `sprint_enabled`; with it off the rule
+  cannot be reached. **Re-baseline:** none required, for the same reason as
+  above - `g_sl_channels_live` is 0 under the harness.
+  Measured, body XZ displacement per tick over retraces 630-659, base-source
+  binary against this one: W to W+D 10.664 -> 11.317; W to W+A 11.031 ->
+  11.482; W+D to W 10.477 -> 11.426; W+D to W+A 8.437 -> 11.502. Five controls
+  - sprinting straight, a held diagonal, Shift released, no Shift straight and
+  no Shift turning - are identical to the base-source binary by exact float
+  equality on every one of 949 ticks each, with the correction factor exactly
+  1.000000 throughout. No corrected turn exceeds 12.417, against the held
+  diagonal control's own 12.474 over the same ticks. The verdict test for all
+  of it is `tools/windows/test-sprint-continuity.py`: 39/39 on this build,
+  24/33 on the base-source binary, with all four turn assertions failing
+  independently. Cartridge view unchanged: romtree 314 of 314 identical.
+  `make trace-verify` was NOT run and was not runnable - no `make` and no
+  `mupen64plus` on this host, and the archived wrapper replays archived ROM
+  images rather than compiling this source.
+
+- **Addendum (2026-12-11, letting go of Shift stops sprinting):** the seam
+  above scales the movement request while the sprint level is held, and the
+  addendum before this one holds the magnitude of the movement across a turn.
+  Neither of them takes the speed BACK. A player who let go of Shift kept most
+  of the sprint speed for tens of ticks, which is what a report of sprint
+  "feeling stuck at full speed" after the release describes.
+  WHOSE BEHAVIOUR THAT IS, measured rather than attributed. It is the engine's
+  own head-velocity low-pass, `bheadUpdatePos`, at a pole of 0.93: the
+  realised horizontal step equals the horizontal length of `headpos` tick for
+  tick, and after a release the step's excess over the walking control's shrank
+  by about 0.93 a tick. On Dam's start corridor at 20167.4, 60.3, 16892.6
+  facing 90, room 135, with an 80-tick run-up: the step was 34.08 per cent
+  above the walking control's on the tick after the release, 28.17 per cent at
+  two ticks, 24.60 per cent at four, 18.16 per cent at eight, and took 29
+  ticks - 0.48 s at 60 Hz - to come within 5 per cent. Nothing latched: the
+  speed block withdrew in one tick (`sl_sprint` fresh=0 at the release retrace,
+  the measured drive falling 1.527 to 1.080 on that tick), `g_sl_sprint_held`
+  is cleared unconditionally at the top of every `bondviewProcessInput` pass,
+  and Rare's own `speedboost` never engaged on these routes (1.000 throughout,
+  `speedmaxtime60` peaking at 80 against `THREE_SECOND_TICKS`). The
+  sprint-continuity change of the addendum above did not lengthen it either:
+  the same crafted sidecars through a build of the commit before it and a build
+  of the commit itself are IDENTICAL on all 949 ticks of `pair-noshift`,
+  `pair-straight` and `pair-walk-straight`, with the continuity factor reported
+  on every one of those ticks and above 1.0 on none
+  (`build/diag/r031-release-arms/compare-old-vs-head.txt`).
+  THE RULE. The part of the filter state that exists because of the scale is
+  tracked as its own quantity, in the same recurrence and with the same
+  iteration count as the state it shadows: `ex = pole * ex + vel * (1 - 1/r)`,
+  where `vel * (1 - 1/r)` is the share of this tick's head velocity the factor
+  put there. The filter is linear and the shadow is driven by a share of the
+  same input, so `ex` is at every tick exactly the scale's part of
+  `headpossum` - for an engagement of any length, for an `r` that changes
+  during it, and from a standstill. When the level is not held, a share of `ex`
+  is subtracted from `headpossum` and taken out of the shadow. The obvious
+  alternative - dividing the whole horizontal state by `r` - is wrong for any
+  engagement shorter than the filter's memory, because the state is then still
+  mostly walk-speed history and the divide drops the player BELOW walking
+  speed; a mutant implementing it is built and measured in "Why it is safe".
+  **Fields:** `headpossum.f[0]` and `.f[2]`, on the ticks the level is not held
+  with a non-zero shadow. This is the first of these rules to write the filter
+  STATE - the turn rule above writes only `headpos` and leaves `headpossum`
+  alone - and it has to: the excess lives in the state, so correcting only the
+  output would leave the state producing it again on the next tick. The
+  vertical is never read or written. Only `g_playerPointers[0]`'s own slot is
+  touched, zeroed on a change of player pointer and on `resetheadpos`, so
+  nothing crosses a level boundary.
+  **How much comes back per tick, and why not all of it.** The subtraction is
+  exact whether it happens in one tick or over several: a share comes back and
+  the remainder stays tracked, decaying with the same pole, so the total is the
+  same and no share can undershoot. Handing it ALL back at once is exact and
+  instant, and it is also a step no other part of this game makes. Measured on
+  the same corridor, largest one-tick change in the player's own horizontal
+  step: the game's own is -0.8120 units at a commanded stop out of a sprint and
+  -0.5951 out of a walk, with +0.7523 at the walk onset from a standstill;
+  the shares measure -0.8140 (0.20), -0.8770 (0.22), -0.9720 (0.25), -1.2870
+  (0.35) and -3.3399 (1.0, 4.11 times the game's own largest). The default is
+  therefore 0.20, the largest share whose step stays inside the game's own, and
+  the excess is still gone promptly at it: within 5 per cent of the walking
+  control 5 ticks after the release and 0.83 per cent at eight ticks, against
+  29 ticks and 18.16 per cent with the rule off. The deviation at the default
+  share runs +26.66 per cent on the release tick, +14.34 at one tick, +10.54 at
+  two, +5.46 at four, +0.83 at eight and -1.21 at sixteen.
+  **Toggle:** the same `sprint_enabled`, default 0 = the cartridge's movement,
+  with which the rule cannot be reached at all; and `SL_SPRINT_RELEASE`
+  overriding the share, where 0 restores the behaviour measured above and 1.0
+  hands the whole excess back on the release tick. **Re-baseline:** none
+  required, for the same reason as the entries above - `g_sl_channels_live` is
+  0 under the harness, so the seam this rule hangs off is never live there.
+  **Why it is safe.** `tools/windows/test-sprint-continuity.py`, extended for
+  the release side, is 75 of 75 on this build
+  (`build/diag/r031-verdict-final2`), and its release checks carry their own positive
+  control: a second replay of the SAME binary with `SL_SPRINT_RELEASE=0`, in
+  the same invocation, which fails every one of them (+18.16 per cent at eight
+  ticks against a 5 per cent limit, 29 ticks to the band against a limit of
+  10). Twelve arms whose sprint level never drops - the four sprinting turns,
+  the held diagonal, the walking controls, the walk-stop arm, the sprint ONSET
+  arm, and aiming and crouching with Shift still down - are identical with the
+  rule on and off on all 750 compared ticks each, which is what says the rule
+  did not reach the speed block's other gates. Neither of the rule's two rails
+  (refuse a subtraction that would lengthen the state, refuse one that would
+  reverse travel) fired on any of 18 arms. The short engagements, 1, 3 and 5
+  ticks, stay at or above walking speed: lowest step against the walking
+  control 0.9677, 0.9658 and 0.9840. A stop and a restart carry nothing across
+  the gap: the last four ticks of the 60-tick gap step at most 0.131 units, and
+  the second engagement follows the first run-up's own profile to within 0.583
+  units a tick over its first ten. The four turn rows of the addendum above are
+  unchanged (troughs 11.317, 11.482, 11.426, 11.502). The naive-divide MUTANT,
+  built from a copy of this source outside the working tree with one
+  replacement and otherwise identical, is what says those short-engagement
+  rows are load-bearing: it fails exactly them, at 0.7447, 0.7758 and 0.8048 of
+  walking, and its release step is -3.5230, 4.34 times the game's own largest -
+  while PASSING every responsiveness check, because on a long engagement a
+  divide happens to land at 0.964 of walking. Figures and the two earlier
+  mutants that measured inert instead:
+  `build/diag/r031-mutant-naive3/RESULT.txt`.
+  `make trace-verify` was NOT run and was not runnable here, for the reason the
+  addendum above records; the documented native and cartridge equivalents were
+  run instead and are listed in that round's report.
 
 ### D-005 — native ACTIONS: interact, reload, crouch, weapon previous/next and scope zoom reach the game as semantics from a keyboard and wheel, beside the N64 button path (live keyboard/mouse only)
 

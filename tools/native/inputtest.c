@@ -23,8 +23,10 @@
  */
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <process.h>   /* _getpid, for a scratch path that cannot collide */
 #include "../../src/platform/sl_input.h"
 #include "../../src/platform/sl_action.h"
 #include "../../src/platform/sl_bindings.h"
@@ -192,9 +194,14 @@ int SDL_JoystickSetVirtualButton(SDL_Joystick *j, int b, Uint8 v) { (void) j; (v
  * the stub game - the three read-only windows sl_input.c has into it
  * ----------------------------------------------------------------------- */
 static int stub_menu, stub_aim, stub_style, stub_upright;
+/* v0.6.1: the aim lean refuses in the tank, where the same d-pad pair turns
+ * the turret and no lean is consumed. A stub flag like the others; 0 - on
+ * foot - is what every case that does not set it sees. */
+static int stub_in_tank;
 int sl_game_control_style(int p) { (void) p; return stub_style; }
 int sl_game_menu_mode(void) { return stub_menu; }
 int sl_game_aim_mode(int p) { (void) p; return stub_aim; }
+int sl_game_in_tank(void) { return stub_in_tank; }
 int sl_game_look_upright(void) { return stub_upright; }
 int sl_live_input_active(void) { return 1; }
 /* The two front-end questions the pointer path asks. Separate flags because
@@ -210,11 +217,13 @@ static int stub_ptrover = 1;
 int sl_game_pointer_over_menu(void) { return stub_ptrover; }
 void sl_run_mark(unsigned n) { (void) n; }
 unsigned sl_record_index(void) { return 0; }
-/* Two link stubs the shipping file grew after fbcc3a48 (the F8 live mark and
- * the movement-sidecar replay predicate); without them this harness did not
- * link at all against the file it tests. No replay is ever active here. */
+/* Link stubs the shipping file grew after fbcc3a48 (the F8 live mark and the
+ * two sidecar replay predicates); without them this harness did not link at
+ * all against the file it tests. No replay is ever active here, which is the
+ * point: every case drives the LIVE publish path. */
 void sl_mark_request(void) { }
 int  sl_move_replay_active(void) { return 0; }
+int  sl_act_replay_active(void) { return 0; }
 /* The watch's pointer consumer (#40, src/native/sl_watch_pointer.c): the left
  * button's edges while the watch is up. Link stubs only; no watch is up here. */
 int  sl_watch_pointer_click(void) { return 0; }
@@ -292,9 +301,16 @@ static void act_clear(void) { memset(act_pulse, 0, sizeof act_pulse); }
 #define SL_BTN_B     0x4000
 #define SL_BTN_Z     0x2000
 #define SL_BTN_START 0x1000
-#define SL_BTN_DUP   0x0800
-#define SL_BTN_DLEFT 0x0200
-#define SL_BTN_R     0x0010
+#define SL_BTN_DUP    0x0800
+#define SL_BTN_DDOWN  0x0400
+#define SL_BTN_DLEFT  0x0200
+#define SL_BTN_DRIGHT 0x0100
+#define SL_BTN_R      0x0010
+/* The C pair, asserted NEGATIVELY by the aim-lean section: the keyboard must
+ * raise no C button, which is the property that keeps the set of code paths a
+ * keyboard can reach from growing. */
+#define SL_BTN_CLEFT  0x0002
+#define SL_BTN_CRIGHT 0x0001
 
 /* The scratch config the #46 persistence section names through SL_CONFIG;
  * the store is a once-only singleton, so it stays active from then on and
@@ -1787,6 +1803,12 @@ static int case_hold_toggle(void)
     KEY(SDL_SCANCODE_LCTRL, 0); STEP();
     ck(CR == 0 && CRP == 0, "HOLD: Ctrl up -> CROUCH not held (the level)", st());
     STEP(); ck(CR == 0, "HOLD: idle -> not held", st());
+    KEY(SDL_SCANCODE_SPACE, 1); STEP();
+    ck(CR == 1 && CRP == 1 && (out_b & SL_BTN_B) == 0,
+       "HOLD: Space -> CROUCH edge and level, never gameplay B", st());
+    STEP(); ck(CR == 1 && CRP == 0, "HOLD: Space held -> CROUCH without repeat", st());
+    KEY(SDL_SCANCODE_SPACE, 0); STEP();
+    ck(CR == 0, "HOLD: Space released -> stand", st());
     PADB(SDL_CONTROLLER_BUTTON_B, 1); STEP();
     ck(CR == 1 && CRP == 1, "HOLD: pad B down -> CROUCH held, one edge", st());
     PADB(SDL_CONTROLLER_BUTTON_B, 0); STEP();
@@ -1829,6 +1851,15 @@ static int case_hold_toggle(void)
     KEY(SDL_SCANCODE_LCTRL, 0); STEP();
     ck(CR == 0, "release -> OFF", st());
     STEP(); ck(CR == 0, "idle -> OFF", st());
+    KEY(SDL_SCANCODE_SPACE, 1); STEP();
+    ck(CR == 1 && CRP == 1 && (out_b & SL_BTN_B) == 0,
+       "TOGGLE: Space press -> CROUCH on, no gameplay B", st());
+    STEP(); ck(CR == 1 && CRP == 0, "TOGGLE: Space held -> no repeat", st());
+    KEY(SDL_SCANCODE_SPACE, 0); STEP();
+    ck(CR == 1, "TOGGLE: Space release -> remains crouched", st());
+    KEY(SDL_SCANCODE_SPACE, 1); STEP();
+    ck(CR == 0 && CRP == 1, "TOGGLE: second Space press -> stand", st());
+    KEY(SDL_SCANCODE_SPACE, 0); STEP();
     printf("\n== CROUCH TOGGLE: the pad's B is the same latch ==\n");
     PADB(SDL_CONTROLLER_BUTTON_B, 1); STEP();
     ck(CR == 1 && CRP == 1, "pad B press -> ON", st());
@@ -1866,8 +1897,13 @@ static int case_hold_toggle(void)
     stub_menu = 0; STEP();
     ck(CR == 0, "Ctrl and pad B in the front end -> no flip", st());
     KEY(SDL_SCANCODE_RETURN, 1); STEP(); KEY(SDL_SCANCODE_RETURN, 0); STEP();
-    KEY(SDL_SCANCODE_SPACE, 1); STEP(); KEY(SDL_SCANCODE_SPACE, 0); STEP();
-    ck(CR == 0, "Enter and Space in play -> not CROUCH sources, no flip", st());
+    KEY(SDL_SCANCODE_SPACE, 1); STEP();
+    ck(CR == 1 && CRP == 1, "Space in play -> CROUCH on", st());
+    KEY(SDL_SCANCODE_SPACE, 0); STEP();
+    KEY(SDL_SCANCODE_SPACE, 1); STEP();
+    ck(CR == 0 && CRP == 1, "Space in play again -> CROUCH off", st());
+    KEY(SDL_SCANCODE_SPACE, 0); STEP();
+    ck(CR == 0, "Enter unchanged; Space follows CROUCH toggle", st());
     printf("\n== CROUCH TOGGLE: held across a context change, both directions ==\n");
     KEY(SDL_SCANCODE_LCTRL, 1); STEP();
     ck(CR == 1, "Ctrl press in play -> ON", st());
@@ -2093,6 +2129,695 @@ static int case_hold_toggle(void)
 #undef KEY
 #undef PADB
 #undef STEP
+}
+
+/* THE AIM CONTROLS (v0.6.1, INPUTTEST_CASE=aim-controls), its own process for
+ * the reason every other case here has one: the settings store is a once-only
+ * singleton and read_env runs once per process.
+ *
+ * WHAT IS UNDER TEST. Two halves of one rule - while the player is in sights,
+ * the keyboard controls that strafe and move back outside aim lean him and
+ * crouch him instead:
+ *
+ *   A / D  ->  the N64 d-pad left / right bits in the published button word,
+ *              which is what Rare's own rLeanLeft / rLeanRight are derived
+ *              from while aiming (bondview2.c:5624-5628). Asserted on the
+ *              BUTTON WORD, which is the whole of what this layer hands the
+ *              game, and the thing the .input recorder writes.
+ *   S      ->  an extra source of the CROUCH ACTION, so the release, the
+ *              HOLD / TOGGLE mode and the player's own CROUCH binding are the
+ *              action layer's and not a second mechanism (sl_action.h, THE
+ *              AIM ROW).
+ *
+ * THE LAUNCHER REMAP is asserted first and end to end, because a label change
+ * is not a remap: a bind. line in a scratch config is LOADED by the registry,
+ * then the remapped key is shown to drive the CROUCH action and the default
+ * key to do nothing, then a write through the registry's own setter - the call
+ * the launcher's BINDINGS page makes - is shown to reach the FILE and to
+ * survive a reload. The UI path is Launcher > BINDINGS > CROUCH; this asserts
+ * the model under it, which is the same model both in-game editors use.
+ *
+ * NEGATIVE CONTROLS, each of which fails on an implementation the review
+ * explicitly warned about:
+ *   - releasing S alone while still aiming must drop CROUCH. A raw aim +
+ *     C-down synthesis passes the press and fails this, because the cartridge
+ *     raises Bond from C-UP and not from the release of C-down.
+ *   - leaving aim with S held must drop CROUCH, for the same reason.
+ *   - no C BUTTON may ever be raised, which is what keeps the keyboard's
+ *     reachable code paths from growing.
+ *   - out of aim, A / S / D must publish their channels and NO button bit.
+ *   - a pad source bound by hand to MOVE BACK or STRAFE LEFT must do neither.
+ */
+static int case_aim_controls(void)
+{
+    static char env_cfg[600];
+    char path[512], t[32], text[8192];
+    const char *tmpdir = getenv("TEMP");
+    const char *scratch = getenv("INPUTTEST_SCRATCH");
+    int own_temp = 0;
+    FILE *f;
+    sl_bind_source s;
+    int from;
+    size_t n;
+#define CR  ((act_held >> ACT_CROUCH) & 1u)
+#define CRP (act_pulse[ACT_CROUCH])
+#define MB  ((act_held >> ACT_MOVE_B) & 1u)
+#define LEAN_L ((out_b & SL_BTN_DLEFT)  != 0)
+#define LEAN_R ((out_b & SL_BTN_DRIGHT) != 0)
+#define ANY_C  ((out_b & (SL_BTN_CLEFT | SL_BTN_CRIGHT)) != 0)
+#define KEY(sc, v) (stub_keys[sc] = (Uint8) (v))
+#define PADB(b, v) (stub_padb[b] = (Uint8) (v))
+#define STEP() do { act_clear(); poll(); } while (0)
+
+    /* THE SCRATCH CONFIG, per invocation and never shared. INPUTTEST_SCRATCH
+     * names a directory the wrapper created for THIS run, so every file the run
+     * writes stays under that run's own folder and is kept there as evidence.
+     * Without the variable the name carries the process id instead, so two
+     * concurrent runs still cannot collide. Either way the file must NOT
+     * already exist: a path that was there before this process started belongs
+     * to something else and is neither deleted nor overwritten, and the only
+     * file removed at the end is the one this invocation created, only in the
+     * fallback, where there is no run folder to leave it in. */
+    if (scratch != NULL && scratch[0] != '\0') {
+        snprintf(path, sizeof path, "%s\\aim-controls-config.ini", scratch);
+    } else {
+        if (tmpdir == NULL || tmpdir[0] == '\0') tmpdir = ".";
+        snprintf(path, sizeof path, "%s\\sl_inputtest_aimcontrols-%lu.ini",
+                 tmpdir, (unsigned long) _getpid());
+        own_temp = 1;
+    }
+    f = fopen(path, "r");
+    if (f != NULL) {
+        fclose(f);
+        fprintf(stderr, "inputtest: aim-controls: %s already exists; refusing to "
+                        "touch a file this run did not create\n", path);
+        return 2;
+    }
+    /* The config a player who remapped CROUCH in the launcher would have. V is
+     * chosen because it is bound to nothing by default, so the assertion that
+     * it drives CROUCH cannot pass for another reason. */
+    f = fopen(path, "w");
+    if (f == NULL) {
+        fprintf(stderr, "inputtest: aim-controls: cannot write %s\n", path);
+        return 2;
+    }
+    fputs("version=1\ncrouch_mode=0\nbind.crouch.kbm.1=key:V\n", f);
+    fclose(f);
+    snprintf(env_cfg, sizeof env_cfg, "SL_CONFIG=%s", path);
+    putenv(env_cfg);
+
+    printf("\n== THE AIM CONTROLS (v0.6.1): the launcher's CROUCH remap, then A / S / D while aiming ==\n");
+    sl_settings_init();
+    sl_bindings_reload();
+    ck(sl_settings_active(), "the scratch store is active", path);
+
+    sl_input_live_set_window((void *) &checks);
+    stub_win = (SDL_Window *) &checks;
+    sl_input_live_focus(1);
+    sl_input_live_click(SDL_BUTTON_LEFT, 1);
+    stub_menu = 0; stub_aim = 0; stub_style = 0; stub_scoped = 0; stub_in_tank = 0;
+    reset(); poll();
+    memset(stub_keys, 0, sizeof stub_keys);
+    STEP();
+
+    /* ---- the launcher's CROUCH remap, end to end ------------------------ */
+    printf("\n== Launcher > BINDINGS > CROUCH: the remap LOADS, DRIVES the action, and the default key does not ==\n");
+    ck(!strcmp(sl_bindings_source_token(sl_bindings_get(SL_ACT_CROUCH, SL_BIND_KBM, 0), t, 32), "key:V"),
+       "bind.crouch.kbm.1=key:V in the config -> the registry's slot is V", t);
+    ck(sl_bindings_is_default(SL_ACT_CROUCH, SL_BIND_KBM, 0) == 0
+       && !strcmp(sl_bindings_source_token(sl_bindings_default(SL_ACT_CROUCH, SL_BIND_KBM, 0), t, 32), "key:LCTRL"),
+       "the slot is not at its default, and the compiled default is still LCTRL", t);
+    KEY(SDL_SCANCODE_LCTRL, 1); STEP();
+    ck(CR == 0 && CRP == 0, "the DEFAULT key (Ctrl) after the remap -> no CROUCH", st());
+    KEY(SDL_SCANCODE_LCTRL, 0); STEP();
+    KEY(SDL_SCANCODE_V, 1); STEP();
+    ck(CR == 1 && CRP == 1, "the REMAPPED key (V) -> CROUCH held, one edge: the remap drives the game action", st());
+    STEP(); ck(CR == 1 && CRP == 0, "V held -> held, no edge", st());
+    KEY(SDL_SCANCODE_V, 0); STEP();
+    ck(CR == 0, "V released -> not held (HOLD mode)", st());
+    /* The launcher's own write path: sl_bindings_set, the call bind_slot makes
+     * in tools/windows/launcher/sightline_launcher.c. */
+    printf("\n== the launcher's own write path: sl_bindings_set -> the FILE -> a reload ==\n");
+    ck(sl_bindings_source_parse("key:B", &s) == 1, "key:B parses as a source", "");
+    ck(sl_bindings_set(SL_ACT_CROUCH, SL_BIND_KBM, 0, &s, &from) == 1 && from < 0,
+       "sl_bindings_set(CROUCH, kbm, 1, key:B) changed something and stole nothing", "");
+    n = 0; f = fopen(path, "r");
+    if (f) { n = fread(text, 1, sizeof text - 1, f); fclose(f); }
+    text[n] = '\0';
+    ck(strstr(text, "bind.crouch.kbm.1=key:B\n") != NULL,
+       "the config now holds bind.crouch.kbm.1=key:B (the write reached the file)", "");
+    ck(strstr(text, "key:V") == NULL, "and no longer holds key:V", "");
+    sl_bindings_reload(); STEP();
+    ck(!strcmp(sl_bindings_source_token(sl_bindings_get(SL_ACT_CROUCH, SL_BIND_KBM, 0), t, 32), "key:B"),
+       "after a reload (what a restart does) the slot is still B: the remap PERSISTS", t);
+    KEY(SDL_SCANCODE_V, 1); STEP();
+    ck(CR == 0, "V (the previous remap) -> nothing", st());
+    KEY(SDL_SCANCODE_V, 0); STEP();
+    KEY(SDL_SCANCODE_B, 1); STEP();
+    ck(CR == 1 && CRP == 1, "B -> CROUCH held after the reload", st());
+    KEY(SDL_SCANCODE_B, 0); STEP();
+    /* Back to the compiled default for the rest of the case, so every
+     * assertion below is made against the shipped table. */
+    sl_bindings_reset_defaults(); STEP();
+    ck(!strcmp(sl_bindings_source_token(sl_bindings_get(SL_ACT_CROUCH, SL_BIND_KBM, 0), t, 32), "key:LCTRL"),
+       "RESET DEFAULTS -> CROUCH is LCTRL again", t);
+
+    /* ---- out of aim: nothing changes ------------------------------------ */
+    printf("\n== OUT OF AIM: A / S / D are movement and NOTHING else ==\n");
+    KEY(SDL_SCANCODE_A, 1); STEP();
+    ck(ch_strafe == -70 && ch_walk == 0 && !LEAN_L && !LEAN_R && !ANY_C && CR == 0,
+       "A out of aim -> strafe -70, no button bit, no crouch", st());
+    KEY(SDL_SCANCODE_A, 0); KEY(SDL_SCANCODE_D, 1); STEP();
+    ck(ch_strafe == 70 && !LEAN_L && !LEAN_R && !ANY_C && CR == 0,
+       "D out of aim -> strafe +70, no button bit, no crouch", st());
+    KEY(SDL_SCANCODE_D, 0); KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(ch_walk == -70 && MB == 1 && CR == 0 && CRP == 0 && !LEAN_L && !LEAN_R,
+       "S out of aim -> walk -70, MOVE BACK held, NO crouch", st());
+    KEY(SDL_SCANCODE_S, 0); STEP();
+    KEY(SDL_SCANCODE_A, 1); KEY(SDL_SCANCODE_D, 1); STEP();
+    ck(ch_strafe == 0 && !LEAN_L && !LEAN_R, "A+D out of aim -> strafe 0, no bits", st());
+    KEY(SDL_SCANCODE_A, 0); KEY(SDL_SCANCODE_D, 0); STEP();
+
+    /* ---- the aim lean --------------------------------------------------- */
+    printf("\n== AIMING: A leans left, D leans right, and neither moves ==\n");
+    stub_aim = 1; STEP();
+    ck(!LEAN_L && !LEAN_R, "aiming with nothing held -> no lean", st());
+    KEY(SDL_SCANCODE_A, 1); STEP();
+    ck(LEAN_L && !LEAN_R && !ANY_C && ch_strafe == 0 && ch_walk == 0,
+       "aiming + A -> d-pad LEFT only, no C button, no strafe (aim withholds the channels)", st());
+    STEP(); ck(LEAN_L && !LEAN_R, "aiming + A held -> still leaning left (a level, not an edge)", st());
+    KEY(SDL_SCANCODE_A, 0); STEP();
+    ck(!LEAN_L && !LEAN_R, "A released while still aiming -> no lean", st());
+    KEY(SDL_SCANCODE_D, 1); STEP();
+    ck(LEAN_R && !LEAN_L && !ANY_C && ch_strafe == 0,
+       "aiming + D -> d-pad RIGHT only, no C button, no strafe", st());
+    KEY(SDL_SCANCODE_A, 1); STEP();
+    ck(LEAN_L && LEAN_R,
+       "aiming + A and D -> BOTH bits, so the game's own left-wins rule decides", st());
+    KEY(SDL_SCANCODE_D, 0); STEP();
+    ck(LEAN_L && !LEAN_R, "D released, A still held -> leaning left", st());
+    printf("\n== AIM TRANSITIONS with A held: nothing sticks ==\n");
+    stub_aim = 0; STEP();
+    ck(!LEAN_L && !LEAN_R && ch_strafe == -70,
+       "aim OFF with A still held -> no lean, and A is strafe again on the same poll", st());
+    stub_aim = 1; STEP();
+    ck(LEAN_L && ch_strafe == 0, "aim ON with A already held -> leaning left (a level needs no fresh press)", st());
+    stub_menu = H_MENU_WATCH; STEP();
+    ck(!LEAN_L && !LEAN_R, "the watch opens while aiming with A held -> no lean bit published", st());
+    stub_menu = H_MENU_FRONT; STEP();
+    ck(!LEAN_L && !LEAN_R, "the front end, likewise -> no lean bit", st());
+    stub_menu = 0; STEP();
+    ck(LEAN_L, "the menu closes with A still held -> leaning again", st());
+    sl_input_live_focus(0); memset(stub_keys, 0, sizeof stub_keys); STEP();
+    ck(!LEAN_L && !LEAN_R, "focus lost (SDL releases the keys) -> no lean bit", st());
+    sl_input_live_focus(1); sl_input_live_click(SDL_BUTTON_LEFT, 1); STEP();
+    ck(!LEAN_L && !LEAN_R, "focus regained with nothing held -> still no lean (there is no latch to stick)", st());
+    printf("\n== the aim lean follows the player's own STRAFE binding, and refuses in the tank ==\n");
+    ck(sl_bindings_source_parse("key:J", &s) == 1, "key:J parses", "");
+    (void) sl_bindings_set(SL_ACT_STRAFE_LEFT, SL_BIND_KBM, 0, &s, &from);
+    STEP();
+    KEY(SDL_SCANCODE_A, 1); STEP();
+    ck(!LEAN_L && ch_strafe == 0, "STRAFE LEFT remapped to J: aiming + A -> no lean (A is bound to nothing)", st());
+    KEY(SDL_SCANCODE_A, 0); KEY(SDL_SCANCODE_J, 1); STEP();
+    ck(LEAN_L && !LEAN_R, "aiming + J -> leaning left: the lean is the ACTION's, not the letter's", st());
+    stub_in_tank = 1; STEP();
+    ck(!LEAN_L && !LEAN_R,
+       "in the tank, aiming + J -> NO bit (there the pair turns the turret and no lean is consumed)", st());
+    stub_in_tank = 0; STEP();
+    ck(LEAN_L, "out of the tank again -> leaning left", st());
+    KEY(SDL_SCANCODE_J, 0); STEP();
+    sl_bindings_reset_defaults(); STEP();
+
+    /* ---- the aim crouch, HOLD ------------------------------------------- */
+    printf("\n== AIMING: S crouches, through the CROUCH ACTION (HOLD) ==\n");
+    ck(sl_settings_get(SL_SET_CROUCH_MODE) == SL_ACTION_MODE_HOLD, "CROUCH MODE is HOLD", "");
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 1 && CRP == 1 && MB == 1 && ch_walk == 0 && !LEAN_L && !LEAN_R,
+       "aiming + S -> CROUCH held with one edge, MOVE BACK still held, no walk, no lean", st());
+    STEP(); ck(CR == 1 && CRP == 0, "aiming + S held -> held, no second edge", st());
+    KEY(SDL_SCANCODE_S, 0); STEP();
+    ck(CR == 0 && CRP == 0,
+       "S RELEASED ALONE while still aiming -> CROUCH NOT held (a raw aim + C-down would stick here)", st());
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 1, "aiming + S again -> held", st());
+    stub_aim = 0; STEP();
+    ck(CR == 0 && ch_walk == -70,
+       "AIM RELEASED with S still held -> CROUCH NOT held, and S walks back on the same poll", st());
+    stub_aim = 1; STEP();
+    ck(CR == 1, "aim ON again with S still held -> crouching (HOLD follows the level, as Rare's crouchDown does)", st());
+    stub_menu = H_MENU_WATCH; STEP();
+    ck(act_on == 0, "the watch opens -> the actions are unpublished", st());
+    stub_menu = 0; KEY(SDL_SCANCODE_S, 0); STEP();
+    ck(CR == 0, "the watch closes and S is released -> not crouching", st());
+    printf("\n== the bound CROUCH control is UNTOUCHED and independent ==\n");
+    KEY(SDL_SCANCODE_LCTRL, 1); STEP();
+    ck(CR == 1 && CRP == 1, "aiming + the bound Ctrl -> CROUCH held", st());
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 1 && CRP == 0, "S pressed too -> still held, no new edge (one action, two sources)", st());
+    KEY(SDL_SCANCODE_S, 0); STEP();
+    ck(CR == 1, "S released, Ctrl still held -> STILL crouching: S never replaced the bound control", st());
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    KEY(SDL_SCANCODE_LCTRL, 0); STEP();
+    ck(CR == 1, "Ctrl released, S still held while aiming -> still crouching", st());
+    KEY(SDL_SCANCODE_S, 0); STEP();
+    ck(CR == 0, "both released -> not crouching", st());
+    stub_aim = 0; STEP();
+    KEY(SDL_SCANCODE_LCTRL, 1); STEP();
+    ck(CR == 1, "OUT of aim the bound Ctrl still crouches, exactly as before", st());
+    KEY(SDL_SCANCODE_LCTRL, 0); STEP();
+    printf("\n== the aim crouch follows the player's own MOVE BACK binding ==\n");
+    ck(sl_bindings_source_parse("key:K", &s) == 1, "key:K parses", "");
+    (void) sl_bindings_set(SL_ACT_MOVE_BACK, SL_BIND_KBM, 0, &s, &from);
+    stub_aim = 1; STEP();
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 0, "MOVE BACK remapped to K: aiming + S -> no crouch", st());
+    KEY(SDL_SCANCODE_S, 0); KEY(SDL_SCANCODE_K, 1); STEP();
+    ck(CR == 1 && MB == 1, "aiming + K -> crouching: the aim row is the ACTION's", st());
+    KEY(SDL_SCANCODE_K, 0); STEP();
+    sl_bindings_reset_defaults(); STEP();
+
+    /* ---- the aim crouch, TOGGLE ----------------------------------------- */
+    printf("\n== AIMING: S under CROUCH MODE = TOGGLE behaves as the bound control does ==\n");
+    sl_settings_set(SL_SET_CROUCH_MODE, SL_ACTION_MODE_TOGGLE); STEP();
+    ck(CR == 0 && sl_action_latched(SL_ACT_CROUCH) == 0, "TOGGLE set -> OFF", st());
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 1 && sl_action_latched(SL_ACT_CROUCH) == 1, "aiming, S press -> ON (latched), as Ctrl would", st());
+    KEY(SDL_SCANCODE_S, 0); STEP();
+    ck(CR == 1, "S released -> still ON: release never toggles, as for the bound control", st());
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 0 && sl_action_latched(SL_ACT_CROUCH) == 0, "second S press -> OFF", st());
+    KEY(SDL_SCANCODE_S, 0); STEP();
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 1, "S press -> ON", st());
+    KEY(SDL_SCANCODE_LCTRL, 1); STEP();
+    ck(CR == 1 && CRP == 0 && sl_action_latched(SL_ACT_CROUCH) == 1,
+       "Ctrl pressed while S is still held -> no new edge, no flip (one action, one level)", st());
+    KEY(SDL_SCANCODE_LCTRL, 0); KEY(SDL_SCANCODE_S, 0); STEP();
+    ck(CR == 1, "both released -> still ON", st());
+    KEY(SDL_SCANCODE_LCTRL, 1); STEP();
+    ck(CR == 0 && sl_action_latched(SL_ACT_CROUCH) == 0,
+       "the bound Ctrl pressed afresh -> OFF: ONE latch, flipped by either source", st());
+    KEY(SDL_SCANCODE_LCTRL, 0); STEP();
+    printf("\n== TOGGLE, aim entered with S ALREADY held: no fresh press, so no flip ==\n");
+    stub_aim = 0; STEP();
+    ck(CR == 0 && sl_action_latched(SL_ACT_CROUCH) == 0, "out of aim, nothing held -> OFF", st());
+    KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 0 && ch_walk == -70, "out of aim, S held -> walking back, not crouching", st());
+    stub_aim = 1; STEP();
+    ck(CR == 0 && sl_action_latched(SL_ACT_CROUCH) == 0,
+       "aim ON with S already held -> NO flip (TOGGLE wants a release and a fresh press)", st());
+    STEP(); ck(CR == 0, "S still held -> still OFF", st());
+    KEY(SDL_SCANCODE_S, 0); STEP(); KEY(SDL_SCANCODE_S, 1); STEP();
+    ck(CR == 1, "released and pressed afresh while aiming -> ON", st());
+    KEY(SDL_SCANCODE_S, 0); STEP();
+    printf("\n== TOGGLE: a latch set while aiming is NOT dropped by leaving aim (it is the action's) ==\n");
+    ck(CR == 1, "latched ON", st());
+    stub_aim = 0; STEP();
+    ck(CR == 1 && sl_action_latched(SL_ACT_CROUCH) == 1,
+       "aim OFF -> the latch stands, exactly as a latch set by the bound control does", st());
+    KEY(SDL_SCANCODE_LCTRL, 1); STEP(); KEY(SDL_SCANCODE_LCTRL, 0); STEP();
+    ck(CR == 0, "the bound control clears it out of aim", st());
+    sl_action_latch_reset();
+    sl_settings_set(SL_SET_CROUCH_MODE, SL_ACTION_MODE_HOLD); STEP();
+
+    /* ---- the controller ------------------------------------------------- */
+    printf("\n== THE CONTROLLER is untouched: no preset binds the movement rows, and a hand-bound pad source raises neither ==\n");
+    pad_attach(SDL_CONTROLLER_TYPE_XBOXONE);
+    stub_aim = 1; STEP();
+    {
+        int a, sl, bound = 0;
+        for (a = 0; a < SL_ACT_COUNT; a++) {
+            if (a != SL_ACT_MOVE_FORWARD && a != SL_ACT_MOVE_BACK
+                && a != SL_ACT_STRAFE_LEFT && a != SL_ACT_STRAFE_RIGHT)
+                continue;
+            for (sl = 0; sl < SL_BIND_SLOTS; sl++)
+                if (sl_bindings_get(a, SL_BIND_PAD, sl)->kind != SL_SRC_NONE)
+                    bound++;
+        }
+        ck(bound == 0, "the shipped PAD table binds NO movement row, so no controller can reach the aim rows by default", st());
+    }
+    {
+        int b, leaked = 0;
+        for (b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) {
+            memset(stub_padb, 0, sizeof stub_padb);
+            stub_padb[b] = 1;
+            STEP();
+            if (LEAN_L || LEAN_R || ANY_C) leaked = b + 1;
+        }
+        memset(stub_padb, 0, sizeof stub_padb); STEP();
+        ck(leaked == 0, "aiming, every pad button in turn -> no lean bit and no C button from the keyboard path", st());
+    }
+    ck(sl_bindings_source_parse("pad:Y", &s) == 1, "pad:Y parses", "");
+    (void) sl_bindings_set(SL_ACT_MOVE_BACK, SL_BIND_PAD, 0, &s, &from);
+    STEP();
+    PADB(SDL_CONTROLLER_BUTTON_Y, 1); STEP();
+    ck(MB == 1 && CR == 0,
+       "pad Y bound by hand to MOVE BACK, aiming -> MOVE BACK held but NO crouch: the aim row reads keyboard levels only", st());
+    PADB(SDL_CONTROLLER_BUTTON_Y, 0); STEP();
+    ck(sl_bindings_source_parse("pad:DPAD_LEFT", &s) == 1, "pad:DPAD_LEFT parses", "");
+    (void) sl_bindings_set(SL_ACT_STRAFE_LEFT, SL_BIND_PAD, 0, &s, &from);
+    STEP();
+    PADB(SDL_CONTROLLER_BUTTON_DPAD_LEFT, 1); STEP();
+    ck(!LEAN_L && !LEAN_R,
+       "pad d-pad left bound by hand to STRAFE LEFT, aiming -> no lean bit emitted by this layer", st());
+    PADB(SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0); STEP();
+    sl_bindings_reset_defaults(); STEP();
+
+    /* ---- the keyboard's own arrow keys, unchanged ----------------------- */
+    printf("\n== the ARROW keys still carry the d-pad, aiming or not (this change added no new reachability) ==\n");
+    stub_aim = 0; KEY(SDL_SCANCODE_LEFT, 1); STEP();
+    ck(LEAN_L && !ANY_C, "Left arrow out of aim -> d-pad LEFT, as before", st());
+    stub_aim = 1; STEP();
+    ck(LEAN_L && !ANY_C, "Left arrow while aiming -> d-pad LEFT, as before", st());
+    KEY(SDL_SCANCODE_LEFT, 0); STEP();
+    ck(!LEAN_L, "Left arrow released -> gone", st());
+
+    /* Only the fallback file is removed, and only because this invocation
+     * created it (its prior absence was asserted above). A config under
+     * INPUTTEST_SCRATCH is left in the run folder as evidence. */
+    if (own_temp) remove(path);
+    printf("\nscratch config: %s\n", path);
+    printf("\n%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+#undef CR
+#undef CRP
+#undef MB
+#undef LEAN_L
+#undef LEAN_R
+#undef ANY_C
+#undef KEY
+#undef PADB
+#undef STEP
+}
+
+/* SPRINT ACROSS A DIRECTION CHANGE (#42, INPUTTEST_CASE=sprint-transition).
+ *
+ * The property under test is "no faster, and never back to normal speed while
+ * Shift is held". That is a statement about EVERY TICK OF A TRANSITION, not
+ * about a static key combination, and it is the one shape the HOLD identity
+ * table above never drives: there Shift is pressed and released around a
+ * fixed set of keys, whereas the reported symptom is Shift held CONTINUOUSLY
+ * while a second direction key is added and taken away again.
+ *
+ * MEASURED here, from production objects: the real translation layer
+ * (src/platform/sl_input.c, sl_action.c, sl_bindings.c, sl_settings.c)
+ * publishes, once per poll, the four movement channels and the SPRINT action
+ * level. Those two ARE the input half of the movement seam in
+ * bondviewProcessInput, so an intermittent sprint would have to show up as a
+ * transient in one of them - a dropped SPRINT level, a dropped publish, or a
+ * channel that is briefly something other than the square's +/-70.
+ *
+ * DERIVED, and labelled as such wherever it is used: seam_speed below is a
+ * MODEL of the seam's cap rule, not the seam. The rule sits inside
+ * bondviewProcessInput, which needs the whole game and cannot be linked into
+ * this harness, so the model restates it. tools/windows/inputtest.ps1 pins the
+ * production rule's expressions against this model before building, so the two
+ * cannot drift apart silently. What the model buys is the ability to say what
+ * the measured per-tick channels MEAN for speed, at several points of Rare's
+ * run-up, without a windowed play-through.
+ *
+ * THE RUN-UP is the boost parameter, not a wall-clock ramp: speedboost is the
+ * cartridge's own forward run-up, and the cap uses THIS tick's value, so the
+ * three boosts below are the start of the run-up, a mid point, and the stable
+ * top speed. The property has to hold at each of them separately.
+ *
+ * WHAT THIS CASE CANNOT SETTLE, stated so no reader mistakes its scope: it is
+ * NOT a displacement measurement. Nothing here samples Bond's position, so a
+ * hitch that lives below the two scalars - the head animation's root motion,
+ * the collision step, a frame-pacing effect - would pass every check in it.
+ * Sampling displacement needs the game, and the game needs BOTH live keyboard
+ * channels and an active settings store. Until the action sidecar existed a
+ * recorded replay supplied neither for sprint: the movement sidecar restored
+ * the four channels, but the ACTION held mask that carries SPRINT had no
+ * recorder, so no recording could replay a held Shift. That is what the
+ * SL_ACT sidecar in sl_ultra_shim.c is for; displacement is measured there,
+ * not here. This case remains the input-continuity witness and is deliberately
+ * kept to its own scope. */
+#define SEAM_Q 1.08f        /* SL_SPRINT_Q, bondview2.c */
+
+/* The seam's world magnitude in forward units, and whether it scaled.
+ * Mirrors, in order: the two per-axis clamps, `speedforwards *= 1.08f`,
+ * `speedforwards *= speedboost`, then the sl_req / sl_cap / sl_r block. */
+static float seam_speed(int walk, int strafe, float boost, int held, int live,
+                        int *applied)
+{
+    float f = (float) walk / 70.0f;
+    float s = (float) strafe / 70.0f;
+    float fmax, req, cap;
+
+    if (f >  1.0f) f =  1.0f;
+    if (f < -1.0f) f = -1.0f;
+    if (s >  1.0f) s =  1.0f;
+    if (s < -1.0f) s = -1.0f;
+    f *= 1.08f;
+    f *= boost;
+
+    if (applied) *applied = 0;
+    fmax = 1.08f * boost;
+    req  = sqrtf(f * f + (s * SEAM_Q) * (s * SEAM_Q));
+    cap  = sqrtf(fmax * fmax + SEAM_Q * SEAM_Q);
+    if (held && live && req > 0.0f && req < cap) {
+        float r = cap / req;
+        f *= r;
+        s *= r;
+        if (applied) *applied = 1;
+    }
+    return sqrtf(f * f + (s * SEAM_Q) * (s * SEAM_Q));
+}
+
+static int case_sprint_transition(void)
+{
+    static char env_cfg[600];
+    char path[512];
+    const char *tmpdir = getenv("TEMP");
+    FILE *f;
+    const float boosts[3] = { 1.00f, 1.10f, 1.25f };
+    float cap[3], plain[3];
+    int b, tick = 0, held_ticks = 0, drops = 0, excess = 0, pulses = 0;
+    const char *seq = "";
+#define SP  ((act_held >> ACT_SPRINT) & 1u)
+#define SPP (act_pulse[ACT_SPRINT])
+#define KEY(sc, v) (stub_keys[sc] = (Uint8) (v))
+
+    if (tmpdir == NULL || tmpdir[0] == '\0') tmpdir = ".";
+    snprintf(path, sizeof path, "%s\\sl_inputtest_sprinttrans.ini", tmpdir);
+    remove(path);
+    f = fopen(path, "w");
+    if (f) {
+        fputs("version=1\nsprint_enabled=1\n", f);
+        fclose(f);
+    }
+    snprintf(env_cfg, sizeof env_cfg, "SL_CONFIG=%s", path);
+    putenv(env_cfg);
+
+    printf("\n== SPRINT ACROSS A DIRECTION CHANGE (#42): Shift held throughout\n"
+           "   channels and the SPRINT level are MEASURED; speed is DERIVED from the\n"
+           "   seam model and is not a displacement measurement ==\n");
+    sl_settings_init();
+    sl_bindings_reload();
+    ck(sl_settings_active() && sl_settings_get(SL_SET_SPRINT_ENABLED) == 1
+       && sl_settings_get(SL_SET_SPRINT_MODE) == SL_ACTION_MODE_HOLD,
+       "the store is active with Sprint ON in HOLD mode", path);
+
+    for (b = 0; b < 3; b++) {
+        cap[b]   = sqrtf(1.08f * boosts[b] * 1.08f * boosts[b] + SEAM_Q * SEAM_Q);
+        plain[b] = seam_speed(70, 0, boosts[b], 0, 1, NULL);
+        /* The assertion below is only worth something if the two differ. */
+        ck(plain[b] < cap[b] - 0.01f,
+           "DERIVED: the un-sprinted straight speed is below the cap (so the check can fail)",
+           st());
+    }
+
+    sl_input_live_set_window((void *) &checks);
+    stub_win = (SDL_Window *) &checks;
+    sl_input_live_focus(1);
+    sl_input_live_click(SDL_BUTTON_LEFT, 1);
+    stub_menu = 0; stub_aim = 0; stub_style = 0; stub_scoped = 0;
+    reset(); poll();
+    memset(stub_keys, 0, sizeof stub_keys);
+    act_clear(); poll();
+
+    printf("  seq tick keys           on SP SPP walk strafe   "
+           "derived@1.00 derived@1.10 derived@1.25\n");
+
+/* One poll, one printed row, and the property checked on every boost. A tick
+ * inside a Shift-held span must sit exactly on that boost's cap: below it is
+ * the reported "back to normal speed", above it is a speed increase nobody
+ * asked for. */
+#define TICK(label, in_span)                                                  \
+    do {                                                                      \
+        int bb, ap;                                                           \
+        float sp[3];                                                          \
+        act_clear(); poll(); tick++;                                          \
+        for (bb = 0; bb < 3; bb++)                                            \
+            sp[bb] = seam_speed(ch_walk, ch_strafe, boosts[bb], (int) SP,     \
+                                ch_on, &ap);                                  \
+        printf("  %-3s %4d %-14s %2d %2d %3d %4d %6d   %10.4f %10.4f %10.4f\n",\
+               seq, tick, (label), ch_on, (int) SP, SPP, ch_walk, ch_strafe,  \
+               sp[0], sp[1], sp[2]);                                          \
+        if (in_span) {                                                        \
+            held_ticks++;                                                     \
+            if (SP != 1u || ch_on != 1) drops++;                              \
+            if (SPP) pulses++;                                                \
+            for (bb = 0; bb < 3; bb++) {                                      \
+                if (sp[bb] < cap[bb] - 0.0005f) drops++;                      \
+                if (sp[bb] > cap[bb] + 0.0005f) excess++;                     \
+            }                                                                 \
+        }                                                                     \
+    } while (0)
+
+    /* ---- sequence 1: W+Shift -> W+D+Shift -> W+Shift -------------------- */
+    seq = "1";
+    KEY(SDL_SCANCODE_W, 1);        TICK("W", 0);
+    ck(SP == 0u && ch_walk == 70 && ch_strafe == 0, "1: W alone -> no sprint", st());
+    KEY(SDL_SCANCODE_LSHIFT, 1);   TICK("W+Shift", 0);
+    ck(SP == 1u && SPP == 1, "1: Shift down -> SPRINT held, one edge", st());
+    TICK("W+Shift", 1);
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_D, 1);        TICK("W+D+Shift", 1);   /* the transition */
+    TICK("W+D+Shift", 1);
+    TICK("W+D+Shift", 1);
+    KEY(SDL_SCANCODE_D, 0);        TICK("W+Shift", 1);     /* and back */
+    TICK("W+Shift", 1);
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_LSHIFT, 0);   TICK("W", 0);
+    ck(SP == 0u && ch_walk == 70, "1: Shift up -> SPRINT released, W still walking", st());
+    KEY(SDL_SCANCODE_W, 0);        TICK("-", 0);
+
+    /* ---- sequence 2: the same with A ------------------------------------ */
+    seq = "2";
+    KEY(SDL_SCANCODE_W, 1); KEY(SDL_SCANCODE_LSHIFT, 1); TICK("W+Shift", 0);
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_A, 1);        TICK("W+A+Shift", 1);
+    TICK("W+A+Shift", 1);
+    TICK("W+A+Shift", 1);
+    KEY(SDL_SCANCODE_A, 0);        TICK("W+Shift", 1);
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_LSHIFT, 0); KEY(SDL_SCANCODE_W, 0); TICK("-", 0);
+
+    /* ---- sequence 3: a diagonal start, then straight -------------------- */
+    seq = "3";
+    KEY(SDL_SCANCODE_W, 1); KEY(SDL_SCANCODE_D, 1); KEY(SDL_SCANCODE_LSHIFT, 1);
+    TICK("W+D+Shift", 0);
+    ck(SP == 1u && ch_walk == 70 && ch_strafe == 70,
+       "3: a diagonal start with Shift -> SPRINT held, 70/70", st());
+    TICK("W+D+Shift", 1);
+    TICK("W+D+Shift", 1);
+    KEY(SDL_SCANCODE_D, 0);        TICK("W+Shift", 1);
+    TICK("W+Shift", 1);
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_W, 0);        TICK("Shift only", 0);
+    ck(ch_walk == 0 && ch_strafe == 0,
+       "3: keys up with Shift still down -> no motion, and sprint cannot create any", st());
+    KEY(SDL_SCANCODE_LSHIFT, 0);   TICK("-", 0);
+
+    /* ---- sequence 4: forward -> PURE SIDEWAYS -> forward ----------------
+     * The one transition family where the cap itself moves while Shift stays
+     * down, and it is the cartridge's rule rather than the seam's: the
+     * forward run-up accumulates only while analogWalk > 60 and is RESET to 0
+     * otherwise (bondview2.c, the speedmaxtime60 branch beside the
+     * analogWalk / 70 read), so stepping off forward input lets speedboost
+     * fall back towards 1 and the cap falls with it - from 1.7288 to 1.5274
+     * in the figures printed above. The seam still scales to whatever cap
+     * holds on the tick, which is what is asserted here; the cap's own
+     * movement is Rare's forward acceleration and is not a sprint defect.
+     * What IS asserted about the channels is that a pure strafe is a clean
+     * 0 / +/-70 with SPRINT still held - no flicker at either boundary. */
+    seq = "4";
+    printf("  note: the three derived columns hold boost FIXED, so rows with\n"
+           "        walk 0 below show what the cap would be IF the run-up still\n"
+           "        held - in the game stepping off forward input resets it, and\n"
+           "        the 1.25 column would fall to the 1.00 one.\n");
+    KEY(SDL_SCANCODE_W, 1); KEY(SDL_SCANCODE_LSHIFT, 1); TICK("W+Shift", 0);
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_W, 0); KEY(SDL_SCANCODE_D, 1); TICK("D+Shift", 1);
+    ck(SP == 1u && ch_walk == 0 && ch_strafe == 70,
+       "4: pure sideways with Shift -> SPRINT still held, walk 0 strafe 70", st());
+    TICK("D+Shift", 1);
+    TICK("D+Shift", 1);
+    KEY(SDL_SCANCODE_W, 1); KEY(SDL_SCANCODE_D, 0); TICK("W+Shift", 1);
+    ck(SP == 1u && ch_walk == 70 && ch_strafe == 0,
+       "4: back to forward with Shift -> SPRINT still held, walk 70 strafe 0", st());
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_LSHIFT, 0); KEY(SDL_SCANCODE_W, 0); TICK("-", 0);
+
+    /* ---- sequence 5: SPRINT ACROSS AN AIM TRANSITION (v0.6.1) -----------
+     *
+     * The aim controls - A and D leaning, S crouching while in sights - must
+     * not touch this property, and two things are asserted here rather than
+     * reasoned about:
+     *
+     *   ACROSS THE TRANSITION. With Shift held throughout, entering aim and
+     *   leaving it again must leave the SPRINT level up with no fresh edge,
+     *   and the channels must be back on the square the moment aim ends - so
+     *   the off-aim diagonal transition that follows is the same continuous
+     *   span it would be with no aim in the middle.
+     *
+     *   WHILE AIMING the four channels are WITHHELD by the production mapping
+     *   ("aim mode owns walking", src/platform/sl_input.c:3061-3062), which is
+     *   pre-existing and is exactly why the aim controls cannot feed the
+     *   sprint direction rule: that rule reads walk and strafe, and while
+     *   aiming both are 0 whatever A, S and D do. Aim ticks are therefore not
+     *   counted as held-span ticks - there is no motion for the cap property
+     *   to hold continuous - and are asserted directly instead. */
+    seq = "5";
+    KEY(SDL_SCANCODE_W, 1); KEY(SDL_SCANCODE_LSHIFT, 1); TICK("W+Shift", 0);
+    TICK("W+Shift", 1);
+    ck(SP == 1u && ch_walk == 70 && ch_strafe == 0,
+       "5: sprinting straight forward before the aim", st());
+    stub_aim = 1;                  TICK("aim W+Shift", 0);
+    ck(SP == 1u && SPP == 0 && ch_on == 1 && ch_walk == 0 && ch_strafe == 0,
+       "5: aim ON with Shift held -> SPRINT still held, no fresh edge, channels withheld", st());
+    KEY(SDL_SCANCODE_A, 1);        TICK("aim W+A+Shift", 0);
+    ck(SP == 1u && ch_walk == 0 && ch_strafe == 0,
+       "5: the aim LEAN key cannot feed the sprint direction rule: walk and strafe are still 0", st());
+    ck(seam_speed(ch_walk, ch_strafe, boosts[2], (int) SP, ch_on, NULL) == 0.0f,
+       "5: DERIVED: with no direction published the seam has nothing to scale", st());
+    KEY(SDL_SCANCODE_S, 1);        TICK("aim W+A+S+Shift", 0);
+    ck(SP == 1u && ch_walk == 0 && ch_strafe == 0,
+       "5: the aim CROUCH key cannot feed it either", st());
+    KEY(SDL_SCANCODE_A, 0); KEY(SDL_SCANCODE_S, 0);
+    stub_aim = 0;                  TICK("W+Shift", 1);
+    ck(SP == 1u && SPP == 0 && ch_walk == 70 && ch_strafe == 0,
+       "5: aim OFF -> the channels are back on the square the same poll, and no SPRINT edge", st());
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_D, 1);        TICK("W+D+Shift", 1);   /* the diagonal, after the aim */
+    TICK("W+D+Shift", 1);
+    TICK("W+D+Shift", 1);
+    KEY(SDL_SCANCODE_D, 0);        TICK("W+Shift", 1);
+    TICK("W+Shift", 1);
+    KEY(SDL_SCANCODE_LSHIFT, 0); KEY(SDL_SCANCODE_W, 0); TICK("-", 0);
+
+    /* ---- the verdict over every span tick ------------------------------- */
+    ck(held_ticks >= 18, "MEASURED: every sequence contributed held-span ticks", st());
+    ck(drops == 0, "DERIVED: no tick of any transition fell below its boost's cap", st());
+    ck(excess == 0, "DERIVED: no tick of any transition exceeded its boost's cap", st());
+    ck(pulses == 0, "MEASURED: no spurious SPRINT edge inside a held span", st());
+
+    /* ---- positive control: the same assertion must fail when it should --- */
+    printf("\n== DERIVED control: a withheld publish is a real drop, and is seen as one ==\n");
+    KEY(SDL_SCANCODE_W, 1); KEY(SDL_SCANCODE_LSHIFT, 1);
+    seq = "c"; TICK("W+Shift", 0);
+    {
+        int ap, before = drops;
+        float sp = seam_speed(ch_walk, ch_strafe, boosts[0], (int) SP, ch_on, &ap);
+        ck(ap == 1 && sp > cap[0] - 0.0005f, "DERIVED control: a live tick is at the cap and scaled", st());
+        stub_menu = 1; act_clear(); poll();
+        sp = seam_speed(ch_walk, ch_strafe, boosts[0], (int) SP, ch_on, &ap);
+        ck(ch_on == 0 && ap == 0 && sp < cap[0] - 0.01f,
+           "DERIVED control: with the publish withheld the same arithmetic drops below the cap", st());
+        drops = before;
+        stub_menu = 0;
+    }
+    KEY(SDL_SCANCODE_LSHIFT, 0); KEY(SDL_SCANCODE_W, 0); act_clear(); poll();
+
+    remove(path);
+    printf("\n%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+#undef TICK
+#undef SP
+#undef SPP
+#undef KEY
 }
 
 /* --------------------------------------------------------------------------
@@ -3767,6 +4492,17 @@ int main(void)
         return case_hold_toggle();
     if (one_case != NULL && strcmp(one_case, "pad-wheel") == 0)
         return case_pad_wheel();
+    if (one_case != NULL && strcmp(one_case, "sprint-transition") == 0)
+        return case_sprint_transition();
+    if (one_case != NULL && strcmp(one_case, "aim-controls") == 0)
+        return case_aim_controls();
+    /* An INPUTTEST_CASE this build does not know is a RUNNER ERROR, not a
+     * pass: a renamed case would otherwise run the main suite under the
+     * runner's name and report 0. */
+    if (one_case != NULL && one_case[0] != '\0') {
+        fprintf(stderr, "inputtest: unknown INPUTTEST_CASE '%s'\n", one_case);
+        return 2;
+    }
 
     /* set_grab only calls SDL_SetWindowMouseGrab when it has a window, exactly as
      * the SDL backend hands one over at init. A dummy non-NULL pointer is
@@ -3853,7 +4589,11 @@ int main(void)
     press(SDL_SCANCODE_R, 0, 0);
     ck(out_b == 0, "R -> no N64 button (it is the RELOAD action)", st());
     press(SDL_SCANCODE_SPACE, 0, 0);
-    ck(out_b == SL_BTN_B, "Space -> N64 B (use / reload)", st());
+    ck(out_b == 0 && (act_held & (1u << ACT_CROUCH)),
+       "Space in play -> CROUCH, not N64 B", st());
+    press(SDL_SCANCODE_SPACE, 1, 0);
+    ck((out_b & SL_BTN_B) != 0 && act_on == 0,
+       "Space in menu -> N64 B (back), no published CROUCH", st());
     press(SDL_SCANCODE_RETURN, 0, 0);
     ck(out_b == SL_BTN_A, "Enter in play -> A, never START", st());
     ck((out_b & SL_BTN_START) == 0, "Enter does NOT open the watch", st());

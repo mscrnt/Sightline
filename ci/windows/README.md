@@ -63,10 +63,15 @@ or regression corpus is absent from its runner.
 The workflow becomes active after this branch is pushed and merged into the
 branch used for development. A push to that branch then starts it. A manual
 run can select an exact commit. The job checks the checkout SHA, runs the
-full 51-case native gate (including isolated game processes, parity,
-rendering, memory growth, and layering), the 21-stage private native corpus,
-and package/installer checks. The native report is under the job checkout's
-`build\diag\win64-headless-*\report.json`; the job fails if any case fails.
+full native gate (every case in `tools/windows/verify-win64-headless.ps1`,
+including isolated game processes, parity, rendering, memory growth, the
+held-action sidecar verifier, the recorded movement measurement, and
+layering), the 21-stage private native corpus, and package/installer checks.
+The case count is whatever that gate's own run reports and is deliberately not
+restated here, because new cases are meant to be picked up over time. The
+native report is under the job checkout's
+`build\diag\win64-headless-*\report.json`; it carries the case count, and the
+job fails if any case fails.
 Do not publish ROM-derived diagnostics as CI artifacts.
 
 `ci/windows/cases/*.ps1` are sorted and run automatically. Add a self-contained
@@ -75,7 +80,36 @@ all `tools/windows/test-*.ps1` and `test-*.py` files by the gate that runs
 them or by an explicit separate-release-check reason. The inventory checker
 fails on an unclassified or stale file. A new `tools/windows/test-*` file
 therefore cannot silently disappear from the test plan. Keep exceptions short
-and specific; they are unresolved release work, not passes. The Linux Python
+and specific; they are unresolved release work, not passes.
+
+The file sweep can only see files named `test-*`, so the inventory's
+`gate_tools` block does a different job from the sections above it. Those
+sections exist for DISCOVERY: the checker sweeps `tools\windows` for `test-*`
+files and every one it finds must be classified in one of them, so a new test
+cannot be added without a gate. `gate_tools` exists for ROLE: it declares
+whether a tool the gate runs returns a verdict or records a measurement, and it
+verifies that declaration against the gate. Three tools are declared there -
+`verify-action-sidecar.py`, `measure-move-routes.py` and
+`test-sprint-continuity.py`. The first two are not named `test-*`, so the sweep
+cannot see them at all and `gate_tools` is their only record.
+`test-sprint-continuity.py` is: the sweep sees it, the `python` section handles
+its discovery and parent, and `gate_tools` additionally records that it is the
+speed verdict. Each entry declares its parent gate, its profile, its kind and a
+note, and the checker holds the declaration to the gate: the parent must exist
+and really invoke the tool.
+`kind` separates the two things such a case can be. `verify-action-sidecar.py`
+and `test-sprint-continuity.py` are `verifier`s - every check passes or the
+gate fails. `measure-move-routes.py` is a `measurement`: it replays a paired
+route and writes per-tick displacement, holds no threshold, and its exit status
+reports only that no measurement could be produced (truncation, a clock that
+does not fit, a broken pairing, or geometry inside a comparison window). The
+checker requires its parent to say so in its own output. Read its figures; do
+not read its exit code as a verdict on how fast the player moves - the speed
+verdict is `test-sprint-continuity.py`, which does hold thresholds, takes every
+one of them from the base-source binary or from its own controls, and asserts
+on measured body displacement rather than on how the correction works. That
+distinction is the reason `gate_tools` is machine-checked: the two sit one case
+apart in the same gate report. The Linux Python
 harness and layering workflows also run on pushes through their own workflow
 files.
 

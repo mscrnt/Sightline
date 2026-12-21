@@ -9238,6 +9238,27 @@ Gfx * constructor_menu19_spectrum(Gfx * DL)
 
 void frontChangeMenu(MENU menu, s32 reload)
 {
+#ifndef __sgi
+    /* NATIVE: THE MENU TRANSITION BOUNDARY, and the one flush point for a
+     * volume the player set by dragging a bar.
+     *
+     * Every way out of a front-end page files its change here - BACK, the
+     * PREVIOUS tab, a sub-screen, the stage launch - and this runs strictly
+     * before the next menu_init, so a value still pending when the page is
+     * left reaches the save file before anything reads that file back (the
+     * stage load, or the entry re-apply in menu_init). Without it a drag
+     * released by leaving the page would be lost, and the stage would load the
+     * level the file still held.
+     *
+     * Nothing happens with nothing pending, and nothing happens with no save
+     * file selected: the flush is idempotent and guarded at its own end
+     * (sl_front_options.c set_audio_commit), which is why a transition that has
+     * nothing to do with a volume can call it unconditionally. */
+    {
+        extern void sl_front_audio_flush(void);
+        sl_front_audio_flush();
+    }
+#endif
     if ((menu == MENU_RUN_STAGE) || (menu == MENU_SPECTRUM_EMU))
     {
         is_emulating_spectrum = TRUE;
@@ -9397,6 +9418,33 @@ void menu_init(void)
             case MENU_SL_BINDINGS:            { extern void sl_init_menu_bindings(void); sl_init_menu_bindings(); } break;
 #endif
         }
+#ifndef __sgi
+        /* NATIVE: the SELECTED SAVE FILE's music and effects levels, applied
+         * after every menu init. A menu change is the one lifecycle point that
+         * covers all three ways into a front-end menu - the first entry, the
+         * return from a mission and any re-entry - so the levels the player
+         * saved are what the menus play without opening a settings page.
+         *
+         * It follows the init deliberately: two of the inits above force both
+         * volumes to full on entry from a mission
+         * (init_menu0E_mpoptions / init_menu0C_missionfailed,
+         * sndApplyVolumeAllSfxSlot(0x7fff) and musicTrack1ApplySeqpVol(0x7fff)),
+         * and in the cartridge build that force is the end of it. Nothing is
+         * applied when no save file is selected, and nothing is ever written
+         * here - a level is persisted only by an edit the player makes.
+         *
+         * Not on the stage launch: from MENU_RUN_STAGE the stage's own load
+         * (fileLoadSaveSettingsForSelectedFolder) owns these values.
+         *
+         * A value left pending by a drag has already been written by then:
+         * frontChangeMenu is the transition boundary and flushes there, before
+         * any menu init. */
+        if (current_menu != MENU_RUN_STAGE)
+        {
+            extern void sl_front_audio_restore(void);
+            sl_front_audio_restore();
+        }
+#endif
     }
 
     switch(current_menu) {

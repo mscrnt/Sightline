@@ -158,7 +158,13 @@ static const struct sl_setting_row s_rows[SL_SET_COUNT] = {
     { "wheel_slot_1",      0, 0, 255 },
     { "wheel_slot_2",      0, 0, 255 },
     { "wheel_slot_3",      0, 0, 255 },
-    { "wheel_slot_4",      0, 0, 255 }
+    { "wheel_slot_4",      0, 0, 255 },
+    /* MASTER VOLUME: the host output gain as a percent, 100 = today's output
+     * sample for sample. Applied to the finished PCM at the last seam before
+     * the device (sl_audio.c), never to the simulation. No version bump: an
+     * older file lacks the key and reads 100, so an existing player hears no
+     * change. sl_settings.h states the boundary. */
+    { "master_volume", SL_MASTER_VOLUME_DEFAULT, SL_MASTER_VOLUME_MIN, SL_MASTER_VOLUME_MAX }
     /* RETIRED 2026-09-20 (#63): control_style, pad_button_mode and
      * controller_profile. A file still carrying them reads them as unknown
      * keys - ignored, and dropped on the next write-on-change. */
@@ -1669,6 +1675,70 @@ int main(void)
     sl_settings_init();
     ck(sl_settings_get(SL_SET_OPTIMIZED_RENDERING) == 1 && sl_settings_get(SL_SET_SHOW_FPS) == 1,
        "a file written before the key existed reads 1 beside its own rows");
+
+    /* MASTER VOLUME: the host output gain's stored row. The questions are the
+     * same as every other row's, plus the one that matters most for a row
+     * added to a shipped product - an existing player's file must keep
+     * sounding exactly as it did, which means a missing key reads FULL and
+     * reading it writes NOTHING. The gain itself is tools/native's
+     * hostqueue_test (the arithmetic, the device end to end, the live change);
+     * this is the store's half. */
+    remove(path);
+    reset_store();
+    sl_settings_init();
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == SL_MASTER_VOLUME_DEFAULT
+       && SL_MASTER_VOLUME_DEFAULT == SL_MASTER_VOLUME_MAX,
+       "master_volume default is FULL on a missing file");
+    sl_settings_set(SL_SET_MASTER_VOLUME, 0);
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 0
+       && file_has(path, "master_volume=0\n"),
+       "master_volume=0 written on change");
+    reset_store();
+    sl_settings_init();
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 0,
+       "master_volume=0 reloaded as 0, not as the default (silence persists)");
+    sl_settings_set(SL_SET_MASTER_VOLUME, 55);
+    reset_store();
+    sl_settings_init();
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 55
+       && file_has(path, "master_volume=55\n"),
+       "an intermediate master_volume survives a reload");
+    sl_settings_set(SL_SET_MASTER_VOLUME, SL_MASTER_VOLUME_MAX + 1);
+    sl_settings_set(SL_SET_MASTER_VOLUME, SL_MASTER_VOLUME_MIN - 1);
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == 55,
+       "master_volume 101 / -1 refused (stays 55)");
+    write_text(path, "version=1\nmaster_volume=250\nvsync=1\n");
+    reset_store();
+    sl_settings_init();
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == SL_MASTER_VOLUME_DEFAULT
+       && sl_settings_get(SL_SET_VSYNC) == 1,
+       "out-of-range master_volume=250 -> full, vsync=1 read beside it");
+    write_text(path, "version=1\nmaster_volume=loud\n");
+    reset_store();
+    sl_settings_init();
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == SL_MASTER_VOLUME_DEFAULT,
+       "a malformed master_volume=loud reads full");
+    /* THE BACKWARD-COMPATIBILITY CASE, and the one that decides whether a
+     * player who upgrades hears a change: a file written before this key
+     * existed. It must read FULL, and simply reading it must not add the key -
+     * the store writes only on change, so an upgrade that never touches the
+     * row leaves the file byte for byte as it was. */
+    write_text(path, "version=1\nshow_fps=1\nmouse_sensitivity=120\n");
+    reset_store();
+    sl_settings_init();
+    ck(sl_settings_get(SL_SET_MASTER_VOLUME) == SL_MASTER_VOLUME_DEFAULT
+       && sl_settings_get(SL_SET_SHOW_FPS) == 1
+       && sl_settings_get(SL_SET_MOUSE_SENSITIVITY) == 120,
+       "a file written before master_volume existed reads full beside its own rows");
+    ck(!file_has(path, "master_volume"),
+       "reading such a file writes nothing: the key is still absent");
+    sl_settings_set(SL_SET_MASTER_VOLUME, SL_MASTER_VOLUME_DEFAULT);
+    ck(!file_has(path, "master_volume"),
+       "setting the row to the value already in force writes nothing either");
+    sl_settings_set(SL_SET_MASTER_VOLUME, 20);
+    ck(file_has(path, "master_volume=20\n") && file_has(path, "show_fps=1\n")
+       && file_has(path, "mouse_sensitivity=120\n"),
+       "a real change appends the key and keeps the file's other rows");
 
     remove(path);
     printf("sl_settings selftest: %d checks, %d failed\n", g_checks, g_fail);
